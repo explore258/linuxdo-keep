@@ -1,6 +1,7 @@
 import {
   Command as CommandIcon,
   FileSearch,
+  Folder,
   FolderPlus,
   Maximize2,
   Moon,
@@ -169,7 +170,7 @@ export function SidePanelApp() {
 
   const openFullPageSettings = () => {
     void sendMessage('openFullPage', {
-      settingsTab: stats.reviewAiCount > 0 ? 'review' : 'llm',
+      settingsTab: 'review',
     });
   };
 
@@ -363,10 +364,10 @@ export function SidePanelApp() {
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]',
                 )}
               >
-                <span
+                <Folder
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: active ? '#ffffff' : dotColor }}
+                  className="h-3 w-3 shrink-0"
+                  style={{ color: active ? '#ffffff' : dotColor }}
                 />
                 <span>{folder.name}</span>
                 <span className={cn('text-[10px]', count === 0 ? 'opacity-40' : 'opacity-75')}>

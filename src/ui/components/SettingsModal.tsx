@@ -11,7 +11,7 @@ export interface SettingsModalProps {
 
 export function SettingsModal({
   open,
-  initialTab = 'llm',
+  initialTab = 'review',
   onClose,
   onSettingsSaved,
 }: SettingsModalProps) {

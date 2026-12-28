@@ -31,11 +31,19 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     // 确认按钮幂等不重复注入
     await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveCount(1);
 
-    // 收藏主楼与 #2 楼
+    // 收藏主楼 → 再点一次取消收藏（移入回收站）→ 点击 Toast 撤销恢复
     await post1Btn.click();
     await expect(post1Btn).toHaveAttribute('data-saved', 'true');
     await expect(post1Btn).toHaveText('★ 已收藏');
     await expect(topicPage.locator('#dokeep-toast')).toContainText('已收藏到 DoKeep');
+
+    await post1Btn.click();
+    await expect(post1Btn).toHaveAttribute('data-saved', 'false');
+    await expect(post1Btn).toHaveText('☆ 收藏');
+    await expect(topicPage.locator('#dokeep-toast')).toContainText('已取消收藏');
+    await topicPage.locator('#dokeep-toast button', { hasText: '撤销' }).click();
+    await expect(post1Btn).toHaveAttribute('data-saved', 'true');
+    await expect(post1Btn).toHaveText('★ 已收藏');
 
     await post2Btn.click();
     await expect(post2Btn).toHaveAttribute('data-saved', 'true');
@@ -235,11 +243,12 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await vaultPage.getByTestId('nav-all').click();
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
 
-    // 5. 验证在全屏页点击“管理与设置”直接以页内弹窗打开，不跳转新标签页
+    // 5. 验证在全屏页点击“管理与设置”直接以页内弹窗打开，默认落到「AI 审核台」，且不跳转新标签页
     const pageCountBefore = context.pages().length;
     await vaultPage.getByTestId('vault-open-settings-btn').click();
     const modal = vaultPage.getByTestId('settings-modal');
     await expect(modal).toBeVisible();
+    await expect(modal).toContainText('当前没有待审核的 AI 分类建议');
     expect(context.pages().length).toBe(pageCountBefore);
 
     await modal.getByTestId('tab-sync').click();

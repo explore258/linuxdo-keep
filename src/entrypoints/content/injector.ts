@@ -19,9 +19,9 @@ function ensureStyles(): void {
       padding: 4px 10px;
       margin-left: 6px;
       border-radius: 8px;
-      border: 1px solid var(--primary-low-mid, rgba(100, 116, 139, 0.28));
-      background: transparent;
-      color: var(--primary-medium, #64748b);
+      border: 1px solid rgba(13, 148, 136, 0.36);
+      background: rgba(13, 148, 136, 0.1);
+      color: #0f766e;
       font-size: 12px;
       font-weight: 500;
       line-height: 1.4;
@@ -30,10 +30,23 @@ function ensureStyles(): void {
       vertical-align: middle;
       transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out, transform 120ms ease-out;
     }
+    @media (prefers-color-scheme: dark) {
+      .dokeep-save-btn {
+        color: #2dd4bf;
+        border-color: rgba(45, 212, 191, 0.35);
+        background: rgba(20, 184, 166, 0.14);
+      }
+    }
+    html.dark-theme .dokeep-save-btn,
+    body.dark-theme .dokeep-save-btn,
+    :root[data-color-scheme="dark"] .dokeep-save-btn {
+      color: #2dd4bf;
+      border-color: rgba(45, 212, 191, 0.35);
+      background: rgba(20, 184, 166, 0.14);
+    }
     .dokeep-save-btn:hover {
-      background: var(--primary-low, rgba(13, 148, 136, 0.1));
-      color: var(--primary, #0f172a);
-      border-color: var(--primary-med-or-secondary-med, rgba(13, 148, 136, 0.45));
+      background: rgba(13, 148, 136, 0.2);
+      border-color: rgba(13, 148, 136, 0.6);
     }
     .dokeep-save-btn:active {
       transform: scale(0.97);
@@ -106,7 +119,10 @@ function ensureStyles(): void {
   document.head.appendChild(style);
 }
 
-export function showToast(message: string, bookmarkId?: string): void {
+export function showToast(
+  message: string,
+  options?: { bookmarkId?: string; undoAction?: () => void },
+): void {
   ensureStyles();
   let toast = document.getElementById(TOAST_ID);
   if (!toast) {
@@ -121,7 +137,18 @@ export function showToast(message: string, bookmarkId?: string): void {
   textSpan.textContent = message;
   toast.appendChild(textSpan);
 
-  if (bookmarkId) {
+  if (options?.undoAction) {
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.textContent = '撤销';
+    undoBtn.addEventListener('click', () => {
+      options.undoAction?.();
+    });
+    toast.appendChild(undoBtn);
+  }
+
+  if (options?.bookmarkId) {
+    const targetId = options.bookmarkId;
     const sideBtn = document.createElement('button');
     sideBtn.type = 'button';
     sideBtn.textContent = '侧边栏';
@@ -134,7 +161,7 @@ export function showToast(message: string, bookmarkId?: string): void {
     fullBtn.type = 'button';
     fullBtn.textContent = '大屏阅读';
     fullBtn.addEventListener('click', () => {
-      void sendMessage('openFullPage', { bookmarkId });
+      void sendMessage('openFullPage', { bookmarkId: targetId });
     });
     toast.appendChild(fullBtn);
   }
@@ -146,13 +173,14 @@ export function showToast(message: string, bookmarkId?: string): void {
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toast?.setAttribute('data-visible', 'false');
-  }, 3600);
+  }, 3800);
 }
 
 function updateButtonState(btn: HTMLButtonElement, saved: boolean, postNumber: number): void {
   btn.dataset.saved = saved ? 'true' : 'false';
   const suffix = postNumber > 1 ? ` #${postNumber}` : '';
   btn.textContent = saved ? `★ 已收藏${suffix}` : `☆ 收藏${suffix}`;
+  btn.title = saved ? '点击取消收藏（将移入回收站）' : '收藏到 DoKeep 并保存离线快照';
 }
 
 function findActionsContainer(article: HTMLElement): HTMLElement | null {
@@ -172,18 +200,37 @@ async function handleSaveClick(btn: HTMLButtonElement, article: HTMLElement): Pr
     return;
   }
 
+  const bookmarkId = `${extracted.topicId}:${extracted.postNumber}`;
+  const isCurrentlySaved = btn.dataset.saved === 'true';
+
   btn.disabled = true;
   try {
+    if (isCurrentlySaved) {
+      await sendMessage('removeBookmark', { bookmarkId });
+      updateButtonState(btn, false, extracted.postNumber);
+      showToast('已取消收藏（移入回收站）', {
+        undoAction: () => {
+          void sendMessage('restoreBookmark', { bookmarkId }).then((res) => {
+            if (res.ok) {
+              updateButtonState(btn, true, extracted.postNumber);
+              showToast('已恢复收藏到 DoKeep', { bookmarkId });
+            }
+          });
+        },
+      });
+      return;
+    }
+
     const res = await sendMessage('saveBookmark', extracted);
     updateButtonState(btn, true, extracted.postNumber);
     const kb = (res.snapshotBytes / 1024).toFixed(1);
     const prefix = res.duplicated ? '已更新快照' : '已收藏到 DoKeep';
     showToast(
       `${prefix}（${extracted.postNumber > 1 ? `#${extracted.postNumber}楼` : '主楼'} · 快照 ${kb} KB）`,
-      res.bookmarkId,
+      { bookmarkId: res.bookmarkId },
     );
   } catch (err) {
-    showToast(`收藏失败：${(err as Error).message}`);
+    showToast(`${isCurrentlySaved ? '取消收藏失败' : '收藏失败'}：${(err as Error).message}`);
   } finally {
     btn.disabled = false;
   }

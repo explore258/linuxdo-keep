@@ -2,6 +2,7 @@ import { browser } from 'wxt/browser';
 import { testLlmConnection } from '@/core/ai/client';
 import {
   getTopicBookmarkStatuses,
+  restoreBookmark,
   softDeleteBookmark,
   updateBookmarkAliveStatus,
   upsertBookmarkWithSnapshot,
@@ -65,6 +66,11 @@ export function registerBackgroundHandlers(): void {
   onMessage('removeBookmark', async ({ data }) => {
     await softDeleteBookmark(data.bookmarkId);
     return { ok: true };
+  });
+
+  onMessage('restoreBookmark', async ({ data }) => {
+    const ok = await restoreBookmark(data.bookmarkId);
+    return { ok };
   });
 
   onMessage('getBookmarkStatuses', async ({ data }) => {

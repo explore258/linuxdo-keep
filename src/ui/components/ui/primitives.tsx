@@ -1,4 +1,5 @@
 import { cva, type VariantProps } from 'class-variance-authority';
+import { Folder } from 'lucide-react';
 import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
 import { cn } from '@/ui/lib/utils';
 
@@ -68,7 +69,7 @@ export function Badge({ className, tone, ...props }: BadgeProps) {
   return <span className={cn(badgeVariants({ tone }), className)} {...props} />;
 }
 
-/** 统一带低饱和颜色点的分类胶囊（全站仅分类处使用多彩色点） */
+/** 统一带低饱和彩色文件夹图标的分类胶囊（全站仅分类处使用多彩色） */
 export function FolderChip({
   name,
   color,
@@ -81,15 +82,11 @@ export function FolderChip({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-[6px] bg-slate-100/90 px-1.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap text-slate-700 dark:bg-white/[0.06] dark:text-slate-200',
+        'inline-flex items-center gap-1 rounded-[6px] bg-slate-100/90 px-1.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap text-slate-700 dark:bg-white/[0.06] dark:text-slate-200',
         className,
       )}
     >
-      <span
-        aria-hidden="true"
-        className="h-1.5 w-1.5 shrink-0 rounded-full"
-        style={{ backgroundColor: color }}
-      />
+      <Folder aria-hidden="true" className="h-3 w-3 shrink-0" style={{ color }} />
       <span>{name}</span>
     </span>
   );

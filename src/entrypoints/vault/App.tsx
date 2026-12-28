@@ -12,6 +12,7 @@ import {
   Copy,
   ExternalLink,
   FileSearch,
+  Folder,
   FolderPlus,
   Image as ImageIcon,
   ImageOff,
@@ -170,7 +171,7 @@ export function VaultFullPageApp() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(() => readInitialSettingsTab() !== null);
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>(
-    () => readInitialSettingsTab() ?? 'llm',
+    () => readInitialSettingsTab() ?? 'review',
   );
   const appVersion = useMemo(() => getExtensionVersion(), []);
 
@@ -795,7 +796,7 @@ export function VaultFullPageApp() {
     }
   };
 
-  const openSettingsModal = (tab: SettingsTabKey = 'llm') => {
+  const openSettingsModal = (tab: SettingsTabKey = 'review') => {
     setSettingsTab(tab);
     setSettingsOpen(true);
   };
@@ -1114,6 +1115,7 @@ export function VaultFullPageApp() {
                 const active = !selectedFolderId && smartView === item.key;
                 const isStarNav = item.key === 'starred';
                 const isReviewNav = item.key === 'review';
+                const isUnreadNav = item.key === 'unread';
                 const isDangerNav = item.key === 'broken' || item.key === 'trash';
                 const countTone =
                   item.count === 0
@@ -1124,7 +1126,7 @@ export function VaultFullPageApp() {
                         ? 'text-violet-600 dark:text-violet-400'
                         : isDangerNav
                           ? 'text-rose-600 dark:text-rose-400'
-                          : item.key === 'unread'
+                          : isUnreadNav
                             ? 'text-[var(--accent-text)]'
                             : 'text-[var(--text-muted)]';
                 return (
@@ -1142,13 +1144,7 @@ export function VaultFullPageApp() {
                     className={cn(
                       'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition-colors duration-120 ease-out cursor-pointer',
                       active
-                        ? isStarNav
-                          ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                          : isReviewNav
-                            ? 'bg-violet-500/12 text-violet-700 dark:text-violet-300'
-                            : isDangerNav
-                              ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
-                              : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        ? 'bg-slate-200/80 text-slate-950 shadow-2xs dark:bg-white/[0.09] dark:text-slate-50'
                         : 'text-[var(--text-secondary)] hover:bg-slate-200/50 dark:hover:bg-white/[0.04]',
                     )}
                   >
@@ -1156,13 +1152,22 @@ export function VaultFullPageApp() {
                       <Icon
                         className={cn(
                           'h-3.5 w-3.5',
-                          isStarNav && item.count > 0 && 'fill-amber-400 text-amber-500',
-                          isReviewNav && item.count > 0 && 'text-violet-500 dark:text-violet-400',
+                          isStarNav && (active || item.count > 0)
+                            ? 'fill-amber-400 text-amber-500'
+                            : isReviewNav && (active || item.count > 0)
+                              ? 'text-violet-500 dark:text-violet-400'
+                              : isDangerNav && (active || item.count > 0)
+                                ? 'text-rose-500 dark:text-rose-400'
+                                : active
+                                  ? 'text-[var(--accent-text)]'
+                                  : 'text-[var(--text-muted)]',
                         )}
                       />
                       {item.label}
                     </span>
-                    <span className={cn('text-[11px] tabular-nums', countTone)}>{item.count}</span>
+                    <span className={cn('text-[11px] font-medium tabular-nums', countTone)}>
+                      {item.count}
+                    </span>
                   </button>
                 );
               })}
@@ -1224,12 +1229,12 @@ export function VaultFullPageApp() {
                         setSessionReadIds(new Set());
                         exitBulkMode();
                       }}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
                     >
-                      <span
+                      <Folder
                         aria-hidden="true"
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: dotColor }}
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: dotColor }}
                       />
                       <span className="truncate">{folder.name}</span>
                     </button>
@@ -1320,7 +1325,7 @@ export function VaultFullPageApp() {
                 variant="outline"
                 size="xs"
                 className="flex-1"
-                onClick={() => openSettingsModal(stats.reviewAiCount > 0 ? 'review' : 'llm')}
+                onClick={() => openSettingsModal('review')}
               >
                 <Settings className="h-3.5 w-3.5" />
                 管理与设置
@@ -1790,10 +1795,14 @@ export function VaultFullPageApp() {
                             <div className="flex items-start justify-between gap-2">
                               <span
                                 className={cn(
-                                  'line-clamp-2 text-[13px] font-medium leading-snug',
-                                  item.readStatus === 'read'
-                                    ? 'text-[var(--text-muted)]'
-                                    : 'text-[var(--text-primary)]',
+                                  'line-clamp-2 text-[14px] font-semibold leading-snug transition-colors duration-120',
+                                  !bulkMode && isSelected
+                                    ? isTrashView
+                                      ? 'text-rose-600 dark:text-rose-300'
+                                      : 'text-[var(--accent-text)]'
+                                    : item.readStatus === 'read'
+                                      ? 'text-[var(--text-secondary)]'
+                                      : 'text-[var(--text-primary)]',
                                 )}
                               >
                                 {item.title}
@@ -1804,7 +1813,7 @@ export function VaultFullPageApp() {
                             </div>
 
                             {item.summary && (
-                              <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
+                              <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
                                 {item.summary}
                               </p>
                             )}
@@ -2388,7 +2397,7 @@ export function VaultFullPageApp() {
           setSelectedFolderId(null);
           setSmartView('starred');
         }}
-        onOpenOptions={() => openSettingsModal('llm')}
+        onOpenOptions={() => openSettingsModal('review')}
       />
 
       {/* 页面内设置与管理弹窗（无需跳转离开全屏阅读页） */}

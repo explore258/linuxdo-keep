@@ -41,6 +41,7 @@ export interface AliveCheckResponse {
 export interface ProtocolMap {
   saveBookmark(data: SaveBookmarkPayload): SaveBookmarkResponse;
   removeBookmark(data: { bookmarkId: string }): { ok: boolean };
+  restoreBookmark(data: { bookmarkId: string }): { ok: boolean };
   getBookmarkStatuses(data: { topicId: number; postNumbers: number[] }): Record<number, boolean>;
   enqueueAiClassify(data: { bookmarkIds: string[]; mode: 'auto' | 'review' }): { queued: number };
   processAiQueue(): { processed: number };

@@ -69,7 +69,10 @@ export function BookmarkCard({
           target="_blank"
           rel="noopener noreferrer"
           onClick={() => onOpenExternal?.(bookmark)}
-          className="line-clamp-2 text-[13px] font-medium leading-snug text-[var(--text-primary)] transition-colors duration-120 hover:text-[var(--accent-text)]"
+          className={cn(
+            'line-clamp-2 text-[13.5px] font-semibold leading-snug transition-colors duration-120 hover:text-[var(--accent-text)]',
+            isRead ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]',
+          )}
         >
           {bookmark.title}
         </a>
