@@ -257,7 +257,7 @@ export function BookmarkCard({
             size="icon"
             aria-label="删除收藏"
             onClick={() => onDelete(bookmark.id)}
-            title="删除收藏与快照"
+            title="移入回收站"
             className="hover:text-rose-600 dark:hover:text-rose-400"
           >
             <Trash2 className="h-3.5 w-3.5" />

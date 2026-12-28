@@ -34,6 +34,9 @@ export async function classifySingleBookmark(params: {
   if (!bookmark) {
     return { status: 'failed', error: '收藏记录不存在' };
   }
+  if (bookmark.deletedAt) {
+    return { status: 'skipped', bookmark };
+  }
 
   // 1. 本地前置规则匹配（零 Token 消耗）
   const ruleMatch = evaluateLocalRules(
@@ -99,7 +102,9 @@ export async function classifySingleBookmark(params: {
       privacy.allowBody ? getSnapshotMarkdown(bookmark.id, db) : Promise.resolve(null),
     ]);
 
-    const existingTags = computeTagStats(allBookmarks).map((s) => s.tag);
+    const existingTags = computeTagStats(allBookmarks.filter((b) => !b.deletedAt)).map(
+      (s) => s.tag,
+    );
     const aiTagMode = params.settings.llm.aiTagMode ?? 'open';
 
     const prompt = buildClassifyPrompt({

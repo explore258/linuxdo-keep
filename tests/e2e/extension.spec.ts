@@ -358,4 +358,109 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(0);
     await expect(vaultPage.getByTestId('nav-review')).toContainText('0');
   });
+
+  test('v0.8.0 新特性闭环：窄屏侧边栏快照顶栏不挤压 + 帖子快捷删除、撤销、回收站定时配置与一键清空', async ({
+    context,
+    extensionId,
+    mockServer,
+  }) => {
+    // 1. 收藏两篇帖子
+    const topicPage = await context.newPage();
+    await topicPage.goto(`${mockServer.origin}/t/glimmer-real-topic/556677`);
+    await topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+    await topicPage.locator('#post_14 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_14 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+
+    // 2. 在真实窄侧边栏宽度（360px）验证快照阅读器顶栏不重叠、不竖排挤字
+    const sidePanel = await context.newPage();
+    await sidePanel.setViewportSize({ width: 360, height: 760 });
+    await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+    const cards = sidePanel.locator('[data-testid="bookmark-card"]');
+    await expect(cards).toHaveCount(2);
+
+    await cards.first().getByLabel('查看离线快照').click();
+    const viewer = sidePanel.getByTestId('snapshot-viewer');
+    await expect(viewer).toBeVisible();
+
+    const titleBox = await viewer.locator('header h2').boundingBox();
+    const metaBox = await viewer.locator('header').getByText('离线快照').boundingBox();
+    const fullPageBtnBox = await viewer.getByRole('button', { name: '大屏读' }).boundingBox();
+    expect(titleBox).not.toBeNull();
+    expect(metaBox).not.toBeNull();
+    expect(fullPageBtnBox).not.toBeNull();
+    // 标题宽裕（大于 220px）且元信息徽标不与「大屏读」按钮发生重叠
+    expect(titleBox!.width).toBeGreaterThan(220);
+    const overlaps =
+      metaBox!.x < fullPageBtnBox!.x + fullPageBtnBox!.width &&
+      metaBox!.x + metaBox!.width > fullPageBtnBox!.x &&
+      metaBox!.y < fullPageBtnBox!.y + fullPageBtnBox!.height &&
+      metaBox!.y + metaBox!.height > fullPageBtnBox!.y;
+    expect(overlaps).toBe(false);
+    await viewer.getByLabel('关闭快照阅读器').click();
+
+    // 3. 大屏中间列表卡片右上角点击删除按钮 → 移入回收站 → 点击顶部「撤销」瞬间恢复
+    const vaultPage = await context.newPage();
+    await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+
+    await vaultPage
+      .getByTestId('vault-list-item')
+      .first()
+      .getByTestId('vault-item-delete-btn')
+      .click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('1');
+    await expect(vaultPage.getByTestId('vault-undo-delete')).toBeVisible();
+
+    await vaultPage.getByTestId('vault-undo-delete').click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+
+    // 4. 连续将两篇移入回收站，在回收站视图设置自动清除时间、单条恢复、再一键清空
+    await vaultPage
+      .getByTestId('vault-list-item')
+      .first()
+      .getByTestId('vault-item-delete-btn')
+      .click();
+    await vaultPage
+      .getByTestId('vault-list-item')
+      .first()
+      .getByTestId('vault-item-delete-btn')
+      .click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(0);
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('2');
+
+    await vaultPage.getByTestId('nav-trash').click();
+    await expect(vaultPage.getByTestId('trash-page-badge')).toBeVisible();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+
+    // 切换自动清除周期为 7 天
+    await vaultPage.getByTestId('trash-retention-select').selectOption('7');
+    await expect(vaultPage.getByTestId('vault-notice')).toContainText('7 天后自动清除');
+
+    // 恢复其中 1 条
+    await vaultPage
+      .getByTestId('vault-list-item')
+      .first()
+      .getByTestId('vault-item-restore-btn')
+      .click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+    await expect(vaultPage.getByTestId('nav-all')).toContainText('1');
+
+    // 一键清空剩余回收站条目
+    await vaultPage.getByTestId('vault-trash-empty-btn').click();
+    await expect(vaultPage.getByTestId('vault-trash-empty-confirm')).toBeVisible();
+    await vaultPage.getByTestId('vault-trash-confirm-empty').click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(0);
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+    await expect(vaultPage.getByText('回收站是空的')).toBeVisible();
+  });
 });

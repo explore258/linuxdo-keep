@@ -59,7 +59,7 @@ export interface ProtocolMap {
   openSidePanel(): { ok: boolean };
   openFullPage(data?: {
     bookmarkId?: string;
-    view?: 'all' | 'starred' | 'unread' | 'review' | 'broken';
+    view?: 'all' | 'starred' | 'unread' | 'review' | 'broken' | 'trash';
     settingsTab?: 'review' | 'tags' | 'llm' | 'rules' | 'import' | 'sync';
   }): { ok: boolean };
   fetchImageProxy(data: { url: string }): {

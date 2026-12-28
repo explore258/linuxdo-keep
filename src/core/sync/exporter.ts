@@ -39,15 +39,21 @@ export async function buildSanitizedBackupPayload(options: {
   db?: VaultDatabase;
   settings?: AppSettings;
   includeSnapshots?: boolean;
+  includeTrashed?: boolean;
 }): Promise<VaultBackupPayload> {
   const db = options.db ?? vaultDb;
   await ensureDefaultFolders(db);
 
-  const [folders, bookmarks, snapshots] = await Promise.all([
+  const includeTrashed = options.includeTrashed ?? true;
+  const [folders, allBookmarks, allSnapshots] = await Promise.all([
     db.folders.orderBy('order').toArray(),
     db.bookmarks.toArray(),
     options.includeSnapshots ? db.snapshots.toArray() : Promise.resolve([]),
   ]);
+
+  const bookmarks = includeTrashed ? allBookmarks : allBookmarks.filter((b) => !b.deletedAt);
+  const keptIds = includeTrashed ? null : new Set(bookmarks.map((b) => b.id));
+  const snapshots = keptIds ? allSnapshots.filter((s) => keptIds.has(s.bookmarkId)) : allSnapshots;
 
   return {
     version: 1,

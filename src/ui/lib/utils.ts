@@ -22,6 +22,29 @@ export function formatRelativeTime(timestamp: number): string {
   return new Date(timestamp).toLocaleDateString('zh-CN');
 }
 
+export const TRASH_RETENTION_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 7, label: '7 天后自动清除' },
+  { value: 15, label: '15 天后自动清除' },
+  { value: 30, label: '30 天后自动清除（推荐）' },
+  { value: 90, label: '90 天后自动清除' },
+  { value: 0, label: '永不自动清除（仅手动清空）' },
+];
+
+export function formatTrashRemaining(
+  deletedAt: number,
+  retentionDays: number,
+  now = Date.now(),
+): string {
+  if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
+    return '不自动清除';
+  }
+  const expiresAt = deletedAt + retentionDays * 86_400_000;
+  const remainingMs = expiresAt - now;
+  if (remainingMs <= 0) return '即将自动清除';
+  const remainingDays = Math.ceil(remainingMs / 86_400_000);
+  return `${remainingDays} 天后清除`;
+}
+
 export const CONTENT_TYPE_LABELS: Record<ContentType, string> = {
   guide: '教程',
   tool: '工具',

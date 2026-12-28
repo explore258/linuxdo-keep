@@ -1,8 +1,8 @@
 import { browser } from 'wxt/browser';
 import { testLlmConnection } from '@/core/ai/client';
 import {
-  deleteBookmark,
   getTopicBookmarkStatuses,
+  softDeleteBookmark,
   updateBookmarkAliveStatus,
   upsertBookmarkWithSnapshot,
 } from '@/core/db/repository';
@@ -63,7 +63,7 @@ export function registerBackgroundHandlers(): void {
   });
 
   onMessage('removeBookmark', async ({ data }) => {
-    await deleteBookmark(data.bookmarkId);
+    await softDeleteBookmark(data.bookmarkId);
     return { ok: true };
   });
 

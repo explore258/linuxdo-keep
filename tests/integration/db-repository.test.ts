@@ -9,11 +9,16 @@ import {
   deleteFolder,
   deleteTagsFromAllBookmarks,
   dismissAiSuggestionsBatch,
+  emptyTrash,
   getSnapshotMarkdown,
   getStorageStats,
   getTopicBookmarkStatuses,
   markAllBookmarksRead,
+  purgeExpiredTrash,
   renameOrMergeTag,
+  restoreBookmark,
+  restoreBookmarksBatch,
+  softDeleteBookmark,
   toggleBookmarkStar,
   upsertBookmarkWithSnapshot,
 } from '@/core/db/repository';
@@ -318,6 +323,118 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
     });
     expect(await dismissAiSuggestionsBatch(['401:1'], db)).toBe(1);
     expect((await db.bookmarks.get('401:1'))?.aiStatus).toBe('skipped');
+  });
+
+  it('回收站完整生命周期：软删除保留快照、一键恢复、重新收藏复活、按天自动清理与一键清空', async () => {
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 501,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/501',
+        title: '回收站测试帖 1',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '这是测试帖 1 的离线正文快照内容。',
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 502,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/502',
+        title: '回收站测试帖 2',
+        author: 'bob',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '这是测试帖 2 的离线正文快照内容。',
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 503,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/503',
+        title: '正常保留活跃帖',
+        author: 'charlie',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '活跃帖正文',
+      },
+      db,
+    );
+
+    // 1. 软删除 501:1：清理 AI 队列、保留快照、统计归入 trashCount、贴内查询变为未收藏
+    await db.aiQueue.add({
+      bookmarkId: '501:1',
+      mode: 'auto',
+      status: 'queued',
+      attempts: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    expect(await softDeleteBookmark('501:1', db)).toBe(true);
+    expect(await db.aiQueue.count()).toBe(0);
+    expect(await getSnapshotMarkdown('501:1', db)).toBe('这是测试帖 1 的离线正文快照内容。');
+    expect(await getTopicBookmarkStatuses(501, [1], db)).toEqual({ 1: false });
+    const statsAfterSoftDelete = await getStorageStats(db);
+    expect(statsAfterSoftDelete.bookmarkCount).toBe(2);
+    expect(statsAfterSoftDelete.trashCount).toBe(1);
+
+    // 2. 单条恢复后重回活跃
+    expect(await restoreBookmark('501:1', db)).toBe(true);
+    expect(await getTopicBookmarkStatuses(501, [1], db)).toEqual({ 1: true });
+    expect((await getStorageStats(db)).trashCount).toBe(0);
+
+    // 3. 再次软删除后通过重新收藏自动复活
+    await softDeleteBookmark('501:1', db);
+    const revived = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 501,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/501',
+        title: '回收站测试帖 1',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '重新收藏后的新快照',
+      },
+      db,
+    );
+    expect(revived.duplicated).toBe(false);
+    expect(revived.bookmark.deletedAt).toBeUndefined();
+
+    // 4. 定时自动清理：构造 501 (10 天前删除) 和 502 (2 天前删除)
+    const now = Date.now();
+    await db.bookmarks.update('501:1', { deletedAt: now - 10 * 86_400_000 });
+    await db.bookmarks.update('502:1', { deletedAt: now - 2 * 86_400_000 });
+
+    // 保留天数设为 0（永不自动清除）时不清理
+    expect((await purgeExpiredTrash(0, db, now)).deletedCount).toBe(0);
+
+    // 保留 7 天：仅彻底清除 501:1 及其快照，502:1 仍在回收站，503:1 完好保留
+    const purged = await purgeExpiredTrash(7, db, now);
+    expect(purged.deletedCount).toBe(1);
+    expect(purged.freedSnapshotBytes).toBeGreaterThan(0);
+    expect(await db.bookmarks.get('501:1')).toBeUndefined();
+    expect(await getSnapshotMarkdown('501:1', db)).toBeNull();
+    expect((await db.bookmarks.get('502:1'))?.deletedAt).toBeTypeOf('number');
+
+    // 5. 批量恢复与一键清空回收站
+    expect(await restoreBookmarksBatch(undefined, db)).toBe(1);
+    expect((await getStorageStats(db)).trashCount).toBe(0);
+
+    await softDeleteBookmark('502:1', db);
+    const emptied = await emptyTrash(db);
+    expect(emptied.deletedCount).toBe(1);
+    expect(emptied.freedSnapshotBytes).toBeGreaterThan(0);
+    expect(await db.bookmarks.get('502:1')).toBeUndefined();
+    expect(await getSnapshotMarkdown('502:1', db)).toBeNull();
+    // 活跃帖 503:1 丝毫不受影响
+    expect(await db.bookmarks.get('503:1')).toBeDefined();
+    expect(await getSnapshotMarkdown('503:1', db)).toBe('活跃帖正文');
   });
 
   it('【性能压测】5,000 条热表收藏读取与中文全文检索保持毫秒级响应', async () => {

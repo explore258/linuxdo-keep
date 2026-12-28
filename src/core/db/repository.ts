@@ -56,7 +56,8 @@ export async function upsertBookmarkWithSnapshot(
 
   return db.transaction('rw', [db.bookmarks, db.snapshots], async () => {
     const existing = await db.bookmarks.get(id);
-    const duplicated = Boolean(existing);
+    const wasTrashed = Boolean(existing?.deletedAt);
+    const duplicated = Boolean(existing && !wasTrashed);
 
     const snapshotBytes = compressedSnapshot
       ? compressedSnapshot.byteLength
@@ -71,6 +72,7 @@ export async function upsertBookmarkWithSnapshot(
           discourseCategory: input.discourseCategory || existing.discourseCategory,
           discourseTags:
             input.discourseTags.length > 0 ? input.discourseTags : existing.discourseTags,
+          deletedAt: undefined,
           hasSnapshot: Boolean(compressedSnapshot) || existing.hasSnapshot,
           snapshotSizeBytes: snapshotBytes,
           updatedAt: now,
@@ -117,6 +119,7 @@ export async function upsertBookmarkWithSnapshot(
   });
 }
 
+/** 永久彻底删除单条收藏（级联删除快照与 AI 队列任务） */
 export async function deleteBookmark(
   bookmarkId: string,
   db: VaultDatabase = vaultDb,
@@ -125,6 +128,100 @@ export async function deleteBookmark(
     await db.bookmarks.delete(bookmarkId);
     await db.snapshots.delete(bookmarkId);
     await db.aiQueue.where('bookmarkId').equals(bookmarkId).delete();
+  });
+}
+
+/** 软删除：将收藏移入回收站（保留快照以便随时恢复，同时清理未执行的 AI 队列任务） */
+export async function softDeleteBookmark(
+  bookmarkId: string,
+  db: VaultDatabase = vaultDb,
+): Promise<boolean> {
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks, db.aiQueue], async () => {
+    const existing = await db.bookmarks.get(bookmarkId);
+    if (!existing) return false;
+    await db.bookmarks.update(bookmarkId, { deletedAt: now, updatedAt: now });
+    await db.aiQueue.where('bookmarkId').equals(bookmarkId).delete();
+    return true;
+  });
+}
+
+/** 从回收站恢复单条收藏 */
+export async function restoreBookmark(
+  bookmarkId: string,
+  db: VaultDatabase = vaultDb,
+): Promise<boolean> {
+  const existing = await db.bookmarks.get(bookmarkId);
+  if (!existing?.deletedAt) return false;
+  await db.bookmarks.update(bookmarkId, { deletedAt: undefined, updatedAt: Date.now() });
+  return true;
+}
+
+/** 批量恢复回收站中的收藏（单事务写入） */
+export async function restoreBookmarksBatch(
+  bookmarkIds?: string[],
+  db: VaultDatabase = vaultDb,
+): Promise<number> {
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const candidates = bookmarkIds
+      ? (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
+          Boolean(b?.deletedAt),
+        )
+      : await db.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
+
+    if (candidates.length === 0) return 0;
+    await db.bookmarks.bulkPut(
+      candidates.map((item) => ({ ...item, deletedAt: undefined, updatedAt: now })),
+    );
+    return candidates.length;
+  });
+}
+
+export interface TrashPurgeResult {
+  deletedCount: number;
+  freedSnapshotBytes: number;
+}
+
+/** 一键清空回收站（单事务彻底删除回收站内全部记录及离线快照） */
+export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurgeResult> {
+  return db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
+    const trashed = await db.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
+    if (trashed.length === 0) {
+      return { deletedCount: 0, freedSnapshotBytes: 0 };
+    }
+    const ids = trashed.map((b) => b.id);
+    const freedSnapshotBytes = trashed.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
+    await db.bookmarks.bulkDelete(ids);
+    await db.snapshots.bulkDelete(ids);
+    await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
+    return { deletedCount: ids.length, freedSnapshotBytes };
+  });
+}
+
+/** 按保留天数自动清理已过期的回收站条目（retentionDays <= 0 时跳过） */
+export async function purgeExpiredTrash(
+  retentionDays: number,
+  db: VaultDatabase = vaultDb,
+  now = Date.now(),
+): Promise<TrashPurgeResult> {
+  if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
+    return { deletedCount: 0, freedSnapshotBytes: 0 };
+  }
+  const cutoff = now - retentionDays * 86_400_000;
+  return db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
+    const expired = await db.bookmarks
+      .filter((b) => typeof b.deletedAt === 'number' && b.deletedAt <= cutoff)
+      .toArray();
+    if (expired.length === 0) {
+      return { deletedCount: 0, freedSnapshotBytes: 0 };
+    }
+    const ids = expired.map((b) => b.id);
+    const freedSnapshotBytes = expired.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
+    await db.bookmarks.bulkDelete(ids);
+    await db.snapshots.bulkDelete(ids);
+    await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
+    return { deletedCount: ids.length, freedSnapshotBytes };
   });
 }
 
@@ -158,7 +255,7 @@ export async function markAllBookmarksRead(
 
     const changed: BookmarkRecord[] = [];
     for (const item of candidates) {
-      if (item.readStatus === 'unread') {
+      if (!item.deletedAt && item.readStatus === 'unread') {
         changed.push({ ...item, readStatus: 'read', updatedAt: now });
       }
     }
@@ -169,9 +266,9 @@ export async function markAllBookmarksRead(
   });
 }
 
-/** 获取全库个人标签高频规范列表（用于大小写归一化与 AI 约束提示词） */
+/** 获取全库活跃收藏的个人标签高频规范列表（用于大小写归一化与 AI 约束提示词） */
 export async function getAllTagStats(db: VaultDatabase = vaultDb): Promise<TagStat[]> {
-  const all = await db.bookmarks.toArray();
+  const all = await db.bookmarks.filter((b) => !b.deletedAt).toArray();
   return computeTagStats(all);
 }
 
@@ -192,7 +289,7 @@ export async function addTagToBookmark(
     const target = all.find((b) => b.id === bookmarkId);
     if (!target) return { tags: [], addedTag: null };
 
-    const canonicalOrder = computeTagStats(all).map((s) => s.tag);
+    const canonicalOrder = computeTagStats(all.filter((b) => !b.deletedAt)).map((s) => s.tag);
     const [canonicalIncoming] = normalizeTags([cleaned], canonicalOrder, 1);
     const nextTags = normalizeTags([...target.tags, canonicalIncoming ?? cleaned], canonicalOrder);
 
@@ -224,7 +321,7 @@ export async function renameOrMergeTag(
 
   const now = Date.now();
   return db.transaction('rw', [db.bookmarks], async () => {
-    const all = await db.bookmarks.toArray();
+    const all = await db.bookmarks.filter((b) => !b.deletedAt).toArray();
     const dstLower = dst.toLowerCase();
     const srcLower = src.toLowerCase();
     let targetAlreadyExists = false;
@@ -267,7 +364,7 @@ export async function deleteTagsFromAllBookmarks(
 
   const now = Date.now();
   return db.transaction('rw', [db.bookmarks], async () => {
-    const all = await db.bookmarks.toArray();
+    const all = await db.bookmarks.filter((b) => !b.deletedAt).toArray();
     const changed: BookmarkRecord[] = [];
 
     for (const item of all) {
@@ -381,7 +478,7 @@ export async function applyAiSuggestionToBookmark(
     }
   }
 
-  const existingTags = computeTagStats(allBookmarks).map((s) => s.tag);
+  const existingTags = computeTagStats(allBookmarks.filter((b) => !b.deletedAt)).map((s) => s.tag);
   const finalTags = normalizeTags(options.overrideTags ?? suggestion.tags, existingTags, 8);
 
   const updated: BookmarkRecord = {
@@ -438,7 +535,9 @@ export async function applyAiSuggestionsBatch(
     }
 
     const bookmarkMap = new Map(allBookmarks.map((b) => [b.id, b]));
-    const canonicalTags = computeTagStats(allBookmarks).map((s) => s.tag);
+    const canonicalTags = computeTagStats(allBookmarks.filter((b) => !b.deletedAt)).map(
+      (s) => s.tag,
+    );
     const createdFolders: FolderRecord[] = [];
     const changedBookmarks: BookmarkRecord[] = [];
     let skippedCount = 0;
@@ -446,7 +545,7 @@ export async function applyAiSuggestionsBatch(
     for (const id of bookmarkIds) {
       const bookmark = bookmarkMap.get(id);
       const suggestion = bookmark?.aiSuggestion;
-      if (bookmark?.aiStatus !== 'review' || !suggestion) {
+      if (bookmark?.deletedAt || bookmark?.aiStatus !== 'review' || !suggestion) {
         skippedCount++;
         continue;
       }
@@ -555,15 +654,22 @@ export async function getStorageStats(db: VaultDatabase = vaultDb): Promise<Stor
   let pendingAiCount = 0;
   let reviewAiCount = 0;
   let starredCount = 0;
+  let activeCount = 0;
+  let trashCount = 0;
   for (const b of bookmarks) {
     estimatedHotBytes += JSON.stringify(b).length;
+    if (b.deletedAt) {
+      trashCount++;
+      continue;
+    }
+    activeCount++;
     if (b.aiStatus === 'pending' || b.aiStatus === 'processing') pendingAiCount++;
     if (b.aiStatus === 'review') reviewAiCount++;
     if (b.starred) starredCount++;
   }
 
   return {
-    bookmarkCount: bookmarks.length,
+    bookmarkCount: activeCount,
     snapshotCount: snapshots.length,
     snapshotCompressedBytes,
     snapshotRawChars,
@@ -571,6 +677,7 @@ export async function getStorageStats(db: VaultDatabase = vaultDb): Promise<Stor
     pendingAiCount,
     reviewAiCount,
     starredCount,
+    trashCount,
   };
 }
 
@@ -592,7 +699,7 @@ export async function getTopicBookmarkStatuses(
   db: VaultDatabase = vaultDb,
 ): Promise<Record<number, boolean>> {
   const existing = await db.bookmarks.where('topicId').equals(topicId).toArray();
-  const savedSet = new Set(existing.map((b) => b.postNumber));
+  const savedSet = new Set(existing.filter((b) => !b.deletedAt).map((b) => b.postNumber));
   const result: Record<number, boolean> = {};
   for (const pn of postNumbers) {
     result[pn] = savedSet.has(pn);

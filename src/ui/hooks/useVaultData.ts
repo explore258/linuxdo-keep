@@ -9,7 +9,18 @@ export function useVaultBookmarks() {
   return (
     useLiveQuery(async () => {
       await ensureDefaultFolders();
-      return vaultDb.bookmarks.orderBy('createdAt').reverse().toArray();
+      const all = await vaultDb.bookmarks.orderBy('createdAt').reverse().toArray();
+      return all.filter((b) => !b.deletedAt);
+    }, []) ?? []
+  );
+}
+
+export function useVaultTrash() {
+  return (
+    useLiveQuery(async () => {
+      await ensureDefaultFolders();
+      const trashed = await vaultDb.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
+      return trashed.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
     }, []) ?? []
   );
 }
@@ -34,6 +45,7 @@ export function useVaultStats(): StorageStats {
       pendingAiCount: 0,
       reviewAiCount: 0,
       starredCount: 0,
+      trashCount: 0,
     }
   );
 }

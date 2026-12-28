@@ -20,10 +20,12 @@ import {
   applyAiSuggestionToBookmark,
   clearAllSnapshots,
   deleteTagsFromAllBookmarks,
+  emptyTrash,
+  purgeExpiredTrash,
   renameOrMergeTag,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
-import { saveSettings } from '@/core/settings/store';
+import { patchSettings, saveSettings } from '@/core/settings/store';
 import {
   buildSanitizedBackupPayload,
   exportBookmarksToCsv,
@@ -42,7 +44,7 @@ import {
   useVaultFolders,
   useVaultStats,
 } from '@/ui/hooks/useVaultData';
-import { cn, formatBytes } from '@/ui/lib/utils';
+import { cn, formatBytes, TRASH_RETENTION_OPTIONS } from '@/ui/lib/utils';
 
 export type SettingsTabKey = 'review' | 'tags' | 'llm' | 'rules' | 'import' | 'sync';
 
@@ -259,7 +261,11 @@ export function SettingsCenter({
   };
 
   const handleExportJson = async (includeSnapshots: boolean) => {
-    const payload = await buildSanitizedBackupPayload({ settings, includeSnapshots });
+    const payload = await buildSanitizedBackupPayload({
+      settings,
+      includeSnapshots,
+      includeTrashed: false,
+    });
     const filename = `dokeep-backup-${new Date().toISOString().slice(0, 10)}.json`;
     triggerDownload(filename, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
     flash('已导出脱敏 JSON 备份（所有 API Key 与同步密钥均已自动剔除）');
@@ -326,9 +332,9 @@ export function SettingsCenter({
           chrome?: { runtime?: { getManifest?: () => { version?: string } } };
         }
       ).chrome?.runtime?.getManifest?.();
-      return manifest?.version ?? '0.7.0';
+      return manifest?.version ?? '0.8.0';
     } catch {
-      return '0.7.0';
+      return '0.8.0';
     }
   })();
 
@@ -909,6 +915,60 @@ export function SettingsCenter({
                     </div>
                     <div className="text-[11px] text-slate-400">按需解压，零列表卡顿</div>
                   </div>
+                </div>
+
+                {/* 回收站自动清除设置与一键清空 */}
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 text-xs dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                    <span className="font-medium">回收站自动清除周期</span>
+                    <select
+                      aria-label="设置回收站自动清除天数"
+                      data-testid="settings-trash-retention"
+                      value={settings.trashRetentionDays}
+                      onChange={async (e) => {
+                        const days = Number(e.target.value);
+                        const saved = await patchSettings({ trashRetentionDays: days });
+                        setSettings(saved);
+                        onSettingsSaved?.(saved);
+                        const purged = await purgeExpiredTrash(days);
+                        flash(
+                          days <= 0
+                            ? '已关闭回收站自动清除（仅手动清空）'
+                            : purged.deletedCount > 0
+                              ? `已设为 ${days} 天自动清除，并清理了 ${purged.deletedCount} 篇超期回收站收藏`
+                              : `已设为 ${days} 天后自动清除回收站`,
+                        );
+                      }}
+                      className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    >
+                      {TRASH_RETENTION_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <Badge tone={stats.trashCount > 0 ? 'rose' : 'neutral'}>
+                      当前回收站 {stats.trashCount} 篇
+                    </Badge>
+                  </div>
+
+                  {stats.trashCount > 0 && (
+                    <Button
+                      data-testid="settings-empty-trash-btn"
+                      variant="danger"
+                      size="xs"
+                      onClick={async () => {
+                        const res = await emptyTrash();
+                        flash(
+                          `已一键清空回收站：永久删除 ${res.deletedCount} 篇收藏，释放快照 ${formatBytes(res.freedSnapshotBytes)}`,
+                        );
+                      }}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      一键清空回收站 ({stats.trashCount})
+                    </Button>
+                  )}
                 </div>
               </div>
 

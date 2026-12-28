@@ -51,6 +51,7 @@ export interface BookmarkRecord {
   aliveStatus: AliveStatus;
   starred?: boolean;
   starredAt?: number;
+  deletedAt?: number; // 非空表示位于回收站（软删除时间戳）
   remindAt?: number;
   hasSnapshot: boolean;
   snapshotSizeBytes: number;
@@ -146,6 +147,7 @@ export interface AppSettings {
   autoCaptureSnapshot: boolean;
   showSnapshotImages: boolean;
   autoMarkReadOnOpen: boolean;
+  trashRetentionDays: number; // 回收站自动清理天数（0 表示永不自动清理）
   allowedDomains: string[];
 }
 
@@ -158,6 +160,7 @@ export interface StorageStats {
   pendingAiCount: number;
   reviewAiCount: number;
   starredCount: number;
+  trashCount: number;
 }
 
 /** AI 分类结构化输出 Zod Schema */
@@ -226,5 +229,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoCaptureSnapshot: true,
   showSnapshotImages: true,
   autoMarkReadOnOpen: true,
+  trashRetentionDays: 30,
   allowedDomains: ['linux.do'],
 };

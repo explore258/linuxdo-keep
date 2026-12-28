@@ -1,5 +1,7 @@
 import { browser } from 'wxt/browser';
 import { ensureDefaultFolders } from '@/core/db';
+import { purgeExpiredTrash } from '@/core/db/repository';
+import { getSettings } from '@/core/settings/store';
 import { defaultAiWorker } from './ai-worker';
 import { registerBackgroundHandlers } from './handlers';
 
@@ -7,6 +9,9 @@ export default defineBackground(() => {
   registerBackgroundHandlers();
 
   void ensureDefaultFolders();
+  void getSettings()
+    .then((settings) => purgeExpiredTrash(settings.trashRetentionDays))
+    .catch(() => undefined);
   void defaultAiWorker.processAll();
 
   // 点击扩展图标直接打开 Chrome/Edge 原生侧边栏
