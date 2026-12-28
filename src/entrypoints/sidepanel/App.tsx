@@ -1,7 +1,6 @@
 import {
   Command as CommandIcon,
   FileSearch,
-  Folder,
   FolderPlus,
   Maximize2,
   Moon,
@@ -29,7 +28,7 @@ import { patchSettings } from '@/core/settings/store';
 import type { BookmarkRecord } from '@/types';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
-import { Badge, Button, Input } from '@/ui/components/ui/primitives';
+import { Badge, Button, FolderIcon, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { VirtualBookmarkList } from '@/ui/components/VirtualBookmarkList';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
@@ -39,7 +38,7 @@ import {
   useVaultFolders,
   useVaultStats,
 } from '@/ui/hooks/useVaultData';
-import { cn, formatBytes, getFolderDotColor } from '@/ui/lib/utils';
+import { cn, formatBytes } from '@/ui/lib/utils';
 import { useUiStore } from '@/ui/stores/ui-store';
 
 export function SidePanelApp() {
@@ -351,7 +350,6 @@ export function SidePanelApp() {
           {folders.map((folder) => {
             const count = folderCounts.get(folder.id) ?? 0;
             const active = selectedFolderId === folder.id;
-            const dotColor = getFolderDotColor(folder);
             return (
               <button
                 key={folder.id}
@@ -364,10 +362,9 @@ export function SidePanelApp() {
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]',
                 )}
               >
-                <Folder
-                  aria-hidden="true"
-                  className="h-3 w-3 shrink-0"
-                  style={{ color: active ? '#ffffff' : dotColor }}
+                <FolderIcon
+                  folderId={folder.id}
+                  className={cn('h-3 w-3 shrink-0', !active && 'opacity-75')}
                 />
                 <span>{folder.name}</span>
                 <span className={cn('text-[10px]', count === 0 ? 'opacity-40' : 'opacity-75')}>

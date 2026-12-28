@@ -1,5 +1,5 @@
 import { cva, type VariantProps } from 'class-variance-authority';
-import { Folder } from 'lucide-react';
+import { Archive, BookOpen, Cpu, Folder, FolderOpen, Gift, Terminal } from 'lucide-react';
 import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
 import { cn } from '@/ui/lib/utils';
 
@@ -69,24 +69,50 @@ export function Badge({ className, tone, ...props }: BadgeProps) {
   return <span className={cn(badgeVariants({ tone }), className)} {...props} />;
 }
 
-/** 统一带低饱和彩色文件夹图标的分类胶囊（全站仅分类处使用多彩色） */
+/** 按内置分类语义渲染专属极简线性图标，自定义目录统一使用 Folder */
+export function FolderIcon({
+  folderId,
+  className = 'h-3.5 w-3.5 shrink-0',
+}: {
+  folderId?: string;
+  className?: string;
+}) {
+  switch (folderId) {
+    case 'inbox':
+      return <FolderOpen aria-hidden="true" className={className} />;
+    case 'guides':
+      return <BookOpen aria-hidden="true" className={className} />;
+    case 'tools':
+      return <Terminal aria-hidden="true" className={className} />;
+    case 'ai':
+      return <Cpu aria-hidden="true" className={className} />;
+    case 'deals':
+      return <Gift aria-hidden="true" className={className} />;
+    case 'resources':
+      return <Archive aria-hidden="true" className={className} />;
+    default:
+      return <Folder aria-hidden="true" className={className} />;
+  }
+}
+
+/** 统一语义图标分类胶囊（柔和青底与灰底标签形成清晰区分，无彩虹色干扰） */
 export function FolderChip({
+  folderId,
   name,
-  color,
   className,
 }: {
+  folderId?: string;
   name: string;
-  color: string;
   className?: string;
 }) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1 rounded-[6px] bg-slate-100/90 px-1.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap text-slate-700 dark:bg-white/[0.06] dark:text-slate-200',
+        'inline-flex items-center gap-1 rounded-[6px] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap text-[var(--accent-text)]',
         className,
       )}
     >
-      <Folder aria-hidden="true" className="h-3 w-3 shrink-0" style={{ color }} />
+      <FolderIcon folderId={folderId} className="h-3 w-3 shrink-0" />
       <span>{name}</span>
     </span>
   );

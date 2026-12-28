@@ -14,13 +14,7 @@ import {
 } from 'lucide-react';
 import type { BookmarkRecord, FolderRecord } from '@/types';
 import { Badge, Button, EmptyState, FolderChip } from '@/ui/components/ui/primitives';
-import {
-  CONTENT_TYPE_LABELS,
-  cn,
-  formatBytes,
-  formatRelativeTime,
-  getFolderDotColor,
-} from '@/ui/lib/utils';
+import { CONTENT_TYPE_LABELS, cn, formatBytes, formatRelativeTime } from '@/ui/lib/utils';
 
 export interface BookmarkCardProps {
   bookmark: BookmarkRecord;
@@ -51,7 +45,6 @@ export function BookmarkCard({
   const hiddenTagCount = Math.max(0, bookmark.tags.length - visibleTags.length);
   const fallbackDiscourseTags =
     bookmark.tags.length === 0 ? bookmark.discourseTags.slice(0, 3) : [];
-  const folderColor = getFolderDotColor(folder);
 
   return (
     <article
@@ -133,9 +126,9 @@ export function BookmarkCard({
         </div>
       )}
 
-      {/* 分类色点 + 属性徽章 + 标签胶囊 */}
+      {/* 分类胶囊 + 属性徽章 + 标签胶囊 */}
       <div className="mt-2 flex flex-wrap items-center gap-1">
-        <FolderChip name={folder?.name ?? '待整理'} color={folderColor} />
+        <FolderChip folderId={folder?.id ?? bookmark.folderId} name={folder?.name ?? '待整理'} />
 
         {bookmark.contentType !== 'other' && (
           <Badge tone="neutral">{CONTENT_TYPE_LABELS[bookmark.contentType]}</Badge>

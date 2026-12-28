@@ -12,7 +12,6 @@ import {
   Copy,
   ExternalLink,
   FileSearch,
-  Folder,
   FolderPlus,
   Image as ImageIcon,
   ImageOff,
@@ -79,6 +78,7 @@ import {
   EmptyState,
   FloatingToast,
   FolderChip,
+  FolderIcon,
   Input,
   SnapshotSkeleton,
 } from '@/ui/components/ui/primitives';
@@ -97,7 +97,6 @@ import {
   formatBytes,
   formatRelativeTime,
   formatTrashRemaining,
-  getFolderDotColor,
   TRASH_RETENTION_OPTIONS,
 } from '@/ui/lib/utils';
 
@@ -1114,21 +1113,20 @@ export function VaultFullPageApp() {
                 const Icon = item.icon;
                 const active = !selectedFolderId && smartView === item.key;
                 const isStarNav = item.key === 'starred';
-                const isReviewNav = item.key === 'review';
-                const isUnreadNav = item.key === 'unread';
-                const isDangerNav = item.key === 'broken' || item.key === 'trash';
+                const isHighlightCount =
+                  item.count > 0 && (item.key === 'unread' || item.key === 'review');
                 const countTone =
                   item.count === 0
                     ? 'text-[var(--text-muted)] opacity-35'
-                    : isStarNav
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : isReviewNav
-                        ? 'text-violet-600 dark:text-violet-400'
-                        : isDangerNav
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : isUnreadNav
-                            ? 'text-[var(--accent-text)]'
-                            : 'text-[var(--text-muted)]';
+                    : active
+                      ? isStarNav
+                        ? 'text-amber-600 dark:text-amber-300'
+                        : 'text-[var(--accent-text)]'
+                      : isStarNav
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : isHighlightCount
+                          ? 'text-[var(--accent-text)]'
+                          : 'text-[var(--text-muted)]';
                 return (
                   <button
                     key={item.key}
@@ -1144,7 +1142,9 @@ export function VaultFullPageApp() {
                     className={cn(
                       'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition-colors duration-120 ease-out cursor-pointer',
                       active
-                        ? 'bg-slate-200/80 text-slate-950 shadow-2xs dark:bg-white/[0.09] dark:text-slate-50'
+                        ? isStarNav
+                          ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                          : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                         : 'text-[var(--text-secondary)] hover:bg-slate-200/50 dark:hover:bg-white/[0.04]',
                     )}
                   >
@@ -1154,13 +1154,9 @@ export function VaultFullPageApp() {
                           'h-3.5 w-3.5',
                           isStarNav && (active || item.count > 0)
                             ? 'fill-amber-400 text-amber-500'
-                            : isReviewNav && (active || item.count > 0)
-                              ? 'text-violet-500 dark:text-violet-400'
-                              : isDangerNav && (active || item.count > 0)
-                                ? 'text-rose-500 dark:text-rose-400'
-                                : active
-                                  ? 'text-[var(--accent-text)]'
-                                  : 'text-[var(--text-muted)]',
+                            : active
+                              ? 'text-[var(--accent-text)]'
+                              : 'text-[var(--text-muted)]',
                         )}
                       />
                       {item.label}
@@ -1173,7 +1169,7 @@ export function VaultFullPageApp() {
               })}
             </div>
 
-            {/* 自定义分类目录（低饱和色点区分） */}
+            {/* 自定义分类目录（语义专属极简图标 + 空目录柔和降噪） */}
             <div className="space-y-0.5">
               <div className="flex items-center justify-between px-2 pb-1">
                 <span className="text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
@@ -1211,15 +1207,18 @@ export function VaultFullPageApp() {
               {folders.map((folder) => {
                 const active = selectedFolderId === folder.id;
                 const count = folderCounts.get(folder.id) ?? 0;
-                const dotColor = getFolderDotColor(folder);
+                const isEmpty = count === 0;
                 return (
                   <div
                     key={folder.id}
                     className={cn(
-                      'group flex items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition-colors duration-120 ease-out',
+                      'group flex items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition-all duration-120 ease-out',
                       active
                         ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                        : 'text-[var(--text-secondary)] hover:bg-slate-200/50 dark:hover:bg-white/[0.04]',
+                        : cn(
+                            'text-[var(--text-secondary)] hover:bg-slate-200/50 dark:hover:bg-white/[0.04]',
+                            isEmpty && 'opacity-55 hover:opacity-100',
+                          ),
                     )}
                   >
                     <button
@@ -1231,18 +1230,24 @@ export function VaultFullPageApp() {
                       }}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
                     >
-                      <Folder
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 shrink-0"
-                        style={{ color: dotColor }}
+                      <FolderIcon
+                        folderId={folder.id}
+                        className={cn(
+                          'h-3.5 w-3.5 shrink-0',
+                          active ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)]',
+                        )}
                       />
                       <span className="truncate">{folder.name}</span>
                     </button>
                     <div className="flex items-center gap-1">
                       <span
                         className={cn(
-                          'text-[11px] tabular-nums text-[var(--text-muted)]',
-                          count === 0 && 'opacity-35',
+                          'text-[11px] tabular-nums',
+                          active
+                            ? 'text-[var(--accent-text)]'
+                            : isEmpty
+                              ? 'text-[var(--text-muted)] opacity-55'
+                              : 'text-[var(--text-muted)]',
                         )}
                       >
                         {count}
@@ -1708,7 +1713,6 @@ export function VaultFullPageApp() {
                 const isSelected = activeBookmark?.id === item.id;
                 const isBulkChecked = bulkMode && bulkSelectedIds.has(item.id);
                 const folder = foldersMap.get(item.folderId);
-                const folderColor = getFolderDotColor(folder);
                 const visibleItemTags = item.tags.slice(0, 3);
                 const extraItemTagCount = Math.max(0, item.tags.length - visibleItemTags.length);
                 const isPendingDelete = !isTrashView && pendingDeleteIds.has(item.id);
@@ -1820,7 +1824,10 @@ export function VaultFullPageApp() {
 
                             <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
                               <div className="flex flex-wrap items-center gap-1">
-                                <FolderChip name={folder?.name ?? '待整理'} color={folderColor} />
+                                <FolderChip
+                                  folderId={folder?.id ?? item.folderId}
+                                  name={folder?.name ?? '待整理'}
+                                />
                                 {isTrashView && item.deletedAt && (
                                   <Badge tone="rose">
                                     {formatTrashRemaining(
