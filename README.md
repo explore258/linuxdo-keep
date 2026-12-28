@@ -41,13 +41,21 @@
 
 ## 界面预览
 
-> 截图展示位已预留，欢迎在发布后将界面截图放入 `docs/screenshots/` 并取消下方注释启用展示。
+### 独立三栏大屏精读页（分类目录 · 星标精选 · AI 摘要 · 高清图文离线快照）
 
-<!--
-| 独立三栏大屏精读页 | 侧边栏快查与命令面板 |
+![DoKeep 独立三栏大屏精读页](./docs/screenshots/fullpage.png)
+
+### 贴内双粒度收藏 & 页内管理中心
+
+| 贴内一键收藏主楼 / 单楼层与轻提示 | 页内设置弹窗：OpenAI 兼容接口与隐私板块防线 |
 | :---: | :---: |
-| ![独立大屏精读页](./docs/screenshots/fullpage.png) | ![侧边栏快查](./docs/screenshots/sidepanel.png) |
--->
+| ![贴内一键收藏效果](./docs/screenshots/inpage.png) | ![页内设置弹窗](./docs/screenshots/settings.png) |
+
+### Chrome / Edge 原生侧边栏快查
+
+<p align="center">
+  <img src="./docs/screenshots/sidepanel.png" alt="DoKeep 侧边栏快查视图" width="380" />
+</p>
 
 ## 安装使用
 
