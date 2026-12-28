@@ -43,7 +43,7 @@ export function SettingsModal({
         onClick={onClose}
         className="fixed inset-0 bg-slate-950/55 backdrop-blur-[2px]"
       />
-      <div className="relative z-10 flex h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-[var(--bg-canvas)] shadow-2xl dark:border-slate-700">
+      <div className="relative z-10 flex h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl">
         <SettingsCenter
           mode="modal"
           initialTab={initialTab}

@@ -6,7 +6,6 @@ import {
   Clock,
   ExternalLink,
   FileText,
-  Folder,
   Link2,
   RefreshCw,
   Sparkles,
@@ -14,8 +13,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { BookmarkRecord, FolderRecord } from '@/types';
-import { Badge, Button } from '@/ui/components/ui/primitives';
-import { CONTENT_TYPE_LABELS, cn, formatBytes, formatRelativeTime } from '@/ui/lib/utils';
+import { Badge, Button, EmptyState, FolderChip } from '@/ui/components/ui/primitives';
+import {
+  CONTENT_TYPE_LABELS,
+  cn,
+  formatBytes,
+  formatRelativeTime,
+  getFolderDotColor,
+} from '@/ui/lib/utils';
 
 export interface BookmarkCardProps {
   bookmark: BookmarkRecord;
@@ -42,16 +47,19 @@ export function BookmarkCard({
 }: BookmarkCardProps) {
   const isRead = bookmark.readStatus === 'read';
   const isStarred = Boolean(bookmark.starred);
+  const visibleTags = bookmark.tags.slice(0, 3);
+  const hiddenTagCount = Math.max(0, bookmark.tags.length - visibleTags.length);
   const fallbackDiscourseTags =
     bookmark.tags.length === 0 ? bookmark.discourseTags.slice(0, 3) : [];
+  const folderColor = getFolderDotColor(folder);
 
   return (
     <article
       data-testid="bookmark-card"
       data-bookmark-id={bookmark.id}
       className={cn(
-        'group rounded-xl border border-slate-200/80 bg-white p-3 transition-all hover:border-teal-500/40 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-teal-500/40',
-        isRead && 'opacity-80',
+        'group rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 transition-colors duration-120 ease-out hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]',
+        isRead && 'opacity-75',
       )}
     >
       {/* 顶栏：标题 + 楼层 + 外链 */}
@@ -61,7 +69,7 @@ export function BookmarkCard({
           target="_blank"
           rel="noopener noreferrer"
           onClick={() => onOpenExternal?.(bookmark)}
-          className="line-clamp-2 text-[13px] font-semibold leading-snug text-slate-900 hover:text-teal-700 dark:text-slate-100 dark:hover:text-teal-400"
+          className="line-clamp-2 text-[13px] font-medium leading-snug text-[var(--text-primary)] transition-colors duration-120 hover:text-[var(--accent-text)]"
         >
           {bookmark.title}
         </a>
@@ -76,10 +84,10 @@ export function BookmarkCard({
               title={isStarred ? '取消星标' : '加入星标精选'}
               onClick={() => onToggleStar(bookmark)}
               className={cn(
-                'rounded-md p-1 transition cursor-pointer',
+                'rounded-lg p-1 transition-all duration-120 cursor-pointer',
                 isStarred
-                  ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/15'
-                  : 'text-slate-400 hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-slate-800',
+                  ? 'text-amber-500 hover:bg-amber-500/10'
+                  : 'text-[var(--text-muted)] opacity-0 hover:bg-white/[0.06] hover:text-amber-500 group-hover:opacity-100 group-focus-within:opacity-100',
               )}
             >
               <Star className={cn('h-3.5 w-3.5', isStarred && 'fill-amber-400 text-amber-500')} />
@@ -91,7 +99,7 @@ export function BookmarkCard({
             rel="noopener noreferrer"
             aria-label="打开原帖"
             onClick={() => onOpenExternal?.(bookmark)}
-            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="rounded-lg p-1 text-[var(--text-muted)] opacity-60 transition-all duration-120 hover:bg-slate-100 hover:text-[var(--text-primary)] hover:opacity-100 dark:hover:bg-white/[0.06]"
           >
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
@@ -100,7 +108,7 @@ export function BookmarkCard({
 
       {/* AI 一句话摘要 */}
       {bookmark.summary && (
-        <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+        <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
           {bookmark.summary}
         </p>
       )}
@@ -122,12 +130,9 @@ export function BookmarkCard({
         </div>
       )}
 
-      {/* 分类 + 属性徽章 + 标签胶囊 */}
+      {/* 分类色点 + 属性徽章 + 标签胶囊 */}
       <div className="mt-2 flex flex-wrap items-center gap-1">
-        <Badge tone="teal">
-          <Folder className="h-3 w-3" />
-          {folder?.name ?? '待整理'}
-        </Badge>
+        <FolderChip name={folder?.name ?? '待整理'} color={folderColor} />
 
         {bookmark.contentType !== 'other' && (
           <Badge tone="neutral">{CONTENT_TYPE_LABELS[bookmark.contentType]}</Badge>
@@ -161,16 +166,22 @@ export function BookmarkCard({
           </Badge>
         )}
 
-        {bookmark.tags.map((tag) => (
+        {visibleTags.map((tag) => (
           <button
             key={tag}
             type="button"
             onClick={() => onTagClick?.(tag)}
-            className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 transition hover:bg-teal-50 hover:text-teal-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-teal-500/20 dark:hover:text-teal-300 cursor-pointer"
+            className="rounded-[6px] bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 transition-colors duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] dark:bg-white/[0.06] dark:text-slate-300 cursor-pointer"
           >
             #{tag}
           </button>
         ))}
+
+        {hiddenTagCount > 0 && (
+          <span className="rounded-[6px] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
+            +{hiddenTagCount}
+          </span>
+        )}
 
         {fallbackDiscourseTags.map((tag) => (
           <button
@@ -179,7 +190,7 @@ export function BookmarkCard({
             data-testid="discourse-fallback-tag"
             title="原帖标签（尚未打个人标签时的辅助显示，点击筛选）"
             onClick={() => onTagClick?.(tag)}
-            className="rounded-md border border-dashed border-slate-300 px-1.5 py-0.5 text-[11px] text-slate-500 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-400 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+            className="rounded-[6px] border border-dashed border-[var(--border-strong)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors duration-120 hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
           >
             #{tag}
           </button>
@@ -205,7 +216,7 @@ export function BookmarkCard({
       )}
 
       {/* 底栏：元信息 + 快捷操作 */}
-      <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2 text-[11px] text-slate-400 dark:border-slate-800/80">
+      <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]">
         <div className="flex items-center gap-2 truncate">
           <span>@{bookmark.author}</span>
           {bookmark.discourseCategory && (
@@ -214,7 +225,7 @@ export function BookmarkCard({
           <span>{formatRelativeTime(bookmark.createdAt)}</span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5 opacity-65 transition-opacity duration-120 group-hover:opacity-100 group-focus-within:opacity-100">
           {bookmark.hasSnapshot && (
             <Button
               variant="ghost"
@@ -270,19 +281,17 @@ export function BookmarkCard({
 
 export function EmptyBookmarksState({ onOpenOptions }: { onOpenOptions: () => void }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 px-6 py-12 text-center dark:border-slate-800">
-      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
-        <BookOpen className="h-5 w-5" />
-      </div>
-      <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-slate-100">
-        当前视图还没有收藏
-      </h3>
-      <p className="mt-1 max-w-[260px] text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-        打开任意 Linux.do 帖子，点击楼层旁的「☆ 收藏」即可零延迟入库并自动保存离线快照。
-      </p>
-      <Button variant="primary" size="sm" className="mt-4" onClick={onOpenOptions}>
-        去设置大模型 / 导入旧书签
-      </Button>
-    </div>
+    <EmptyState
+      compact
+      className="rounded-xl border border-dashed border-[var(--border-strong)]"
+      icon={<BookOpen className="h-5 w-5" />}
+      title="当前视图还没有收藏"
+      description="打开任意 Linux.do 帖子，点击楼层旁的「☆ 收藏」即可零延迟入库并自动保存离线快照。"
+      action={
+        <Button variant="primary" size="sm" onClick={onOpenOptions}>
+          去设置大模型 / 导入旧书签
+        </Button>
+      }
+    />
   );
 }

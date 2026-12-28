@@ -1,6 +1,41 @@
 import { type ClassValue, clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import type { ContentType } from '@/types';
+import type { ContentType, FolderRecord } from '@/types';
+
+const DEFAULT_FOLDER_COLORS: Record<string, string> = {
+  inbox: '#94a3b8',
+  guides: '#14b8a6',
+  tools: '#6366f1',
+  ai: '#a855f7',
+  deals: '#f59e0b',
+  resources: '#10b981',
+};
+
+const CUSTOM_FOLDER_PALETTE = [
+  '#38bdf8',
+  '#34d399',
+  '#a78bfa',
+  '#fbbf24',
+  '#fb7185',
+  '#2dd4bf',
+  '#818cf8',
+  '#f472b6',
+];
+
+/** 为每个分类返回稳定的低饱和颜色点（内置目录兼容老数据，自定义目录按名称哈希取色） */
+export function getFolderDotColor(
+  folder?: Pick<FolderRecord, 'id' | 'name' | 'color'> | null,
+): string {
+  if (!folder) return '#94a3b8';
+  if (folder.color) return folder.color;
+  const builtin = DEFAULT_FOLDER_COLORS[folder.id];
+  if (builtin) return builtin;
+  let hash = 0;
+  for (const ch of folder.name) {
+    hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  }
+  return CUSTOM_FOLDER_PALETTE[hash % CUSTOM_FOLDER_PALETTE.length] ?? '#14b8a6';
+}
 
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));

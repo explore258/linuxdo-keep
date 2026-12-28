@@ -3,29 +3,55 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  /* 浅色四级明暗层次：左栏 base → 中栏 canvas → 阅读区/卡片 surface → 弹窗/浮层 elevated */
+  --bg-base: #f1f5f9;
   --bg-canvas: #f8fafc;
   --bg-surface: #ffffff;
+  --bg-surface-hover: #f8fafc;
+  --bg-elevated: #ffffff;
   --bg-muted: #f1f5f9;
+
   --text-primary: #0f172a;
   --text-secondary: #475569;
   --text-muted: #64748b;
-  --border-subtle: #e2e8f0;
+
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.14);
+
+  /* 沉稳低饱和翡翠青主色（主按钮统一配白字） */
   --accent: #0f766e;
-  --accent-soft: #ccfbf1;
+  --accent-hover: #115e59;
+  --accent-soft: rgba(13, 148, 136, 0.1);
+  --accent-text: #0f766e;
   --accent-fg: #ffffff;
+
+  --radius-chip: 6px;
+  --radius-control: 8px;
+  --radius-card: 12px;
 }
 
 .dark {
-  --bg-canvas: #0b0f17;
-  --bg-surface: #111827;
+  /* 深色四级逐级提亮：无需粗线条也能清晰区分三栏层次 */
+  --bg-base: #090c12;
+  --bg-canvas: #0d1117;
+  --bg-surface: #131a24;
+  --bg-surface-hover: #18212e;
+  --bg-elevated: #1a2230;
   --bg-muted: #1e293b;
-  --text-primary: #f1f5f9;
+
+  --text-primary: #eef2f6;
   --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
-  --border-subtle: #1f2937;
-  --accent: #14b8a6;
-  --accent-soft: rgba(20, 184, 166, 0.16);
-  --accent-fg: #042f2e;
+  --text-muted: #8b9bb0;
+
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.12);
+
+  /* 深色下改用沉稳 teal-600 配纯白字，克制不刺眼 */
+  --accent: #0d9488;
+  --accent-hover: #0f766e;
+  --accent-soft: rgba(20, 184, 166, 0.14);
+  --accent-text: #2dd4bf;
+  --accent-fg: #ffffff;
 }
 
 body {
@@ -33,8 +59,8 @@ body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family:
-    "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
-    sans-serif;
+    "HarmonyOS Sans SC", "MiSans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -45,8 +71,12 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.35);
+  background: rgba(100, 116, 139, 0.3);
   border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.5);
 }
 
 ::-webkit-scrollbar-track {
@@ -60,5 +90,33 @@ body {
   }
   to {
     transform: scaleX(0);
+  }
+}
+
+/* 右下角悬浮轻 Toast 入场动效 */
+@keyframes dokeep-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.dokeep-toast-enter {
+  animation: dokeep-toast-in 200ms ease-out forwards;
+}
+
+/* 尊重系统「减少动效」无障碍偏好（位于非 layer 层级，天然高于 Tailwind utilities） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
   }
 }

@@ -83,13 +83,13 @@ export function BulkActionBar({
   return (
     <div
       data-testid="bulk-action-bar"
-      className="shrink-0 border-t border-slate-200/90 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95"
+      className="shrink-0 border-t border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 backdrop-blur"
     >
       {/* 向上展开的上下文子面板 */}
       {mode === 'normal' && panel === 'folder' && (
         <div
           data-testid="bulk-folder-panel"
-          className="space-y-2 border-b border-slate-200/80 bg-slate-50/90 px-3 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/90"
+          className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs"
         >
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300">
             <span>将已选 {count} 篇移动到分类</span>
@@ -126,7 +126,7 @@ export function BulkActionBar({
       {mode === 'normal' && panel === 'tags' && (
         <div
           data-testid="bulk-tags-panel"
-          className="space-y-2 border-b border-slate-200/80 bg-slate-50/90 px-3 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/90"
+          className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-950">
@@ -237,7 +237,7 @@ export function BulkActionBar({
       {mode === 'normal' && panel === 'more' && (
         <div
           data-testid="bulk-more-panel"
-          className="space-y-1.5 border-b border-slate-200/80 bg-slate-50/90 px-3 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/90"
+          className="space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs"
         >
           <div className="grid grid-cols-2 gap-1.5">
             <Button

@@ -38,7 +38,7 @@ import {
   useVaultFolders,
   useVaultStats,
 } from '@/ui/hooks/useVaultData';
-import { cn, formatBytes } from '@/ui/lib/utils';
+import { cn, formatBytes, getFolderDotColor } from '@/ui/lib/utils';
 import { useUiStore } from '@/ui/stores/ui-store';
 
 export function SidePanelApp() {
@@ -240,7 +240,7 @@ export function SidePanelApp() {
   return (
     <div className="flex h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* 顶栏 */}
-      <header className="flex items-center justify-between border-b border-slate-200/80 bg-white/95 px-3 py-2.5 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95">
+      <header className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2.5">
         <div className="flex items-center gap-2">
           <VaultLogo className="h-6 w-6" />
           <span className="text-sm font-semibold tracking-tight">DoKeep</span>
@@ -299,7 +299,7 @@ export function SidePanelApp() {
       </header>
 
       {/* 搜索与快捷筛选区 */}
-      <div className="space-y-2 border-b border-slate-200/70 bg-white px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+      <div className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2.5">
         <div className="flex items-center gap-1.5">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
@@ -338,10 +338,10 @@ export function SidePanelApp() {
             type="button"
             onClick={() => setSelectedFolderId('all')}
             className={cn(
-              'shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium transition cursor-pointer',
+              'shrink-0 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors duration-120 cursor-pointer',
               selectedFolderId === 'all'
-                ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300',
+                ? 'bg-[var(--accent)] text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]',
             )}
           >
             全部 ({bookmarks.length})
@@ -350,19 +350,28 @@ export function SidePanelApp() {
           {folders.map((folder) => {
             const count = folderCounts.get(folder.id) ?? 0;
             const active = selectedFolderId === folder.id;
+            const dotColor = getFolderDotColor(folder);
             return (
               <button
                 key={folder.id}
                 type="button"
                 onClick={() => setSelectedFolderId(folder.id)}
                 className={cn(
-                  'shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium transition cursor-pointer',
+                  'inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors duration-120 cursor-pointer',
                   active
-                    ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300',
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]',
                 )}
               >
-                {folder.name} ({count})
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: active ? '#ffffff' : dotColor }}
+                />
+                <span>{folder.name}</span>
+                <span className={cn('text-[10px]', count === 0 ? 'opacity-40' : 'opacity-75')}>
+                  {count}
+                </span>
               </button>
             );
           })}
@@ -371,7 +380,7 @@ export function SidePanelApp() {
             type="button"
             aria-label="新建分类"
             onClick={() => setCreatingFolder((v) => !v)}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-dashed border-slate-300 px-2 py-1 text-[11px] text-slate-500 hover:border-teal-600 hover:text-teal-700 dark:border-slate-700 dark:text-slate-400 cursor-pointer"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] border border-dashed border-[var(--border-strong)] px-2 py-1 text-[11px] text-[var(--text-muted)] transition-colors duration-120 hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
           >
             <FolderPlus className="h-3 w-3" />
             新建
@@ -506,7 +515,7 @@ export function SidePanelApp() {
       </main>
 
       {/* 底栏空间与批量整理 */}
-      <footer className="flex items-center justify-between border-t border-slate-200/80 bg-white px-3 py-2 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+      <footer className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
         <span>
           快照 {stats.snapshotCount} 份 · 压缩占用 {formatBytes(stats.snapshotCompressedBytes)}
         </span>

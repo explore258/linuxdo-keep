@@ -12,7 +12,6 @@ import {
   Copy,
   ExternalLink,
   FileSearch,
-  Folder,
   FolderPlus,
   Image as ImageIcon,
   ImageOff,
@@ -73,7 +72,15 @@ import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { PendingDeleteCard } from '@/ui/components/PendingDeleteCard';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
-import { Badge, Button, Input } from '@/ui/components/ui/primitives';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  FloatingToast,
+  FolderChip,
+  Input,
+  SnapshotSkeleton,
+} from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
 import {
@@ -89,6 +96,7 @@ import {
   formatBytes,
   formatRelativeTime,
   formatTrashRemaining,
+  getFolderDotColor,
   TRASH_RETENTION_OPTIONS,
 } from '@/ui/lib/utils';
 
@@ -1045,15 +1053,17 @@ export function VaultFullPageApp() {
       data-testid="vault-fullpage"
       className="flex h-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
-      {/* 1. 左侧目录导航栏 */}
+      {/* 1. 左侧目录导航栏（最底层 --bg-base） */}
       {sidebarOpen && (
-        <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-950">
-          <div className="flex items-center justify-between border-b border-slate-200/70 px-3.5 py-3 dark:border-slate-800">
+        <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-base)]">
+          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
             <div className="flex items-center gap-2">
               <VaultLogo className="h-7 w-7" />
               <div>
-                <div className="text-xs font-bold leading-tight">DoKeep</div>
-                <div className="text-[10px] text-slate-400">独立大屏阅读库 · v{appVersion}</div>
+                <div className="text-xs font-semibold leading-tight">DoKeep</div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  独立阅读库 · v{appVersion}
+                </div>
               </div>
             </div>
             <Button
@@ -1069,7 +1079,7 @@ export function VaultFullPageApp() {
           <div className="flex-1 space-y-5 overflow-y-auto px-2.5 py-3 text-xs">
             {/* 智能视图 */}
             <div className="space-y-0.5">
-              <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="px-2 pb-1 text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
                 视图
               </div>
               {[
@@ -1103,7 +1113,20 @@ export function VaultFullPageApp() {
                 const Icon = item.icon;
                 const active = !selectedFolderId && smartView === item.key;
                 const isStarNav = item.key === 'starred';
-                const isTrashNav = item.key === 'trash';
+                const isReviewNav = item.key === 'review';
+                const isDangerNav = item.key === 'broken' || item.key === 'trash';
+                const countTone =
+                  item.count === 0
+                    ? 'text-[var(--text-muted)] opacity-35'
+                    : isStarNav
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : isReviewNav
+                        ? 'text-violet-600 dark:text-violet-400'
+                        : isDangerNav
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : item.key === 'unread'
+                            ? 'text-[var(--accent-text)]'
+                            : 'text-[var(--text-muted)]';
                 return (
                   <button
                     key={item.key}
@@ -1117,39 +1140,45 @@ export function VaultFullPageApp() {
                       exitBulkMode();
                     }}
                     className={cn(
-                      'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition cursor-pointer',
+                      'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition-colors duration-120 ease-out cursor-pointer',
                       active
                         ? isStarNav
-                          ? 'bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
-                          : isTrashNav
-                            ? 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
-                            : 'bg-teal-50 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300'
-                        : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900',
+                          ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                          : isReviewNav
+                            ? 'bg-violet-500/12 text-violet-700 dark:text-violet-300'
+                            : isDangerNav
+                              ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                              : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        : 'text-[var(--text-secondary)] hover:bg-slate-200/50 dark:hover:bg-white/[0.04]',
                     )}
                   >
                     <span className="flex items-center gap-2">
                       <Icon
-                        className={cn('h-3.5 w-3.5', isStarNav && 'fill-amber-400 text-amber-500')}
+                        className={cn(
+                          'h-3.5 w-3.5',
+                          isStarNav && item.count > 0 && 'fill-amber-400 text-amber-500',
+                          isReviewNav && item.count > 0 && 'text-violet-500 dark:text-violet-400',
+                        )}
                       />
                       {item.label}
                     </span>
-                    <span className="text-[11px] text-slate-400">{item.count}</span>
+                    <span className={cn('text-[11px] tabular-nums', countTone)}>{item.count}</span>
                   </button>
                 );
               })}
             </div>
 
-            {/* 自定义分类目录 */}
+            {/* 自定义分类目录（低饱和色点区分） */}
             <div className="space-y-0.5">
               <div className="flex items-center justify-between px-2 pb-1">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span className="text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
                   分类目录
                 </span>
                 <button
                   type="button"
                   aria-label="新建分类"
                   onClick={() => setCreatingFolder((v) => !v)}
-                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-teal-700 dark:hover:bg-slate-800 cursor-pointer"
+                  className="rounded-md p-0.5 text-[var(--text-muted)] transition-colors duration-120 hover:bg-slate-200/60 hover:text-[var(--accent-text)] dark:hover:bg-white/[0.06] cursor-pointer"
                 >
                   <FolderPlus className="h-3.5 w-3.5" />
                 </button>
@@ -1177,14 +1206,15 @@ export function VaultFullPageApp() {
               {folders.map((folder) => {
                 const active = selectedFolderId === folder.id;
                 const count = folderCounts.get(folder.id) ?? 0;
+                const dotColor = getFolderDotColor(folder);
                 return (
                   <div
                     key={folder.id}
                     className={cn(
-                      'group flex items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition',
+                      'group flex items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition-colors duration-120 ease-out',
                       active
-                        ? 'bg-teal-50 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300'
-                        : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900',
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        : 'text-[var(--text-secondary)] hover:bg-slate-200/50 dark:hover:bg-white/[0.04]',
                     )}
                   >
                     <button
@@ -1194,19 +1224,30 @@ export function VaultFullPageApp() {
                         setSessionReadIds(new Set());
                         exitBulkMode();
                       }}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                     >
-                      <Folder className="h-3.5 w-3.5 shrink-0" />
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: dotColor }}
+                      />
                       <span className="truncate">{folder.name}</span>
                     </button>
                     <div className="flex items-center gap-1">
-                      <span className="text-[11px] text-slate-400">{count}</span>
+                      <span
+                        className={cn(
+                          'text-[11px] tabular-nums text-[var(--text-muted)]',
+                          count === 0 && 'opacity-35',
+                        )}
+                      >
+                        {count}
+                      </span>
                       {!folder.isSystem && (
                         <button
                           type="button"
                           aria-label={`删除分类 ${folder.name}`}
                           onClick={() => void handleDeleteFolder(folder.id, folder.name)}
-                          className="hidden rounded p-0.5 text-slate-400 hover:text-rose-600 group-hover:inline-flex cursor-pointer"
+                          className="hidden rounded p-0.5 text-[var(--text-muted)] hover:text-rose-500 group-hover:inline-flex cursor-pointer"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -1221,7 +1262,7 @@ export function VaultFullPageApp() {
             {topTags.length > 0 && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between px-2">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  <span className="text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
                     热门标签
                   </span>
                   <div className="flex items-center gap-2">
@@ -1229,7 +1270,7 @@ export function VaultFullPageApp() {
                       <button
                         type="button"
                         onClick={() => setSelectedTag(null)}
-                        className="text-[10px] text-teal-600 hover:underline cursor-pointer"
+                        className="text-[11px] text-[var(--accent-text)] hover:underline cursor-pointer"
                       >
                         清除
                       </button>
@@ -1238,7 +1279,7 @@ export function VaultFullPageApp() {
                       type="button"
                       data-testid="sidebar-manage-tags-btn"
                       onClick={() => openSettingsModal('tags')}
-                      className="text-[10px] text-slate-400 hover:text-teal-600 hover:underline cursor-pointer"
+                      className="text-[11px] text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
                       管理
                     </button>
@@ -1254,14 +1295,14 @@ export function VaultFullPageApp() {
                         exitBulkMode();
                       }}
                       className={cn(
-                        'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition cursor-pointer',
+                        'inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11px] transition-colors duration-120 cursor-pointer',
                         selectedTag === tag
-                          ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300',
+                          ? 'bg-[var(--accent)] text-white'
+                          : 'bg-slate-200/60 text-[var(--text-secondary)] hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.11]',
                       )}
                     >
                       <span>#{tag}</span>
-                      <span className="opacity-65">{count}</span>
+                      <span className="opacity-60">{count}</span>
                     </button>
                   ))}
                 </div>
@@ -1269,7 +1310,7 @@ export function VaultFullPageApp() {
             )}
           </div>
 
-          <div className="space-y-2 border-t border-slate-200/70 p-2.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+          <div className="space-y-2 border-t border-[var(--border-subtle)] p-2.5 text-[11px] text-[var(--text-muted)]">
             <div className="px-1">
               快照 {stats.snapshotCount} 份 · {formatBytes(stats.snapshotCompressedBytes)}
             </div>
@@ -1301,9 +1342,9 @@ export function VaultFullPageApp() {
         </aside>
       )}
 
-      {/* 2. 中间收藏列表栏 */}
-      <section className="flex w-[320px] shrink-0 flex-col border-r border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-950/60 lg:w-[370px]">
-        <div className="space-y-2 border-b border-slate-200/80 bg-white px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+      {/* 2. 中间收藏列表栏（中间层 --bg-canvas） */}
+      <section className="flex w-[320px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] lg:w-[370px]">
+        <div className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5">
           <div className="flex items-center gap-1.5">
             {!sidebarOpen && (
               <Button
@@ -1627,29 +1668,27 @@ export function VaultFullPageApp() {
         {/* 虚拟滚动列表 */}
         <div ref={listParentRef} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
           {filteredBookmarks.length === 0 ? (
-            <div className="flex flex-col items-center justify-center px-4 py-12 text-center text-xs text-slate-400">
-              {!selectedFolderId && smartView === 'starred' ? (
-                <>
-                  <Star className="mb-2 h-7 w-7 text-amber-300 dark:text-amber-500/50" />
-                  <p className="font-medium text-slate-600 dark:text-slate-300">
-                    还没有星标精选帖子
-                  </p>
-                  <p className="mt-1 text-[11px] text-slate-400">
-                    在任意收藏卡片或精读页点击星标图标，即可将高价值干货收入这里
-                  </p>
-                </>
-              ) : isTrashView ? (
-                <>
-                  <Trash2 className="mb-2 h-7 w-7 text-slate-300 dark:text-slate-600" />
-                  <p className="font-medium text-slate-600 dark:text-slate-300">回收站是空的</p>
-                  <p className="mt-1 text-[11px] text-slate-400">
-                    删除的帖子会先暂存在这里，支持随时恢复、定时自动清除或一键清空
-                  </p>
-                </>
-              ) : (
-                <span>当前筛选条件下暂无收藏</span>
-              )}
-            </div>
+            !selectedFolderId && smartView === 'starred' ? (
+              <EmptyState
+                compact
+                icon={<Star className="h-5 w-5 text-amber-500" />}
+                title="还没有星标精选帖子"
+                description="在任意收藏卡片或精读页点击星标图标，即可将高价值干货收入这里"
+              />
+            ) : isTrashView ? (
+              <EmptyState
+                compact
+                icon={<Trash2 className="h-5 w-5 text-slate-400" />}
+                title="回收站是空的"
+                description="删除的帖子会先暂存在这里，支持随时恢复、定时自动清除或一键清空"
+              />
+            ) : (
+              <EmptyState
+                compact
+                icon={<Inbox className="h-5 w-5" />}
+                title="当前筛选条件下暂无收藏"
+              />
+            )
           ) : (
             <div
               style={{
@@ -1664,6 +1703,9 @@ export function VaultFullPageApp() {
                 const isSelected = activeBookmark?.id === item.id;
                 const isBulkChecked = bulkMode && bulkSelectedIds.has(item.id);
                 const folder = foldersMap.get(item.folderId);
+                const folderColor = getFolderDotColor(folder);
+                const visibleItemTags = item.tags.slice(0, 3);
+                const extraItemTagCount = Math.max(0, item.tags.length - visibleItemTags.length);
                 const isPendingDelete = !isTrashView && pendingDeleteIds.has(item.id);
 
                 return (
@@ -1692,18 +1734,29 @@ export function VaultFullPageApp() {
                         data-testid="vault-list-item"
                         data-bulk-checked={isBulkChecked ? 'true' : 'false'}
                         className={cn(
-                          'group relative rounded-xl border transition',
+                          'group relative overflow-hidden rounded-xl border transition-colors duration-120 ease-out',
                           bulkMode
                             ? isBulkChecked
                               ? isTrashView
-                                ? 'border-rose-500 bg-rose-50/70 ring-1 ring-rose-500/20 dark:border-rose-400 dark:bg-rose-500/10'
-                                : 'border-teal-600 bg-teal-50/70 ring-1 ring-teal-500/20 dark:border-teal-400 dark:bg-teal-500/10'
-                              : 'border-slate-200/80 bg-white/80 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/60'
+                                ? 'border-rose-500/60 bg-rose-500/10'
+                                : 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'
                             : isSelected
-                              ? 'border-teal-600 bg-white shadow-sm ring-1 ring-teal-500/20 dark:border-teal-500 dark:bg-slate-900'
-                              : 'border-slate-200/80 bg-white/80 hover:border-slate-300 hover:bg-white dark:border-slate-800 dark:bg-slate-900/60 dark:hover:bg-slate-900',
+                              ? 'border-[var(--border-strong)] bg-[var(--bg-surface-hover)] shadow-xs'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]',
                         )}
                       >
+                        {/* 选中态左侧 3px 状态竖条（克制替代整圈亮描边） */}
+                        {!bulkMode && isSelected && (
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              'absolute top-2 bottom-2 left-0 w-[3px] rounded-r-full',
+                              isTrashView ? 'bg-rose-500' : 'bg-[var(--accent)]',
+                            )}
+                          />
+                        )}
+
                         <button
                           type="button"
                           onClick={(e) => handleCardSelectClick(e, item)}
@@ -1717,12 +1770,12 @@ export function VaultFullPageApp() {
                               data-testid="vault-item-checkbox"
                               aria-hidden="true"
                               className={cn(
-                                'mt-0.5 shrink-0 transition',
+                                'mt-0.5 shrink-0 transition-colors duration-120',
                                 isBulkChecked
                                   ? isTrashView
-                                    ? 'text-rose-600 dark:text-rose-400'
-                                    : 'text-teal-600 dark:text-teal-400'
-                                  : 'text-slate-300 dark:text-slate-600',
+                                    ? 'text-rose-500'
+                                    : 'text-[var(--accent-text)]'
+                                  : 'text-[var(--text-muted)] opacity-50',
                               )}
                             >
                               {isBulkChecked ? (
@@ -1737,10 +1790,10 @@ export function VaultFullPageApp() {
                             <div className="flex items-start justify-between gap-2">
                               <span
                                 className={cn(
-                                  'line-clamp-2 text-xs font-semibold leading-snug',
+                                  'line-clamp-2 text-[13px] font-medium leading-snug',
                                   item.readStatus === 'read'
-                                    ? 'text-slate-500 dark:text-slate-400'
-                                    : 'text-slate-900 dark:text-slate-100',
+                                    ? 'text-[var(--text-muted)]'
+                                    : 'text-[var(--text-primary)]',
                                 )}
                               >
                                 {item.title}
@@ -1751,14 +1804,14 @@ export function VaultFullPageApp() {
                             </div>
 
                             {item.summary && (
-                              <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                              <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
                                 {item.summary}
                               </p>
                             )}
 
-                            <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
+                            <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
                               <div className="flex flex-wrap items-center gap-1">
-                                <Badge tone="teal">{folder?.name ?? '待整理'}</Badge>
+                                <FolderChip name={folder?.name ?? '待整理'} color={folderColor} />
                                 {isTrashView && item.deletedAt && (
                                   <Badge tone="rose">
                                     {formatTrashRemaining(
@@ -1768,7 +1821,7 @@ export function VaultFullPageApp() {
                                   </Badge>
                                 )}
                                 {!isTrashView && item.aiStatus === 'review' && (
-                                  <Badge tone="amber">待审核</Badge>
+                                  <Badge tone="indigo">待审核</Badge>
                                 )}
                                 {!isTrashView && item.aliveStatus === 'deleted' && (
                                   <Badge tone="rose">404</Badge>
@@ -1776,27 +1829,32 @@ export function VaultFullPageApp() {
                                 {!selectedFolderId &&
                                   smartView === 'unread' &&
                                   item.readStatus === 'read' && <Badge tone="emerald">已读</Badge>}
-                                {item.tags.length > 0
-                                  ? item.tags.slice(0, 2).map((tag) => (
+                                {visibleItemTags.length > 0
+                                  ? visibleItemTags.map((tag) => (
                                       <span
                                         key={tag}
-                                        className="rounded bg-slate-100 px-1 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                                        className="rounded-[6px] bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-white/[0.05] dark:text-slate-400"
                                       >
                                         #{tag}
                                       </span>
                                     ))
-                                  : item.discourseTags.slice(0, 2).map((tag) => (
+                                  : item.discourseTags.slice(0, 3).map((tag) => (
                                       <span
                                         key={`orig-${tag}`}
                                         data-testid="vault-discourse-fallback-tag"
                                         title="原帖标签（辅助展示）"
-                                        className="rounded border border-dashed border-slate-300 px-1 py-0.5 text-[10px] text-slate-400 dark:border-slate-700"
+                                        className="rounded-[6px] border border-dashed border-[var(--border-strong)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]"
                                       >
                                         #{tag}
                                       </span>
                                     ))}
+                                {extraItemTagCount > 0 && (
+                                  <span className="px-0.5 text-[10px] text-[var(--text-muted)]">
+                                    +{extraItemTagCount}
+                                  </span>
+                                )}
                               </div>
-                              <span>
+                              <span className="shrink-0 text-[11px] opacity-75">
                                 {isTrashView && item.deletedAt
                                   ? `删于 ${formatRelativeTime(item.deletedAt)}`
                                   : formatRelativeTime(item.createdAt)}
@@ -1805,7 +1863,7 @@ export function VaultFullPageApp() {
                           </div>
                         </button>
 
-                        {/* 卡片右上角快捷操作（多选模式下隐藏防误触） */}
+                        {/* 卡片右上角快捷操作（默认低调隐退，悬停/聚焦显现，已星标常驻） */}
                         {!bulkMode && (
                           <div className="absolute top-2.5 right-2 flex items-center gap-0.5">
                             {isTrashView ? (
@@ -1819,7 +1877,7 @@ export function VaultFullPageApp() {
                                     e.stopPropagation();
                                     void handleRestoreBookmark(item.id);
                                   }}
-                                  className="rounded-md p-1 text-slate-400 transition hover:bg-teal-50 hover:text-teal-700 dark:text-slate-400 dark:hover:bg-teal-500/15 dark:hover:text-teal-300 cursor-pointer"
+                                  className="rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
                                 >
                                   <RotateCcw className="h-3.5 w-3.5" />
                                 </button>
@@ -1832,7 +1890,7 @@ export function VaultFullPageApp() {
                                     e.stopPropagation();
                                     void handlePermanentDeleteBookmark(item.id);
                                   }}
-                                  className="rounded-md p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
+                                  className="rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -1850,10 +1908,15 @@ export function VaultFullPageApp() {
                                     void handleToggleStar(item);
                                   }}
                                   className={cn(
-                                    'rounded-md p-1 transition cursor-pointer',
+                                    'rounded-lg p-1 transition-all duration-120 cursor-pointer',
                                     item.starred
-                                      ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/15'
-                                      : 'text-slate-300 opacity-70 hover:bg-slate-100 hover:text-amber-500 hover:opacity-100 group-hover:opacity-100 dark:text-slate-600 dark:hover:bg-slate-800',
+                                      ? 'text-amber-500 hover:bg-amber-500/12'
+                                      : cn(
+                                          'text-[var(--text-muted)] hover:bg-slate-200/60 hover:text-amber-500 dark:hover:bg-white/[0.06]',
+                                          isSelected
+                                            ? 'opacity-45 hover:opacity-100 group-hover:opacity-100'
+                                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                                        ),
                                   )}
                                 >
                                   <Star
@@ -1872,7 +1935,12 @@ export function VaultFullPageApp() {
                                     e.stopPropagation();
                                     handleSoftDeleteBookmark(item.id);
                                   }}
-                                  className="rounded-md p-1 text-slate-300 opacity-65 transition hover:bg-rose-50 hover:text-rose-600 hover:opacity-100 group-hover:opacity-100 dark:text-slate-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
+                                  className={cn(
+                                    'rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer',
+                                    isSelected
+                                      ? 'opacity-45 hover:opacity-100 group-hover:opacity-100'
+                                      : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                                  )}
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -1911,51 +1979,25 @@ export function VaultFullPageApp() {
         )}
       </section>
 
-      {/* 3. 右侧宽屏精读主区 */}
-      <main className="flex min-w-0 flex-1 flex-col bg-white dark:bg-slate-950">
-        {notice && (
-          <div
-            data-testid="vault-notice"
-            className="flex items-center justify-between gap-2 border-b border-teal-500/20 bg-teal-50 px-6 py-1.5 text-xs text-teal-800 dark:bg-teal-500/15 dark:text-teal-200"
-          >
-            <span>{notice.text}</span>
-            {notice.undoRestoreIds && notice.undoRestoreIds.length > 0 && (
-              <button
-                type="button"
-                data-testid="vault-undo-bulk-delete"
-                onClick={() => void handleUndoBulkDelete(notice.undoRestoreIds!)}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold text-teal-700 hover:bg-teal-100 dark:text-teal-300 dark:hover:bg-teal-500/25 cursor-pointer"
-              >
-                <RotateCcw className="h-3 w-3" />
-                撤销 ({notice.undoRestoreIds.length})
-              </button>
-            )}
-          </div>
-        )}
-
+      {/* 3. 右侧宽屏精读主区（阅读高光层 --bg-surface） */}
+      <main className="flex min-w-0 flex-1 flex-col bg-[var(--bg-surface)]">
         {!activeBookmark ? (
-          <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300">
-              <BookOpen className="h-7 w-7" />
-            </div>
-            <h2 className="mt-4 text-base font-semibold">选择左侧任意收藏开始精读</h2>
-            <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-              在 Linux.do 帖子任意楼层点击「☆ 收藏」即可自动保存离线 Markdown 快照与 AI
-              摘要，在这里享受宽屏沉浸式阅读。
-            </p>
-            <Button
-              variant="primary"
-              size="md"
-              className="mt-5"
-              onClick={() => openSettingsModal('llm')}
-            >
-              前往设置模型 / 导入历史书签
-            </Button>
+          <div className="flex flex-1 items-center justify-center">
+            <EmptyState
+              icon={<BookOpen className="h-6 w-6" />}
+              title="选择左侧任意收藏开始精读"
+              description="在 Linux.do 帖子任意楼层点击「☆ 收藏」即可自动保存离线 Markdown 快照与 AI 摘要，在这里享受宽屏沉浸式阅读。"
+              action={
+                <Button variant="primary" size="md" onClick={() => openSettingsModal('llm')}>
+                  前往设置模型 / 导入历史书签
+                </Button>
+              }
+            />
           </div>
         ) : (
           <>
             {/* 顶部精读工具栏 */}
-            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-6 py-2.5 dark:border-slate-800">
+            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-6 py-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 {isTrashView ? (
                   <>
@@ -2091,7 +2133,7 @@ export function VaultFullPageApp() {
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => handleOpenOriginalPost(activeBookmark)}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-teal-700 px-3 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-2xs transition-all duration-120 ease-out active:scale-[0.97] hover:bg-[var(--accent-hover)]"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   打开原帖
@@ -2127,7 +2169,7 @@ export function VaultFullPageApp() {
             <div data-testid="vault-reader-pane" className="min-h-0 flex-1 overflow-y-auto">
               <article className="mx-auto max-w-3xl px-8 py-7">
                 {/* 标题与元信息 */}
-                <div className="space-y-3 border-b border-slate-200/80 pb-5 dark:border-slate-800">
+                <div className="space-y-3 border-b border-[var(--border-subtle)] pb-5">
                   <div className="flex flex-wrap items-center gap-2">
                     {activeBookmark.postNumber > 1 && (
                       <Badge tone="indigo">第 #{activeBookmark.postNumber} 楼回复</Badge>
@@ -2154,11 +2196,11 @@ export function VaultFullPageApp() {
                     )}
                   </div>
 
-                  <h1 className="text-2xl font-bold leading-snug tracking-tight text-slate-950 dark:text-white">
+                  <h1 className="text-2xl font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
                     {activeBookmark.title}
                   </h1>
 
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
                     <span>作者：@{activeBookmark.author}</span>
                     {activeBookmark.discourseCategory && (
                       <span>原板块：{activeBookmark.discourseCategory}</span>
@@ -2174,7 +2216,7 @@ export function VaultFullPageApp() {
                 </div>
 
                 {/* AI 摘要、待审核提示、外链与标签编辑卡片 */}
-                <div className="my-5 space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/70">
+                <div className="my-5 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
                   {activeBookmark.aiStatus === 'review' && activeBookmark.aiSuggestion && (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-500/15 dark:text-amber-200">
                       <span>
@@ -2295,16 +2337,14 @@ export function VaultFullPageApp() {
                 {/* 离线正文快照主体 */}
                 <section className="pt-2">
                   {snapshotLoading ? (
-                    <p className="py-12 text-center text-sm text-slate-400">
-                      正在解压离线正文快照…
-                    </p>
+                    <SnapshotSkeleton />
                   ) : snapshotMd ? (
                     <MarkdownRenderer
                       markdown={snapshotMd}
                       hideImages={!settings.showSnapshotImages}
                     />
                   ) : (
-                    <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500 dark:border-slate-800">
+                    <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center text-xs text-[var(--text-muted)]">
                       该收藏暂无离线正文快照（可能是批量导入的摘要条目，重新在原帖点击一次收藏即可补抓完整正文快照）。
                     </div>
                   )}
@@ -2314,6 +2354,27 @@ export function VaultFullPageApp() {
           </>
         )}
       </main>
+
+      {/* 右下角统一悬浮轻 Toast（不挤动阅读区布局，与帖内提示同源） */}
+      {notice && (
+        <FloatingToast
+          testId="vault-notice"
+          message={notice.text}
+          action={
+            notice.undoRestoreIds && notice.undoRestoreIds.length > 0 ? (
+              <button
+                type="button"
+                data-testid="vault-undo-bulk-delete"
+                onClick={() => void handleUndoBulkDelete(notice.undoRestoreIds!)}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/10 px-2 py-1 text-xs font-medium text-teal-300 transition-colors duration-120 hover:bg-white/20 cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                撤销 ({notice.undoRestoreIds.length})
+              </button>
+            ) : undefined
+          }
+        />
+      )}
 
       {/* 全局命令搜索面板 */}
       <CommandSearch

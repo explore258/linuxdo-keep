@@ -188,12 +188,49 @@ export const AiClassifyOutputSchema = z.object({
 export type AiClassifyOutput = z.infer<typeof AiClassifyOutputSchema>;
 
 export const DEFAULT_FOLDERS: Omit<FolderRecord, 'createdAt'>[] = [
-  { id: 'inbox', name: '待整理', description: '新收藏尚未归类', order: 0, isSystem: true },
-  { id: 'guides', name: '教程攻略', description: '技术教程、配置指南、实战经验', order: 1 },
-  { id: 'tools', name: '开源工具', description: '软件、脚本、开源项目、实用网站', order: 2 },
-  { id: 'ai', name: 'AI 与模型', description: '大模型、提示词、Agent、API 技巧', order: 3 },
-  { id: 'deals', name: '羊毛福利', description: '限时优惠、免费额度、活动福利', order: 4 },
-  { id: 'resources', name: '资料资源', description: '文档、数据集、合集、学习资料', order: 5 },
+  {
+    id: 'inbox',
+    name: '待整理',
+    description: '新收藏尚未归类',
+    color: '#94a3b8',
+    order: 0,
+    isSystem: true,
+  },
+  {
+    id: 'guides',
+    name: '教程攻略',
+    description: '技术教程、配置指南、实战经验',
+    color: '#14b8a6',
+    order: 1,
+  },
+  {
+    id: 'tools',
+    name: '开源工具',
+    description: '软件、脚本、开源项目、实用网站',
+    color: '#6366f1',
+    order: 2,
+  },
+  {
+    id: 'ai',
+    name: 'AI 与模型',
+    description: '大模型、提示词、Agent、API 技巧',
+    color: '#a855f7',
+    order: 3,
+  },
+  {
+    id: 'deals',
+    name: '羊毛福利',
+    description: '限时优惠、免费额度、活动福利',
+    color: '#f59e0b',
+    order: 4,
+  },
+  {
+    id: 'resources',
+    name: '资料资源',
+    description: '文档、数据集、合集、学习资料',
+    color: '#10b981',
+    order: 5,
+  },
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {

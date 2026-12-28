@@ -18,36 +18,38 @@ function ensureStyles(): void {
       gap: 4px;
       padding: 4px 10px;
       margin-left: 6px;
-      border-radius: 6px;
-      border: 1px solid rgba(15, 118, 110, 0.35);
-      background: rgba(15, 118, 110, 0.1);
-      color: #0f766e;
+      border-radius: 8px;
+      border: 1px solid var(--primary-low-mid, rgba(100, 116, 139, 0.28));
+      background: transparent;
+      color: var(--primary-medium, #64748b);
       font-size: 12px;
       font-weight: 500;
       line-height: 1.4;
       cursor: pointer;
       white-space: nowrap;
       vertical-align: middle;
-      transition: all 140ms ease;
-    }
-    @media (prefers-color-scheme: dark) {
-      .dokeep-save-btn {
-        color: #2dd4bf;
-        border-color: rgba(45, 212, 191, 0.35);
-        background: rgba(20, 184, 166, 0.12);
-      }
+      transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out, transform 120ms ease-out;
     }
     .dokeep-save-btn:hover {
-      background: rgba(15, 118, 110, 0.2);
-      border-color: rgba(15, 118, 110, 0.65);
+      background: var(--primary-low, rgba(13, 148, 136, 0.1));
+      color: var(--primary, #0f172a);
+      border-color: var(--primary-med-or-secondary-med, rgba(13, 148, 136, 0.45));
+    }
+    .dokeep-save-btn:active {
+      transform: scale(0.97);
     }
     .dokeep-save-btn[data-saved="true"] {
-      background: #0f766e;
+      background: #0d9488;
       color: #ffffff;
+      border-color: #0d9488;
+    }
+    .dokeep-save-btn[data-saved="true"]:hover {
+      background: #0f766e;
       border-color: #0f766e;
+      color: #ffffff;
     }
     .dokeep-save-btn:disabled {
-      opacity: 0.6;
+      opacity: 0.55;
       cursor: wait;
     }
     #${TOAST_ID} {
@@ -57,35 +59,48 @@ function ensureStyles(): void {
       z-index: 2147483647;
       max-width: 420px;
       padding: 10px 14px;
-      border-radius: 10px;
-      background: #0f172a;
-      color: #f8fafc;
-      font-size: 13px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: #1a2230;
+      color: #eef2f6;
+      font-size: 12px;
       line-height: 1.45;
-      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.32);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
       display: flex;
       align-items: center;
       gap: 8px;
       opacity: 0;
       transform: translateY(8px);
-      transition: opacity 160ms ease, transform 160ms ease;
+      transition: opacity 200ms ease-out, transform 200ms ease-out;
     }
     #${TOAST_ID}[data-visible="true"] {
       opacity: 1;
       transform: translateY(0);
     }
     #${TOAST_ID} button {
-      background: rgba(255, 255, 255, 0.14);
-      color: #f8fafc;
-      border: none;
-      border-radius: 6px;
-      padding: 4px 8px;
+      background: rgba(255, 255, 255, 0.1);
+      color: #eef2f6;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      padding: 4px 9px;
       font-size: 12px;
+      font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
+      transition: background-color 120ms ease-out, transform 120ms ease-out;
     }
     #${TOAST_ID} button:hover {
-      background: rgba(255, 255, 255, 0.24);
+      background: rgba(255, 255, 255, 0.18);
+    }
+    #${TOAST_ID} button:active {
+      transform: scale(0.97);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .dokeep-save-btn,
+      #${TOAST_ID},
+      #${TOAST_ID} button {
+        transition: none !important;
+      }
     }
   `;
   document.head.appendChild(style);
