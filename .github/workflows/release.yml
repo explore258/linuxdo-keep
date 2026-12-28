@@ -26,6 +26,9 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - name: Verify tag & extract release notes from CHANGELOG.md
+        run: node scripts/extract-release-notes.mjs "${{ github.ref_name }}" release-body.md
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -44,13 +47,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          body: |
-            ## 安装说明
-
-            - **Chrome / Edge（Manifest V3）**：下载下方 `linuxdo-keep-*-chrome.zip`，解压到本地固定目录后，在 `chrome://extensions/` 开启「开发者模式」→ 点击「加载已解压的扩展程序」选择解压目录。
-            - **Firefox（MV2）**：下载下方 `linuxdo-keep-*-firefox.zip`，在 `about:debugging#/runtime/this-firefox` 点击「临时载入附加组件」加载。
-
-            详细配置指南见 [USER_GUIDE.md](https://github.com/explore258/linuxdo-keep/blob/main/USER_GUIDE.md)，完整更新记录见 [CHANGELOG.md](https://github.com/explore258/linuxdo-keep/blob/main/CHANGELOG.md)。
+          body_path: release-body.md
           files: |
             .output/*-chrome.zip
             .output/*-firefox.zip
