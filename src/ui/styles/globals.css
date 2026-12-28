@@ -83,6 +83,16 @@ body {
   background: transparent;
 }
 
+/* 横向胶囊筛选栏隐藏滚动条（配合右端渐隐遮罩与滚轮横滚） */
+.dokeep-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.dokeep-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* 原地撤销卡片 3 秒倒计时进度条（纯 GPU transform，零布局回流） */
 @keyframes dokeep-countdown {
   from {

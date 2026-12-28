@@ -13,12 +13,17 @@ import {
   ExternalLink,
   FileSearch,
   FolderPlus,
+  HelpCircle,
   Image as ImageIcon,
   ImageOff,
   Inbox,
   Link2,
   ListChecks,
+  ListTree,
+  Maximize2,
+  Minimize2,
   Moon,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -29,6 +34,7 @@ import {
   Sparkles,
   Square,
   Star,
+  StickyNote,
   Sun,
   Tag,
   Trash2,
@@ -56,6 +62,7 @@ import {
   softDeleteBookmark,
   softDeleteBookmarksBatch,
   toggleBookmarkStar,
+  updateBookmarkNote,
   updateBookmarkReadStatus,
   updateBookmarksReadStatusBatch,
   updateBookmarksStarBatch,
@@ -69,7 +76,7 @@ import { computeTagStats, getPromotableDiscourseTags } from '@/core/tags/normali
 import type { BookmarkRecord, ReadStatus } from '@/types';
 import { BulkActionBar } from '@/ui/components/BulkActionBar';
 import { CommandSearch } from '@/ui/components/CommandSearch';
-import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
+import { extractMarkdownHeadings, MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { PendingDeleteCard } from '@/ui/components/PendingDeleteCard';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
@@ -134,7 +141,8 @@ function readInitialSettingsTab(): SettingsTabKey | null {
     tab === 'llm' ||
     tab === 'rules' ||
     tab === 'import' ||
-    tab === 'sync'
+    tab === 'sync' ||
+    tab === 'help'
   ) {
     return tab;
   }
@@ -148,9 +156,9 @@ function getExtensionVersion(): string {
         chrome?: { runtime?: { getManifest?: () => { version?: string } } };
       }
     ).chrome?.runtime?.getManifest?.();
-    return manifest?.version ?? '0.9.0';
+    return manifest?.version ?? '1.0.0';
   } catch {
-    return '0.9.0';
+    return '1.0.0';
   }
 }
 
@@ -184,6 +192,19 @@ export function VaultFullPageApp() {
   const [snapshotMd, setSnapshotMd] = useState<string>('');
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const [readProgress, setReadProgress] = useState(0);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [readerMoreOpen, setReaderMoreOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [noteExpanded, setNoteExpanded] = useState(false);
+  const [noteSaveState, setNoteSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const readerScrollRef = useRef<HTMLDivElement>(null);
+  const readerMoreRef = useRef<HTMLDivElement>(null);
+  const noteDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const noteOwnerIdRef = useRef<string | null>(null);
+  const noteDraftRef = useRef('');
+  const noteDirtyRef = useRef(false);
   const [notice, setNotice] = useState<{ text: string; undoRestoreIds?: string[] } | null>(null);
   const [snapshotsTextMap, setSnapshotsTextMap] = useState<Map<string, string> | undefined>();
   // 在「未读待看」视图下保留本会话刚标记为已读的条目，防止精读中途文章从列表跳走
@@ -577,7 +598,7 @@ export function VaultFullPageApp() {
     overscan: 8,
   });
 
-  const flash = (msg: string, undoRestoreIds?: string[]) => {
+  const flash = useCallback((msg: string, undoRestoreIds?: string[]) => {
     setNotice({ text: msg, undoRestoreIds });
     setTimeout(
       () => {
@@ -585,7 +606,7 @@ export function VaultFullPageApp() {
       },
       undoRestoreIds ? 5000 : 2600,
     );
-  };
+  }, []);
 
   const exitBulkMode = () => {
     setBulkMode(false);
@@ -1075,15 +1096,241 @@ export function VaultFullPageApp() {
     }
   };
 
+  const tocHeadings = useMemo(() => extractMarkdownHeadings(snapshotMd), [snapshotMd]);
+  const hasToc = tocHeadings.length >= 3;
+
+  // 切帖时同步个人批注、重置阅读进度条与收起浮层（切换前先刷盘未保存批注防丢字）
+  const activeBookmarkNote = activeBookmark?.note ?? '';
+  useEffect(() => {
+    const prevId = noteOwnerIdRef.current;
+    if (prevId && prevId !== activeBookmarkId && noteDirtyRef.current) {
+      if (noteDebounceRef.current !== null) {
+        clearTimeout(noteDebounceRef.current);
+        noteDebounceRef.current = null;
+      }
+      noteDirtyRef.current = false;
+      void updateBookmarkNote(prevId, noteDraftRef.current);
+    }
+
+    if (prevId !== activeBookmarkId) {
+      noteOwnerIdRef.current = activeBookmarkId;
+      noteDirtyRef.current = false;
+      noteDraftRef.current = activeBookmarkNote;
+      setNoteDraft(activeBookmarkNote);
+      setNoteExpanded(Boolean(activeBookmarkNote));
+      setNoteSaveState('idle');
+      setReadProgress(0);
+      setTocOpen(false);
+      setReaderMoreOpen(false);
+      if (readerScrollRef.current) {
+        readerScrollRef.current.scrollTop = 0;
+      }
+    } else if (!noteDirtyRef.current && activeBookmarkNote !== noteDraftRef.current) {
+      noteDraftRef.current = activeBookmarkNote;
+      setNoteDraft(activeBookmarkNote);
+      if (activeBookmarkNote) setNoteExpanded(true);
+    }
+  }, [activeBookmarkId, activeBookmarkNote]);
+
+  // 组件卸载前刷盘待保存批注
+  useEffect(() => {
+    return () => {
+      if (noteDebounceRef.current !== null) {
+        clearTimeout(noteDebounceRef.current);
+      }
+    };
+  }, []);
+
+  // 点击外部关闭精读顶栏「更多」菜单
+  useEffect(() => {
+    if (!readerMoreOpen) return;
+    const onPointerDown = (e: globalThis.MouseEvent) => {
+      if (readerMoreRef.current && !readerMoreRef.current.contains(e.target as Node)) {
+        setReaderMoreOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [readerMoreOpen]);
+
+  const handleReaderScroll = () => {
+    const el = readerScrollRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 0) {
+      setReadProgress(0);
+      return;
+    }
+    setReadProgress(Math.min(1, Math.max(0, el.scrollTop / maxScroll)));
+  };
+
+  const handleJumpToHeading = (headingId: string) => {
+    const container = readerScrollRef.current;
+    const target = document.getElementById(headingId);
+    if (!container || !target) return;
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const nextTop = container.scrollTop + (targetRect.top - containerRect.top) - 16;
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+  };
+
+  const persistNoteNow = useCallback(async (bookmarkId: string, value: string) => {
+    if (noteDebounceRef.current !== null) {
+      clearTimeout(noteDebounceRef.current);
+      noteDebounceRef.current = null;
+    }
+    noteDirtyRef.current = false;
+    setNoteSaveState('saving');
+    try {
+      await updateBookmarkNote(bookmarkId, value);
+      setNoteSaveState('saved');
+      setTimeout(() => {
+        setNoteSaveState((curr) => (curr === 'saved' ? 'idle' : curr));
+      }, 1500);
+    } catch {
+      setNoteSaveState('idle');
+    }
+  }, []);
+
+  const handleNoteChange = (bookmarkId: string, value: string) => {
+    noteDraftRef.current = value;
+    setNoteDraft(value);
+    noteDirtyRef.current = true;
+    setNoteSaveState('saving');
+    if (noteDebounceRef.current !== null) {
+      clearTimeout(noteDebounceRef.current);
+    }
+    noteDebounceRef.current = setTimeout(() => {
+      void persistNoteNow(bookmarkId, value);
+    }, 500);
+  };
+
   const estimatedMinutes = Math.max(1, Math.round(snapshotMd.length / 450));
+
+  // 精读区高频键盘流快捷键：J/K(↑/↓) 切帖、F 专注模式、S 星标、R 已读、O 打开原帖、Esc 退出专注或浮层
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (commandOpen || settingsOpen || bulkMode) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tagName = target?.tagName;
+      if (
+        tagName === 'INPUT' ||
+        tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (readerMoreOpen) {
+          e.preventDefault();
+          setReaderMoreOpen(false);
+          return;
+        }
+        if (tocOpen) {
+          e.preventDefault();
+          setTocOpen(false);
+          return;
+        }
+        if (focusMode) {
+          e.preventDefault();
+          setFocusMode(false);
+        }
+        return;
+      }
+
+      const lower = e.key.toLowerCase();
+      if (lower === 'f' && activeBookmark) {
+        e.preventDefault();
+        setFocusMode((v) => !v);
+        return;
+      }
+
+      if (lower === 'j' || e.key === 'ArrowDown') {
+        if (filteredBookmarks.length === 0) return;
+        e.preventDefault();
+        const idx = activeBookmark
+          ? filteredBookmarks.findIndex((b) => b.id === activeBookmark.id)
+          : -1;
+        const nextIdx = Math.min(filteredBookmarks.length - 1, idx + 1);
+        const nextItem = filteredBookmarks[nextIdx];
+        if (nextItem) {
+          setSelectedId(nextItem.id);
+          virtualizer.scrollToIndex(nextIdx, { align: 'auto' });
+        }
+        return;
+      }
+
+      if (lower === 'k' || e.key === 'ArrowUp') {
+        if (filteredBookmarks.length === 0) return;
+        e.preventDefault();
+        const idx = activeBookmark
+          ? filteredBookmarks.findIndex((b) => b.id === activeBookmark.id)
+          : 0;
+        const prevIdx = Math.max(0, idx - 1);
+        const prevItem = filteredBookmarks[prevIdx];
+        if (prevItem) {
+          setSelectedId(prevItem.id);
+          virtualizer.scrollToIndex(prevIdx, { align: 'auto' });
+        }
+        return;
+      }
+
+      if (!activeBookmark || isTrashView) return;
+
+      if (lower === 's') {
+        e.preventDefault();
+        void toggleBookmarkStar(activeBookmark.id).then((next) =>
+          flash(next ? '已加入星标精选' : '已取消星标'),
+        );
+        return;
+      }
+
+      if (lower === 'r') {
+        e.preventDefault();
+        const nextStatus: ReadStatus = activeBookmark.readStatus === 'read' ? 'unread' : 'read';
+        void updateBookmarkReadStatus(activeBookmark.id, nextStatus).then(() =>
+          flash(nextStatus === 'read' ? '已标记为已读' : '已标记为未读'),
+        );
+        return;
+      }
+
+      if (lower === 'o') {
+        e.preventDefault();
+        if (settings.autoMarkReadOnOpen && activeBookmark.readStatus === 'unread') {
+          void updateBookmarkReadStatus(activeBookmark.id, 'read');
+        }
+        window.open(activeBookmark.url, '_blank', 'noopener,noreferrer');
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    commandOpen,
+    settingsOpen,
+    bulkMode,
+    readerMoreOpen,
+    tocOpen,
+    focusMode,
+    activeBookmark,
+    filteredBookmarks,
+    isTrashView,
+    settings.autoMarkReadOnOpen,
+    virtualizer,
+    flash,
+  ]);
 
   return (
     <div
       data-testid="vault-fullpage"
+      data-focus-mode={focusMode ? 'true' : 'false'}
       className="flex h-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
       {/* 1. 左侧目录导航栏（最底层 --bg-base） */}
-      {sidebarOpen && (
+      {!focusMode && sidebarOpen && (
         <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-base)]">
           <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
             <div className="flex items-center gap-2">
@@ -1376,9 +1623,20 @@ export function VaultFullPageApp() {
                 管理与设置
               </Button>
               <Button
+                data-testid="vault-open-help-btn"
+                variant="outline"
+                size="icon"
+                aria-label="使用帮助与快捷键"
+                title="使用帮助与快捷键"
+                onClick={() => openSettingsModal('help')}
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+              </Button>
+              <Button
                 variant="outline"
                 size="icon"
                 aria-label="切换明暗主题"
+                title="切换明暗主题"
                 onClick={() => void toggleTheme()}
               >
                 {settings.theme === 'dark' ? (
@@ -1393,651 +1651,657 @@ export function VaultFullPageApp() {
       )}
 
       {/* 2. 中间收藏列表栏（中间层 --bg-canvas） */}
-      <section className="flex w-[320px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] lg:w-[370px]">
-        <div className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5">
-          <div className="flex items-center gap-1.5">
-            {!sidebarOpen && (
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="展开左侧栏"
-                onClick={() => setSidebarOpen(true)}
-              >
-                <PanelLeftOpen className="h-4 w-4" />
-              </Button>
-            )}
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-              <Input
-                aria-label="搜索收藏"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜标题、摘要、标签…"
-                className="pl-8 pr-7"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  aria-label="清空搜索"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+      {!focusMode && (
+        <section className="flex w-[320px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] lg:w-[370px]">
+          <div className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5">
+            <div className="flex items-center gap-1.5">
+              {!sidebarOpen && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="展开左侧栏"
+                  onClick={() => setSidebarOpen(true)}
                 >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                  <PanelLeftOpen className="h-4 w-4" />
+                </Button>
               )}
-            </div>
-            <Button
-              variant={fullTextSearch ? 'primary' : 'outline'}
-              size="sm"
-              title="按需解压快照参与全文检索"
-              onClick={() => setFullTextSearch((v) => !v)}
-            >
-              <FileSearch className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="全局命令搜索"
-              title="命令面板 (Alt+K)"
-              onClick={() => setCommandOpen(true)}
-            >
-              <CommandIcon className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-
-          {bulkMode ? (
-            <div
-              data-testid="vault-bulk-header"
-              className="flex items-center justify-between gap-2 rounded-lg bg-teal-50/90 px-2.5 py-1.5 text-[11px] dark:bg-teal-500/15"
-            >
-              <span className="font-semibold text-teal-800 dark:text-teal-200">
-                已选 {visibleSelectedBookmarks.length} / {filteredBookmarks.length}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="vault-bulk-select-all"
-                  onClick={handleBulkSelectAllToggle}
-                  className="font-medium text-teal-700 hover:underline dark:text-teal-300 cursor-pointer"
-                >
-                  {allVisibleSelected ? '全不选' : '全选'}
-                </button>
-                <button
-                  type="button"
-                  data-testid="vault-bulk-invert"
-                  onClick={handleBulkInvertSelection}
-                  className="text-slate-600 hover:text-teal-700 hover:underline dark:text-slate-300 dark:hover:text-teal-300 cursor-pointer"
-                >
-                  反选
-                </button>
-                <button
-                  type="button"
-                  data-testid="vault-bulk-exit"
-                  onClick={exitBulkMode}
-                  className="rounded bg-white px-1.5 py-0.5 font-medium text-slate-600 shadow-2xs hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white cursor-pointer"
-                >
-                  完成
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-center justify-between text-[11px] text-slate-500">
-              <span className="flex items-center gap-1.5">
-                {!selectedFolderId && smartView === 'starred' && (
-                  <span
-                    data-testid="starred-page-badge"
-                    className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400"
-                  >
-                    <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                    星标精选
-                  </span>
-                )}
-                {isTrashView && (
-                  <span
-                    data-testid="trash-page-badge"
-                    className="inline-flex items-center gap-1 font-semibold text-rose-600 dark:text-rose-400"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    回收站
-                  </span>
-                )}
-                <span>共 {filteredBookmarks.length} 篇</span>
-              </span>
-              <div className="flex items-center gap-1.5">
-                {filteredBookmarks.length > 0 && (
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                <Input
+                  aria-label="搜索收藏"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜标题、摘要、标签…"
+                  className="pl-8 pr-7"
+                />
+                {searchQuery && (
                   <button
                     type="button"
-                    data-testid="vault-bulk-toggle"
-                    title="进入批量多选（也可直接 Shift+点击 或 Ctrl+点击卡片）"
-                    onClick={() => setBulkMode(true)}
-                    className="inline-flex items-center gap-1 rounded border border-slate-200 px-1.5 py-0.5 text-[11px] text-slate-600 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+                    aria-label="清空搜索"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
                   >
-                    <ListChecks className="h-3 w-3" />
-                    多选
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 )}
-                {!isTrashView && (
-                  <select
-                    aria-label="排序方式"
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as 'createdAt' | 'updatedAt')}
-                    className="rounded border border-slate-200 bg-transparent px-1.5 py-0.5 text-[11px] dark:border-slate-700"
-                  >
-                    <option value="createdAt">按收藏时间</option>
-                    <option value="updatedAt">按最近更新</option>
-                  </select>
-                )}
               </div>
+              <Button
+                variant={fullTextSearch ? 'primary' : 'outline'}
+                size="sm"
+                title="按需解压快照参与全文检索"
+                onClick={() => setFullTextSearch((v) => !v)}
+              >
+                <FileSearch className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="全局命令搜索"
+                title="命令面板 (Alt+K)"
+                onClick={() => setCommandOpen(true)}
+              >
+                <CommandIcon className="h-3.5 w-3.5" />
+              </Button>
             </div>
-          )}
 
-          {/* 回收站自动清理周期与一键清空控制条 */}
-          {isTrashView && (
-            <div
-              data-testid="trash-action-bar"
-              className="space-y-2 rounded-lg border border-rose-200/80 bg-rose-50/70 p-2 text-[11px] dark:border-rose-500/30 dark:bg-rose-500/10"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="shrink-0 text-slate-600 dark:text-slate-300">自动清除</span>
-                <select
-                  aria-label="回收站自动清除周期"
-                  data-testid="trash-retention-select"
-                  value={settings.trashRetentionDays}
-                  onChange={(e) => void handleTrashRetentionChange(Number(e.target.value))}
-                  className="h-6 rounded border border-slate-200 bg-white px-1.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                >
-                  {TRASH_RETENTION_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {trashBookmarks.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <Button
-                    data-testid="vault-trash-restore-all"
-                    variant="outline"
-                    size="xs"
-                    disabled={trashBusy}
-                    onClick={() => void handleRestoreAllTrash()}
+            {bulkMode ? (
+              <div
+                data-testid="vault-bulk-header"
+                className="flex items-center justify-between gap-2 rounded-lg bg-teal-50/90 px-2.5 py-1.5 text-[11px] dark:bg-teal-500/15"
+              >
+                <span className="font-semibold text-teal-800 dark:text-teal-200">
+                  已选 {visibleSelectedBookmarks.length} / {filteredBookmarks.length}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="vault-bulk-select-all"
+                    onClick={handleBulkSelectAllToggle}
+                    className="font-medium text-teal-700 hover:underline dark:text-teal-300 cursor-pointer"
                   >
-                    <RotateCcw className="h-3 w-3" />
-                    全部恢复
-                  </Button>
-                  <Button
-                    data-testid="vault-trash-empty-btn"
-                    variant="danger"
-                    size="xs"
-                    disabled={trashBusy}
-                    onClick={() => setConfirmEmptyTrash((v) => !v)}
+                    {allVisibleSelected ? '全不选' : '全选'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="vault-bulk-invert"
+                    onClick={handleBulkInvertSelection}
+                    className="text-slate-600 hover:text-teal-700 hover:underline dark:text-slate-300 dark:hover:text-teal-300 cursor-pointer"
                   >
-                    <Trash2 className="h-3 w-3" />
-                    一键清空
-                  </Button>
+                    反选
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="vault-bulk-exit"
+                    onClick={exitBulkMode}
+                    className="rounded bg-white px-1.5 py-0.5 font-medium text-slate-600 shadow-2xs hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white cursor-pointer"
+                  >
+                    完成
+                  </button>
                 </div>
-              )}
+              </div>
+            ) : (
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span className="flex items-center gap-1.5">
+                  {!selectedFolderId && smartView === 'starred' && (
+                    <span
+                      data-testid="starred-page-badge"
+                      className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400"
+                    >
+                      <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                      星标精选
+                    </span>
+                  )}
+                  {isTrashView && (
+                    <span
+                      data-testid="trash-page-badge"
+                      className="inline-flex items-center gap-1 font-semibold text-rose-600 dark:text-rose-400"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      回收站
+                    </span>
+                  )}
+                  <span>共 {filteredBookmarks.length} 篇</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {filteredBookmarks.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="vault-bulk-toggle"
+                      title="进入批量多选（也可直接 Shift+点击 或 Ctrl+点击卡片）"
+                      onClick={() => setBulkMode(true)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 px-1.5 py-0.5 text-[11px] text-slate-600 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+                    >
+                      <ListChecks className="h-3 w-3" />
+                      多选
+                    </button>
+                  )}
+                  {!isTrashView && (
+                    <select
+                      aria-label="排序方式"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as 'createdAt' | 'updatedAt')}
+                      className="rounded border border-slate-200 bg-transparent px-1.5 py-0.5 text-[11px] dark:border-slate-700"
+                    >
+                      <option value="createdAt">按收藏时间</option>
+                      <option value="updatedAt">按最近更新</option>
+                    </select>
+                  )}
+                </div>
+              </div>
+            )}
 
-              {confirmEmptyTrash && trashBookmarks.length > 0 && (
-                <div
-                  data-testid="vault-trash-empty-confirm"
-                  className="flex items-center justify-between gap-2 rounded-md border border-rose-300 bg-white/90 px-2 py-1.5 text-[11px] text-rose-700 dark:border-rose-500/40 dark:bg-slate-950/90 dark:text-rose-300"
-                >
-                  <span>将永久删除 {trashBookmarks.length} 篇与快照</span>
-                  <div className="flex shrink-0 items-center gap-1">
+            {/* 回收站自动清理周期与一键清空控制条 */}
+            {isTrashView && (
+              <div
+                data-testid="trash-action-bar"
+                className="space-y-2 rounded-lg border border-rose-200/80 bg-rose-50/70 p-2 text-[11px] dark:border-rose-500/30 dark:bg-rose-500/10"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="shrink-0 text-slate-600 dark:text-slate-300">自动清除</span>
+                  <select
+                    aria-label="回收站自动清除周期"
+                    data-testid="trash-retention-select"
+                    value={settings.trashRetentionDays}
+                    onChange={(e) => void handleTrashRetentionChange(Number(e.target.value))}
+                    className="h-6 rounded border border-slate-200 bg-white px-1.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    {TRASH_RETENTION_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {trashBookmarks.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <Button
-                      data-testid="vault-trash-confirm-empty"
+                      data-testid="vault-trash-restore-all"
+                      variant="outline"
+                      size="xs"
+                      disabled={trashBusy}
+                      onClick={() => void handleRestoreAllTrash()}
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      全部恢复
+                    </Button>
+                    <Button
+                      data-testid="vault-trash-empty-btn"
                       variant="danger"
                       size="xs"
                       disabled={trashBusy}
-                      onClick={() => void handleEmptyTrash()}
+                      onClick={() => setConfirmEmptyTrash((v) => !v)}
                     >
-                      确认清空
-                    </Button>
-                    <Button variant="ghost" size="xs" onClick={() => setConfirmEmptyTrash(false)}>
-                      取消
+                      <Trash2 className="h-3 w-3" />
+                      一键清空
                     </Button>
                   </div>
-                </div>
-              )}
-            </div>
-          )}
+                )}
 
-          {/* 未读待看快捷条 */}
-          {!selectedFolderId && smartView === 'unread' && unreadCount > 0 && (
-            <div
-              data-testid="unread-action-bar"
-              className="flex items-center justify-between gap-2 rounded-lg bg-slate-100/90 px-2.5 py-1.5 text-[11px] dark:bg-slate-900"
-            >
-              <span className="truncate text-slate-500 dark:text-slate-400">
-                {settings.autoMarkReadOnOpen
-                  ? '精读 3 秒或打开原帖自动已读'
-                  : '自动已读已关闭（需手动标记）'}
-              </span>
-              <Button
-                data-testid="vault-mark-all-read"
-                variant="outline"
-                size="xs"
-                onClick={() => void handleMarkAllRead()}
-                className="shrink-0"
-              >
-                <CheckCheck className="h-3 w-3" />
-                全部标为已读
-              </Button>
-            </div>
-          )}
-
-          {/* AI 待审核顶部批量操作条 */}
-          {!selectedFolderId && smartView === 'review' && reviewBatchMeta.reviewIds.length > 0 && (
-            <div
-              data-testid="review-batch-bar"
-              className="space-y-1.5 rounded-lg border border-amber-200/80 bg-amber-50/80 p-2 text-[11px] dark:border-amber-500/30 dark:bg-amber-500/10"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-amber-900 dark:text-amber-200">
-                  待审核 {reviewBatchMeta.reviewIds.length} 条
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => openSettingsModal('review')}
-                    className="text-[10px] text-amber-800 hover:underline dark:text-amber-300 cursor-pointer"
+                {confirmEmptyTrash && trashBookmarks.length > 0 && (
+                  <div
+                    data-testid="vault-trash-empty-confirm"
+                    className="flex items-center justify-between gap-2 rounded-md border border-rose-300 bg-white/90 px-2 py-1.5 text-[11px] text-rose-700 dark:border-rose-500/40 dark:bg-slate-950/90 dark:text-rose-300"
                   >
-                    逐条审
-                  </button>
-                  <span className="text-amber-400">·</span>
-                  <button
-                    type="button"
-                    data-testid="vault-review-dismiss-all"
-                    disabled={batchReviewBusy}
-                    onClick={() => void handleBatchDismissReview()}
-                    className="text-[10px] text-slate-500 hover:text-rose-600 hover:underline dark:text-slate-400 cursor-pointer"
-                  >
-                    全部忽略
-                  </button>
-                </div>
+                    <span>将永久删除 {trashBookmarks.length} 篇与快照</span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        data-testid="vault-trash-confirm-empty"
+                        variant="danger"
+                        size="xs"
+                        disabled={trashBusy}
+                        onClick={() => void handleEmptyTrash()}
+                      >
+                        确认清空
+                      </Button>
+                      <Button variant="ghost" size="xs" onClick={() => setConfirmEmptyTrash(false)}>
+                        取消
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
+            )}
 
-              {reviewBatchMeta.newFolderNames.length > 0 && (
-                <div className="truncate text-[10px] text-amber-800/90 dark:text-amber-300/90">
-                  将新建目录：{reviewBatchMeta.newFolderNames.join('、')}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-1.5">
+            {/* 未读待看快捷条 */}
+            {!selectedFolderId && smartView === 'unread' && unreadCount > 0 && (
+              <div
+                data-testid="unread-action-bar"
+                className="flex items-center justify-between gap-2 rounded-lg bg-slate-100/90 px-2.5 py-1.5 text-[11px] dark:bg-slate-900"
+              >
+                <span className="truncate text-slate-500 dark:text-slate-400">
+                  {settings.autoMarkReadOnOpen
+                    ? '精读 3 秒或打开原帖自动已读'
+                    : '自动已读已关闭（需手动标记）'}
+                </span>
                 <Button
-                  data-testid="vault-review-approve-all"
-                  variant="primary"
+                  data-testid="vault-mark-all-read"
+                  variant="outline"
                   size="xs"
-                  disabled={batchReviewBusy}
-                  onClick={() => void handleBatchApproveReview(false)}
+                  onClick={() => void handleMarkAllRead()}
+                  className="shrink-0"
                 >
                   <CheckCheck className="h-3 w-3" />
-                  {batchReviewBusy ? '处理中…' : '一键全部采纳'}
+                  全部标为已读
                 </Button>
-                {reviewBatchMeta.newFolderNames.length > 0 &&
-                  reviewBatchMeta.existingFolderCount > 0 && (
+              </div>
+            )}
+
+            {/* AI 待审核顶部批量操作条 */}
+            {!selectedFolderId &&
+              smartView === 'review' &&
+              reviewBatchMeta.reviewIds.length > 0 && (
+                <div
+                  data-testid="review-batch-bar"
+                  className="space-y-1.5 rounded-lg border border-amber-200/80 bg-amber-50/80 p-2 text-[11px] dark:border-amber-500/30 dark:bg-amber-500/10"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-amber-900 dark:text-amber-200">
+                      待审核 {reviewBatchMeta.reviewIds.length} 条
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openSettingsModal('review')}
+                        className="text-[10px] text-amber-800 hover:underline dark:text-amber-300 cursor-pointer"
+                      >
+                        逐条审
+                      </button>
+                      <span className="text-amber-400">·</span>
+                      <button
+                        type="button"
+                        data-testid="vault-review-dismiss-all"
+                        disabled={batchReviewBusy}
+                        onClick={() => void handleBatchDismissReview()}
+                        className="text-[10px] text-slate-500 hover:text-rose-600 hover:underline dark:text-slate-400 cursor-pointer"
+                      >
+                        全部忽略
+                      </button>
+                    </div>
+                  </div>
+
+                  {reviewBatchMeta.newFolderNames.length > 0 && (
+                    <div className="truncate text-[10px] text-amber-800/90 dark:text-amber-300/90">
+                      将新建目录：{reviewBatchMeta.newFolderNames.join('、')}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Button
-                      data-testid="vault-review-approve-existing"
-                      variant="outline"
+                      data-testid="vault-review-approve-all"
+                      variant="primary"
                       size="xs"
                       disabled={batchReviewBusy}
-                      onClick={() => void handleBatchApproveReview(true)}
+                      onClick={() => void handleBatchApproveReview(false)}
                     >
-                      仅采纳已有 ({reviewBatchMeta.existingFolderCount})
+                      <CheckCheck className="h-3 w-3" />
+                      {batchReviewBusy ? '处理中…' : '一键全部采纳'}
                     </Button>
-                  )}
-              </div>
-            </div>
-          )}
+                    {reviewBatchMeta.newFolderNames.length > 0 &&
+                      reviewBatchMeta.existingFolderCount > 0 && (
+                        <Button
+                          data-testid="vault-review-approve-existing"
+                          variant="outline"
+                          size="xs"
+                          disabled={batchReviewBusy}
+                          onClick={() => void handleBatchApproveReview(true)}
+                        >
+                          仅采纳已有 ({reviewBatchMeta.existingFolderCount})
+                        </Button>
+                      )}
+                  </div>
+                </div>
+              )}
 
-          {/* 待整理目录顶部一键 AI 整理条 */}
-          {selectedFolderId === 'inbox' && inboxClassifiableIds.length > 0 && (
-            <div
-              data-testid="inbox-batch-ai-bar"
-              className="flex items-center justify-between gap-2 rounded-lg border border-teal-200/80 bg-teal-50/70 px-2.5 py-1.5 text-[11px] dark:border-teal-500/30 dark:bg-teal-500/10"
-            >
-              <span className="truncate text-teal-900 dark:text-teal-200">
-                可整理 {inboxClassifiableIds.length} 篇（结果进审核台）
-              </span>
-              <Button
-                data-testid="vault-inbox-batch-ai"
-                variant="primary"
-                size="xs"
-                onClick={() => void handleBatchClassifyInbox()}
-                className="shrink-0"
+            {/* 待整理目录顶部一键 AI 整理条 */}
+            {selectedFolderId === 'inbox' && inboxClassifiableIds.length > 0 && (
+              <div
+                data-testid="inbox-batch-ai-bar"
+                className="flex items-center justify-between gap-2 rounded-lg border border-teal-200/80 bg-teal-50/70 px-2.5 py-1.5 text-[11px] dark:border-teal-500/30 dark:bg-teal-500/10"
               >
-                <Sparkles className="h-3 w-3" />
-                一键 AI 整理
-              </Button>
-            </div>
-          )}
-        </div>
+                <span className="truncate text-teal-900 dark:text-teal-200">
+                  可整理 {inboxClassifiableIds.length} 篇（结果进审核台）
+                </span>
+                <Button
+                  data-testid="vault-inbox-batch-ai"
+                  variant="primary"
+                  size="xs"
+                  onClick={() => void handleBatchClassifyInbox()}
+                  className="shrink-0"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  一键 AI 整理
+                </Button>
+              </div>
+            )}
+          </div>
 
-        {/* 虚拟滚动列表 */}
-        <div ref={listParentRef} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
-          {filteredBookmarks.length === 0 ? (
-            !selectedFolderId && smartView === 'starred' ? (
-              <EmptyState
-                compact
-                icon={<Star className="h-5 w-5 text-amber-500" />}
-                title="还没有星标精选帖子"
-                description="在任意收藏卡片或精读页点击星标图标，即可将高价值干货收入这里"
-              />
-            ) : isTrashView ? (
-              <EmptyState
-                compact
-                icon={<Trash2 className="h-5 w-5 text-slate-400" />}
-                title="回收站是空的"
-                description="删除的帖子会先暂存在这里，支持随时恢复、定时自动清除或一键清空"
-              />
+          {/* 虚拟滚动列表 */}
+          <div ref={listParentRef} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
+            {filteredBookmarks.length === 0 ? (
+              !selectedFolderId && smartView === 'starred' ? (
+                <EmptyState
+                  compact
+                  icon={<Star className="h-5 w-5 text-amber-500" />}
+                  title="还没有星标精选帖子"
+                  description="在任意收藏卡片或精读页点击星标图标，即可将高价值干货收入这里"
+                />
+              ) : isTrashView ? (
+                <EmptyState
+                  compact
+                  icon={<Trash2 className="h-5 w-5 text-slate-400" />}
+                  title="回收站是空的"
+                  description="删除的帖子会先暂存在这里，支持随时恢复、定时自动清除或一键清空"
+                />
+              ) : (
+                <EmptyState
+                  compact
+                  icon={<Inbox className="h-5 w-5" />}
+                  title="当前筛选条件下暂无收藏"
+                />
+              )
             ) : (
-              <EmptyState
-                compact
-                icon={<Inbox className="h-5 w-5" />}
-                title="当前筛选条件下暂无收藏"
-              />
-            )
-          ) : (
-            <div
-              style={{
-                height: `${virtualizer.getTotalSize()}px`,
-                width: '100%',
-                position: 'relative',
-              }}
-            >
-              {virtualizer.getVirtualItems().map((row) => {
-                const item = filteredBookmarks[row.index];
-                if (!item) return null;
-                const isSelected = activeBookmark?.id === item.id;
-                const isBulkChecked = bulkMode && bulkSelectedIds.has(item.id);
-                const folder = foldersMap.get(item.folderId);
-                const visibleItemTags = item.tags.slice(0, 3);
-                const extraItemTagCount = Math.max(0, item.tags.length - visibleItemTags.length);
-                const isPendingDelete = !isTrashView && pendingDeleteIds.has(item.id);
+              <div
+                style={{
+                  height: `${virtualizer.getTotalSize()}px`,
+                  width: '100%',
+                  position: 'relative',
+                }}
+              >
+                {virtualizer.getVirtualItems().map((row) => {
+                  const item = filteredBookmarks[row.index];
+                  if (!item) return null;
+                  const isSelected = activeBookmark?.id === item.id;
+                  const isBulkChecked = bulkMode && bulkSelectedIds.has(item.id);
+                  const folder = foldersMap.get(item.folderId);
+                  const visibleItemTags = item.tags.slice(0, 3);
+                  const extraItemTagCount = Math.max(0, item.tags.length - visibleItemTags.length);
+                  const isPendingDelete = !isTrashView && pendingDeleteIds.has(item.id);
 
-                return (
-                  <div
-                    key={row.key}
-                    data-index={row.index}
-                    ref={virtualizer.measureElement}
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: '100%',
-                      transform: `translateY(${row.start}px)`,
-                    }}
-                    className="pb-2"
-                  >
-                    {isPendingDelete ? (
-                      <PendingDeleteCard
-                        title={item.title}
-                        durationMs={deleteDelayMs}
-                        onUndo={() => cancelDelete(item.id)}
-                        onCommitNow={() => commitDelete(item.id)}
-                      />
-                    ) : (
-                      <div
-                        data-testid="vault-list-item"
-                        data-bulk-checked={isBulkChecked ? 'true' : 'false'}
-                        className={cn(
-                          'group relative overflow-hidden rounded-xl border transition-colors duration-120 ease-out',
-                          bulkMode
-                            ? isBulkChecked
-                              ? isTrashView
-                                ? 'border-rose-500/60 bg-rose-500/10'
-                                : 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'
-                            : isSelected
-                              ? 'border-[var(--border-strong)] bg-[var(--bg-surface-hover)] shadow-xs'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]',
-                        )}
-                      >
-                        {/* 选中态左侧 3px 状态竖条（克制替代整圈亮描边） */}
-                        {!bulkMode && isSelected && (
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              'absolute top-2 bottom-2 left-0 w-[3px] rounded-r-full',
-                              isTrashView ? 'bg-rose-500' : 'bg-[var(--accent)]',
-                            )}
-                          />
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={(e) => handleCardSelectClick(e, item)}
+                  return (
+                    <div
+                      key={row.key}
+                      data-index={row.index}
+                      ref={virtualizer.measureElement}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        transform: `translateY(${row.start}px)`,
+                      }}
+                      className="pb-2"
+                    >
+                      {isPendingDelete ? (
+                        <PendingDeleteCard
+                          title={item.title}
+                          durationMs={deleteDelayMs}
+                          onUndo={() => cancelDelete(item.id)}
+                          onCommitNow={() => commitDelete(item.id)}
+                        />
+                      ) : (
+                        <div
+                          data-testid="vault-list-item"
+                          data-bulk-checked={isBulkChecked ? 'true' : 'false'}
                           className={cn(
-                            'flex w-full items-start gap-2.5 p-3 text-left cursor-pointer',
-                            !bulkMode && 'pr-14',
+                            'group relative overflow-hidden rounded-xl border transition-colors duration-120 ease-out',
+                            bulkMode
+                              ? isBulkChecked
+                                ? isTrashView
+                                  ? 'border-rose-500/60 bg-rose-500/10'
+                                  : 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'
+                              : isSelected
+                                ? 'border-[var(--border-strong)] bg-[var(--bg-surface-hover)] shadow-xs'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]',
                           )}
                         >
-                          {bulkMode && (
+                          {/* 选中态左侧 3px 状态竖条（克制替代整圈亮描边） */}
+                          {!bulkMode && isSelected && (
                             <span
-                              data-testid="vault-item-checkbox"
                               aria-hidden="true"
                               className={cn(
-                                'mt-0.5 shrink-0 transition-colors duration-120',
-                                isBulkChecked
-                                  ? isTrashView
-                                    ? 'text-rose-500'
-                                    : 'text-[var(--accent-text)]'
-                                  : 'text-[var(--text-muted)] opacity-50',
+                                'absolute top-2 bottom-2 left-0 w-[3px] rounded-r-full',
+                                isTrashView ? 'bg-rose-500' : 'bg-[var(--accent)]',
                               )}
-                            >
-                              {isBulkChecked ? (
-                                <CheckSquare className="h-4 w-4" />
-                              ) : (
-                                <Square className="h-4 w-4" />
-                              )}
-                            </span>
+                            />
                           )}
 
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => handleCardSelectClick(e, item)}
+                            className={cn(
+                              'flex w-full items-start gap-2.5 p-3 text-left cursor-pointer',
+                              !bulkMode && 'pr-14',
+                            )}
+                          >
+                            {bulkMode && (
                               <span
+                                data-testid="vault-item-checkbox"
+                                aria-hidden="true"
                                 className={cn(
-                                  'line-clamp-2 text-[14px] font-semibold leading-snug transition-colors duration-120',
-                                  !bulkMode && isSelected
+                                  'mt-0.5 shrink-0 transition-colors duration-120',
+                                  isBulkChecked
                                     ? isTrashView
-                                      ? 'text-rose-600 dark:text-rose-300'
+                                      ? 'text-rose-500'
                                       : 'text-[var(--accent-text)]'
-                                    : item.readStatus === 'read'
-                                      ? 'text-[var(--text-secondary)]'
-                                      : 'text-[var(--text-primary)]',
+                                    : 'text-[var(--text-muted)] opacity-50',
                                 )}
                               >
-                                {item.title}
+                                {isBulkChecked ? (
+                                  <CheckSquare className="h-4 w-4" />
+                                ) : (
+                                  <Square className="h-4 w-4" />
+                                )}
                               </span>
-                              {item.postNumber > 1 && (
-                                <Badge tone="indigo">#{item.postNumber}</Badge>
-                              )}
-                            </div>
-
-                            {item.summary && (
-                              <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
-                                {item.summary}
-                              </p>
                             )}
 
-                            <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
-                              <div className="flex flex-wrap items-center gap-1">
-                                <FolderChip
-                                  folderId={folder?.id ?? item.folderId}
-                                  icon={folder?.icon}
-                                  name={folder?.name ?? '待整理'}
-                                />
-                                {isTrashView && item.deletedAt && (
-                                  <Badge tone="rose">
-                                    {formatTrashRemaining(
-                                      item.deletedAt,
-                                      settings.trashRetentionDays,
-                                    )}
-                                  </Badge>
-                                )}
-                                {!isTrashView && item.aiStatus === 'review' && (
-                                  <Badge tone="indigo">待审核</Badge>
-                                )}
-                                {!isTrashView && item.aliveStatus === 'deleted' && (
-                                  <Badge tone="rose">404</Badge>
-                                )}
-                                {!selectedFolderId &&
-                                  smartView === 'unread' &&
-                                  item.readStatus === 'read' && <Badge tone="emerald">已读</Badge>}
-                                {visibleItemTags.length > 0
-                                  ? visibleItemTags.map((tag) => (
-                                      <span
-                                        key={tag}
-                                        className="rounded-[6px] bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-white/[0.05] dark:text-slate-400"
-                                      >
-                                        #{tag}
-                                      </span>
-                                    ))
-                                  : item.discourseTags.slice(0, 3).map((tag) => (
-                                      <span
-                                        key={`orig-${tag}`}
-                                        data-testid="vault-discourse-fallback-tag"
-                                        title="原帖标签（辅助展示）"
-                                        className="rounded-[6px] border border-dashed border-[var(--border-strong)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]"
-                                      >
-                                        #{tag}
-                                      </span>
-                                    ))}
-                                {extraItemTagCount > 0 && (
-                                  <span className="px-0.5 text-[10px] text-[var(--text-muted)]">
-                                    +{extraItemTagCount}
-                                  </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <span
+                                  className={cn(
+                                    'line-clamp-2 text-[14px] font-semibold leading-snug transition-colors duration-120',
+                                    !bulkMode && isSelected
+                                      ? isTrashView
+                                        ? 'text-rose-600 dark:text-rose-300'
+                                        : 'text-[var(--accent-text)]'
+                                      : item.readStatus === 'read'
+                                        ? 'text-[var(--text-secondary)]'
+                                        : 'text-[var(--text-primary)]',
+                                  )}
+                                >
+                                  {item.title}
+                                </span>
+                                {item.postNumber > 1 && (
+                                  <Badge tone="indigo">#{item.postNumber}</Badge>
                                 )}
                               </div>
-                              <span className="shrink-0 text-[11px] opacity-75">
-                                {isTrashView && item.deletedAt
-                                  ? `删于 ${formatRelativeTime(item.deletedAt)}`
-                                  : formatRelativeTime(item.createdAt)}
-                              </span>
-                            </div>
-                          </div>
-                        </button>
 
-                        {/* 卡片右上角快捷操作（默认低调隐退，悬停/聚焦显现，已星标常驻） */}
-                        {!bulkMode && (
-                          <div className="absolute top-2.5 right-2 flex items-center gap-0.5">
-                            {isTrashView ? (
-                              <>
-                                <button
-                                  type="button"
-                                  data-testid="vault-item-restore-btn"
-                                  aria-label="恢复收藏"
-                                  title="恢复到原分类"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleRestoreBookmark(item.id);
-                                  }}
-                                  className="rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
-                                >
-                                  <RotateCcw className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid="vault-item-perm-delete-btn"
-                                  aria-label="永久删除"
-                                  title="永久彻底删除"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handlePermanentDeleteBookmark(item.id);
-                                  }}
-                                  className="rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  data-testid="vault-item-star-btn"
-                                  data-starred={item.starred ? 'true' : 'false'}
-                                  aria-label={item.starred ? '取消星标' : '加星标'}
-                                  title={item.starred ? '取消星标' : '加入星标精选'}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleToggleStar(item);
-                                  }}
-                                  className={cn(
-                                    'rounded-lg p-1 transition-all duration-120 cursor-pointer',
-                                    item.starred
-                                      ? 'text-amber-500 hover:bg-amber-500/12'
-                                      : cn(
-                                          'text-[var(--text-muted)] hover:bg-slate-200/60 hover:text-amber-500 dark:hover:bg-white/[0.06]',
-                                          isSelected
-                                            ? 'opacity-45 hover:opacity-100 group-hover:opacity-100'
-                                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
-                                        ),
-                                  )}
-                                >
-                                  <Star
-                                    className={cn(
-                                      'h-3.5 w-3.5',
-                                      item.starred && 'fill-amber-400 text-amber-500',
-                                    )}
+                              {item.summary && (
+                                <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
+                                  {item.summary}
+                                </p>
+                              )}
+
+                              <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <FolderChip
+                                    folderId={folder?.id ?? item.folderId}
+                                    icon={folder?.icon}
+                                    name={folder?.name ?? '待整理'}
                                   />
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid="vault-item-delete-btn"
-                                  aria-label="移入回收站"
-                                  title="移入回收站"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleSoftDeleteBookmark(item.id);
-                                  }}
-                                  className={cn(
-                                    'rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer',
-                                    isSelected
-                                      ? 'opacity-45 hover:opacity-100 group-hover:opacity-100'
-                                      : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                                  {isTrashView && item.deletedAt && (
+                                    <Badge tone="rose">
+                                      {formatTrashRemaining(
+                                        item.deletedAt,
+                                        settings.trashRetentionDays,
+                                      )}
+                                    </Badge>
                                   )}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                                  {!isTrashView && item.aiStatus === 'review' && (
+                                    <Badge tone="indigo">待审核</Badge>
+                                  )}
+                                  {!isTrashView && item.aliveStatus === 'deleted' && (
+                                    <Badge tone="rose">404</Badge>
+                                  )}
+                                  {!selectedFolderId &&
+                                    smartView === 'unread' &&
+                                    item.readStatus === 'read' && (
+                                      <Badge tone="emerald">已读</Badge>
+                                    )}
+                                  {visibleItemTags.length > 0
+                                    ? visibleItemTags.map((tag) => (
+                                        <span
+                                          key={tag}
+                                          className="rounded-[6px] bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-white/[0.05] dark:text-slate-400"
+                                        >
+                                          #{tag}
+                                        </span>
+                                      ))
+                                    : item.discourseTags.slice(0, 3).map((tag) => (
+                                        <span
+                                          key={`orig-${tag}`}
+                                          data-testid="vault-discourse-fallback-tag"
+                                          title="原帖标签（辅助展示）"
+                                          className="rounded-[6px] border border-dashed border-[var(--border-strong)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]"
+                                        >
+                                          #{tag}
+                                        </span>
+                                      ))}
+                                  {extraItemTagCount > 0 && (
+                                    <span className="px-0.5 text-[10px] text-[var(--text-muted)]">
+                                      +{extraItemTagCount}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="shrink-0 text-[11px] opacity-75">
+                                  {isTrashView && item.deletedAt
+                                    ? `删于 ${formatRelativeTime(item.deletedAt)}`
+                                    : formatRelativeTime(item.createdAt)}
+                                </span>
+                              </div>
+                            </div>
+                          </button>
 
-        {/* 中间栏吸底批量操作条（仅在多选模式且有选中项时渲染） */}
-        {bulkMode && (
-          <BulkActionBar
-            mode={isTrashView ? 'trash' : 'normal'}
-            selectedBookmarks={visibleSelectedBookmarks}
-            folders={folders}
-            topTags={topTags.map(([tag]) => tag)}
-            busy={bulkBusy}
-            onMoveFolder={handleBulkMoveFolder}
-            onAddTags={handleBulkAddTags}
-            onRemoveTags={handleBulkRemoveTags}
-            onSetReadStatus={handleBulkSetReadStatus}
-            onSetStarred={handleBulkSetStarred}
-            onAiClassify={handleBulkAiClassify}
-            onExportMarkdown={handleBulkExportMarkdown}
-            onSoftDelete={handleBulkSoftDelete}
-            onRestore={handleBulkRestore}
-            onPermanentDelete={handleBulkPermanentDelete}
-          />
-        )}
-      </section>
+                          {/* 卡片右上角快捷操作（默认低调隐退，悬停/聚焦显现，已星标常驻） */}
+                          {!bulkMode && (
+                            <div className="absolute top-2.5 right-2 flex items-center gap-0.5">
+                              {isTrashView ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    data-testid="vault-item-restore-btn"
+                                    aria-label="恢复收藏"
+                                    title="恢复到原分类"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleRestoreBookmark(item.id);
+                                    }}
+                                    className="rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="vault-item-perm-delete-btn"
+                                    aria-label="永久删除"
+                                    title="永久彻底删除"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handlePermanentDeleteBookmark(item.id);
+                                    }}
+                                    className="rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    data-testid="vault-item-star-btn"
+                                    data-starred={item.starred ? 'true' : 'false'}
+                                    aria-label={item.starred ? '取消星标' : '加星标'}
+                                    title={item.starred ? '取消星标' : '加入星标精选'}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleToggleStar(item);
+                                    }}
+                                    className={cn(
+                                      'rounded-lg p-1 transition-all duration-120 cursor-pointer',
+                                      item.starred
+                                        ? 'text-amber-500 hover:bg-amber-500/12'
+                                        : cn(
+                                            'text-[var(--text-muted)] hover:bg-slate-200/60 hover:text-amber-500 dark:hover:bg-white/[0.06]',
+                                            isSelected
+                                              ? 'opacity-45 hover:opacity-100 group-hover:opacity-100'
+                                              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                                          ),
+                                    )}
+                                  >
+                                    <Star
+                                      className={cn(
+                                        'h-3.5 w-3.5',
+                                        item.starred && 'fill-amber-400 text-amber-500',
+                                      )}
+                                    />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="vault-item-delete-btn"
+                                    aria-label="移入回收站"
+                                    title="移入回收站"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSoftDeleteBookmark(item.id);
+                                    }}
+                                    className={cn(
+                                      'rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer',
+                                      isSelected
+                                        ? 'opacity-45 hover:opacity-100 group-hover:opacity-100'
+                                        : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                                    )}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 中间栏吸底批量操作条（仅在多选模式且有选中项时渲染） */}
+          {bulkMode && (
+            <BulkActionBar
+              mode={isTrashView ? 'trash' : 'normal'}
+              selectedBookmarks={visibleSelectedBookmarks}
+              folders={folders}
+              topTags={topTags.map(([tag]) => tag)}
+              busy={bulkBusy}
+              onMoveFolder={handleBulkMoveFolder}
+              onAddTags={handleBulkAddTags}
+              onRemoveTags={handleBulkRemoveTags}
+              onSetReadStatus={handleBulkSetReadStatus}
+              onSetStarred={handleBulkSetStarred}
+              onAiClassify={handleBulkAiClassify}
+              onExportMarkdown={handleBulkExportMarkdown}
+              onSoftDelete={handleBulkSoftDelete}
+              onRestore={handleBulkRestore}
+              onPermanentDelete={handleBulkPermanentDelete}
+            />
+          )}
+        </section>
+      )}
 
       {/* 3. 右侧宽屏精读主区（阅读高光层 --bg-surface） */}
-      <main className="flex min-w-0 flex-1 flex-col bg-[var(--bg-surface)]">
+      <main className="relative flex min-w-0 flex-1 flex-col bg-[var(--bg-surface)]">
         {!activeBookmark ? (
           <div className="flex flex-1 items-center justify-center">
             <EmptyState
@@ -2053,9 +2317,22 @@ export function VaultFullPageApp() {
           </div>
         ) : (
           <>
-            {/* 顶部精读工具栏 */}
-            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-6 py-2.5">
-              <div className="flex flex-wrap items-center gap-2">
+            {/* 顶部精读工具栏（收敛为：分类与状态图标组 + 唯一主操作『打开原帖』 + ⋯ 更多菜单） */}
+            <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-2.5 sm:px-6">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {focusMode && (
+                  <Button
+                    data-testid="reader-exit-focus-btn"
+                    variant="outline"
+                    size="sm"
+                    title="退出专注模式 (F / Esc)"
+                    onClick={() => setFocusMode(false)}
+                  >
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    退出专注
+                  </Button>
+                )}
+
                 {isTrashView ? (
                   <>
                     <Badge tone="rose">
@@ -2092,7 +2369,7 @@ export function VaultFullPageApp() {
                       aria-label="修改当前帖子所属分类"
                       value={activeBookmark.folderId}
                       onChange={(e) => void handleChangeFolder(activeBookmark, e.target.value)}
-                      className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      className="h-7 max-w-[160px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 text-xs font-medium text-[var(--text-primary)]"
                     >
                       {folders.map((f) => (
                         <option key={f.id} value={f.id}>
@@ -2101,15 +2378,19 @@ export function VaultFullPageApp() {
                       ))}
                     </select>
 
+                    <div className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+
                     <Button
                       data-testid="reader-star-btn"
                       data-starred={activeBookmark.starred ? 'true' : 'false'}
-                      variant="outline"
-                      size="sm"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={activeBookmark.starred ? '取消星标' : '加星标'}
+                      title={activeBookmark.starred ? '取消星标 (S)' : '加入星标精选 (S)'}
                       onClick={() => void handleToggleStar(activeBookmark)}
                       className={cn(
                         activeBookmark.starred &&
-                          'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300',
+                          'bg-amber-500/12 text-amber-600 hover:bg-amber-500/20 dark:text-amber-300',
                       )}
                     >
                       <Star
@@ -2118,70 +2399,74 @@ export function VaultFullPageApp() {
                           activeBookmark.starred && 'fill-amber-400 text-amber-500',
                         )}
                       />
-                      {activeBookmark.starred ? '已星标' : '加星标'}
                     </Button>
 
                     <Button
-                      variant="outline"
-                      size="sm"
+                      data-testid="reader-read-btn"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={activeBookmark.readStatus === 'read' ? '标为未读' : '标记已读'}
+                      title={
+                        activeBookmark.readStatus === 'read'
+                          ? '已读 · 点击改未读 (R)'
+                          : '标记已读 (R)'
+                      }
                       onClick={() => void handleToggleRead(activeBookmark)}
+                      className={cn(
+                        activeBookmark.readStatus === 'read' &&
+                          'text-emerald-600 dark:text-emerald-400',
+                      )}
                     >
                       {activeBookmark.readStatus === 'read' ? (
-                        <>
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                          已读
-                        </>
+                        <CheckCircle2 className="h-3.5 w-3.5" />
                       ) : (
-                        <>
-                          <Circle className="h-3.5 w-3.5" />
-                          标记已读
-                        </>
+                        <Circle className="h-3.5 w-3.5" />
                       )}
                     </Button>
 
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void handleReclassify(activeBookmark.id)}
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      重新 AI 分类
-                    </Button>
+                    {!focusMode && (
+                      <Button
+                        data-testid="reader-focus-btn"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="进入专注模式"
+                        title="专注阅读模式 (F)"
+                        onClick={() => setFocusMode(true)}
+                      >
+                        <Maximize2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+
+                    {hasToc && (
+                      <Button
+                        data-testid="reader-toc-btn"
+                        variant={tocOpen ? 'secondary' : 'ghost'}
+                        size="sm"
+                        aria-label="文章目录"
+                        title="长文目录导航"
+                        onClick={() => setTocOpen((v) => !v)}
+                        className={cn(
+                          tocOpen && 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
+                        )}
+                      >
+                        <ListTree className="h-3.5 w-3.5" />
+                        目录
+                      </Button>
+                    )}
                   </>
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
-                <Button
-                  data-testid="toggle-images-btn"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void toggleShowImages()}
-                  title={
-                    settings.showSnapshotImages ? '点击切换为无图极速模式' : '点击开启图片显示'
-                  }
-                >
-                  {settings.showSnapshotImages ? (
-                    <>
-                      <ImageIcon className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-                      显图
-                    </>
-                  ) : (
-                    <>
-                      <ImageOff className="h-3.5 w-3.5 text-slate-400" />
-                      无图
-                    </>
-                  )}
-                </Button>
-
-                {snapshotMd && (
-                  <Button variant="outline" size="sm" onClick={() => void handleCopyMarkdown()}>
-                    {copiedMd ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    {copiedMd ? '已复制 MD' : '复制 Markdown'}
+              <div className="flex shrink-0 items-center gap-1.5">
+                {!isTrashView && pendingDeleteIds.has(activeBookmark.id) && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => cancelDelete(activeBookmark.id)}
+                    className="border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    撤销删除
                   </Button>
                 )}
 
@@ -2189,6 +2474,7 @@ export function VaultFullPageApp() {
                   href={activeBookmark.url}
                   target="_blank"
                   rel="noopener noreferrer"
+                  title="打开原帖 (O)"
                   onClick={() => handleOpenOriginalPost(activeBookmark)}
                   className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-2xs transition-all duration-120 ease-out active:scale-[0.97] hover:bg-[var(--accent-hover)]"
                 >
@@ -2196,35 +2482,161 @@ export function VaultFullPageApp() {
                   打开原帖
                 </a>
 
-                {!isTrashView &&
-                  (pendingDeleteIds.has(activeBookmark.id) ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => cancelDelete(activeBookmark.id)}
-                      className="border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
+                {/* ⋯ 更多阅读操作菜单 */}
+                <div ref={readerMoreRef} className="relative">
+                  <Button
+                    data-testid="reader-more-btn"
+                    variant="outline"
+                    size="icon"
+                    aria-label="更多阅读操作"
+                    aria-expanded={readerMoreOpen}
+                    title="更多操作（显图切换、复制 Markdown、重新 AI 分类、删除）"
+                    onClick={() => setReaderMoreOpen((v) => !v)}
+                  >
+                    <MoreHorizontal className="h-4 w-4" />
+                  </Button>
+
+                  {readerMoreOpen && (
+                    <div
+                      data-testid="reader-more-menu"
+                      role="menu"
+                      className="absolute right-0 z-30 mt-1.5 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-xs shadow-xl"
                     >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      撤销删除
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label="移入回收站"
-                      title="移入回收站"
-                      className="hover:text-rose-600"
-                      onClick={() => handleSoftDeleteBookmark(activeBookmark.id)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  ))}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="toggle-images-btn"
+                        onClick={() => {
+                          void toggleShowImages();
+                          setReaderMoreOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2">
+                          {settings.showSnapshotImages ? (
+                            <ImageOff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          ) : (
+                            <ImageIcon className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                          )}
+                          <span>
+                            {settings.showSnapshotImages ? '切换为无图极速' : '恢复显示图片'}
+                          </span>
+                        </span>
+                      </button>
+
+                      {snapshotMd && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="reader-copy-md-btn"
+                          onClick={() => {
+                            void handleCopyMarkdown();
+                            setReaderMoreOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                        >
+                          {copiedMd ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          )}
+                          <span>{copiedMd ? '已复制 Markdown' : '复制离线 Markdown'}</span>
+                        </button>
+                      )}
+
+                      {!isTrashView && (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="reader-reclassify-btn"
+                            onClick={() => {
+                              void handleReclassify(activeBookmark.id);
+                              setReaderMoreOpen(false);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                            <span>重新 AI 分类</span>
+                          </button>
+
+                          <div className="my-1 h-px bg-[var(--border-subtle)]" />
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="reader-trash-btn"
+                            onClick={() => {
+                              handleSoftDeleteBookmark(activeBookmark.id);
+                              setReaderMoreOpen(false);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 transition-colors duration-120 hover:bg-rose-500/10 dark:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>移入回收站</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </header>
 
-            {/* 宽屏居中正文阅读容器 */}
-            <div data-testid="vault-reader-pane" className="min-h-0 flex-1 overflow-y-auto">
-              <article className="mx-auto max-w-3xl px-8 py-7">
+            {/* 顶部 2px 精读进度条（纯 GPU scaleX，零布局回流） */}
+            <div className="h-[2px] w-full shrink-0 bg-transparent">
+              <div
+                data-testid="reader-progress-bar"
+                className="h-full w-full origin-left bg-[var(--accent)] transition-transform duration-75 ease-out"
+                style={{ transform: `scaleX(${readProgress})` }}
+              />
+            </div>
+
+            {/* 长文按需目录浮层（仅正文含 ≥3 个标题且用户展开时显示） */}
+            {hasToc && tocOpen && (
+              <aside
+                data-testid="reader-toc-panel"
+                aria-label="文章目录"
+                className="absolute top-14 right-6 z-20 max-h-[60vh] w-60 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 p-3 text-xs shadow-xl backdrop-blur"
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    目录 ({tocHeadings.length})
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="关闭目录"
+                    onClick={() => setTocOpen(false)}
+                    className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <nav className="space-y-0.5">
+                  {tocHeadings.map((h) => (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() => handleJumpToHeading(h.id)}
+                      style={{ paddingLeft: `${Math.max(0, h.level - 1) * 10 + 8}px` }}
+                      className="block w-full truncate rounded-md py-1 pr-2 text-left text-[11px] text-[var(--text-secondary)] transition-colors duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
+                      title={h.text}
+                    >
+                      {h.text}
+                    </button>
+                  ))}
+                </nav>
+              </aside>
+            )}
+
+            {/* 宽屏居中正文阅读容器（黄金行宽 46em） */}
+            <div
+              ref={readerScrollRef}
+              onScroll={handleReaderScroll}
+              data-testid="vault-reader-pane"
+              className="min-h-0 flex-1 overflow-y-auto"
+            >
+              <article className="mx-auto max-w-[46em] px-8 py-7">
                 {/* 标题与元信息 */}
                 <div className="space-y-3 border-b border-[var(--border-subtle)] pb-5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -2389,6 +2801,59 @@ export function VaultFullPageApp() {
                       ))}
                     </div>
                   )}
+
+                  {/* 个人批注 / 心得备注（为空时轻巧折叠，输入自动防抖保存且参与搜索导出） */}
+                  <div className="border-t border-[var(--border-subtle)] pt-2.5">
+                    {!noteExpanded && !noteDraft.trim() ? (
+                      <button
+                        type="button"
+                        data-testid="reader-add-note-btn"
+                        onClick={() => setNoteExpanded(true)}
+                        className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] transition-colors duration-120 hover:text-[var(--accent-text)] cursor-pointer"
+                      >
+                        <StickyNote className="h-3.5 w-3.5" />
+                        <span>添加个人批注（记录收藏原因、实操备忘，支持搜索与导出）…</span>
+                      </button>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                            <StickyNote className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                            个人批注
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {noteSaveState === 'saving' && <span>保存中…</span>}
+                            {noteSaveState === 'saved' && (
+                              <span className="text-emerald-600 dark:text-emerald-400">已保存</span>
+                            )}
+                            {!noteDraft.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => setNoteExpanded(false)}
+                                className="hover:text-[var(--text-primary)] cursor-pointer"
+                              >
+                                收起
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <textarea
+                          data-testid="reader-note-input"
+                          aria-label="个人批注"
+                          rows={2}
+                          value={noteDraft}
+                          onChange={(e) => handleNoteChange(activeBookmark.id, e.target.value)}
+                          onBlur={() => {
+                            if (noteDirtyRef.current) {
+                              void persistNoteNow(activeBookmark.id, noteDraft);
+                            }
+                          }}
+                          placeholder="记下收藏原因、配置修改点或避坑备忘…"
+                          className="w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                        />
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* 离线正文快照主体 */}
@@ -2440,11 +2905,29 @@ export function VaultFullPageApp() {
         bookmarks={bookmarks}
         folders={folders}
         onSelectBookmark={(b) => setSelectedId(b.id)}
-        onSelectFolder={(folderId) => setSelectedFolderId(folderId)}
+        onSelectFolder={(folderId) => {
+          setSelectedFolderId(folderId);
+          setSessionReadIds(new Set());
+          exitBulkMode();
+        }}
         onOpenStarredView={() => {
           setSelectedFolderId(null);
           setSmartView('starred');
+          exitBulkMode();
         }}
+        onOpenUnreadView={() => {
+          setSelectedFolderId(null);
+          setSmartView('unread');
+          exitBulkMode();
+        }}
+        onOpenTrashView={() => {
+          setSelectedFolderId(null);
+          setSmartView('trash');
+          exitBulkMode();
+        }}
+        onOpenFolderManager={() => openSettingsModal('folders')}
+        onOpenTagManager={() => openSettingsModal('tags')}
+        onOpenHelp={() => openSettingsModal('help')}
         onOpenOptions={() => openSettingsModal('review')}
       />
 

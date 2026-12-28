@@ -401,6 +401,20 @@ export async function updateBookmarkReadStatus(
   await db.bookmarks.update(bookmarkId, { readStatus, updatedAt: Date.now() });
 }
 
+/** 保存或清空单条收藏的个人批注（纯热表增量更新，不触碰冷表快照） */
+export async function updateBookmarkNote(
+  bookmarkId: string,
+  note: string,
+  db: VaultDatabase = vaultDb,
+): Promise<string | undefined> {
+  const normalized = note.trim() ? note.trim() : undefined;
+  await db.bookmarks.update(bookmarkId, {
+    note: normalized,
+    updatedAt: Date.now(),
+  });
+  return normalized;
+}
+
 /** 批量将未读收藏标记为已读（单事务增量写入，零冷表触碰） */
 export async function markAllBookmarksRead(
   bookmarkIds?: string[],

@@ -5,6 +5,7 @@ interface IndexedBookmarkDoc {
   id: string;
   title: string;
   summary: string;
+  note: string;
   tagsText: string;
   discourseCategory: string;
   author: string;
@@ -52,7 +53,15 @@ export class BookmarkSearchEngine {
 
   constructor() {
     this.miniSearch = new MiniSearch<IndexedBookmarkDoc>({
-      fields: ['title', 'tagsText', 'summary', 'discourseCategory', 'author', 'snapshotText'],
+      fields: [
+        'title',
+        'tagsText',
+        'summary',
+        'note',
+        'discourseCategory',
+        'author',
+        'snapshotText',
+      ],
       storeFields: ['id'],
       tokenize: tokenizeBilingual,
       searchOptions: {
@@ -60,6 +69,7 @@ export class BookmarkSearchEngine {
           title: 4,
           tagsText: 3,
           summary: 2.5,
+          note: 2.2,
           discourseCategory: 2,
           author: 1.5,
           snapshotText: 1,
@@ -77,6 +87,7 @@ export class BookmarkSearchEngine {
       id: b.id,
       title: b.title,
       summary: b.summary,
+      note: b.note ?? '',
       tagsText: [...b.tags, ...b.discourseTags].join(' '),
       discourseCategory: b.discourseCategory,
       author: b.author,

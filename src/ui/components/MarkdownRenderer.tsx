@@ -13,6 +13,12 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { sendMessage } from '@/core/messaging/protocol';
 import { cn } from '@/ui/lib/utils';
 
+export interface MarkdownHeading {
+  id: string;
+  level: number;
+  text: string;
+}
+
 type MarkdownBlock =
   | { type: 'heading'; level: number; text: string }
   | { type: 'code'; lang: string; text: string }
@@ -21,6 +27,33 @@ type MarkdownBlock =
   | { type: 'image'; alt: string; src: string; origUrl?: string }
   | { type: 'hr' }
   | { type: 'paragraph'; text: string };
+
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/\[!\[([^\]]*)\]\([^)]+\)\]\([^)]+\)/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[`*_~]/g, '')
+    .trim();
+}
+
+/** 提取正文中的标题层级，供长文按需目录（TOC）定位使用 */
+export function extractMarkdownHeadings(markdown: string): MarkdownHeading[] {
+  if (!markdown.trim()) return [];
+  const blocks = parseMarkdownBlocks(markdown);
+  const headings: MarkdownHeading[] = [];
+  let headingIndex = 0;
+  for (const block of blocks) {
+    if (block.type !== 'heading') continue;
+    const cleanText = stripInlineMarkdown(block.text) || block.text;
+    headings.push({
+      id: `md-heading-${headingIndex++}`,
+      level: block.level,
+      text: cleanText,
+    });
+  }
+  return headings;
+}
 
 const STANDALONE_NESTED_IMG_RE =
   /^\[!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)\]\((https?:\/\/[^\s)]+)\)$/;
@@ -522,13 +555,16 @@ export function MarkdownRenderer({
   const [lightboxImage, setLightboxImage] = useState<LightboxState | null>(null);
   const blocks = parseMarkdownBlocks(markdown);
   const inlineOpts = { compact, hideImages, onZoom: setLightboxImage };
+  let headingIndex = 0;
 
   return (
     <>
       <div
         className={cn(
-          'text-slate-800 dark:text-slate-200',
-          compact ? 'space-y-3 text-xs leading-relaxed' : 'space-y-4 text-[15px] leading-7',
+          'text-[var(--text-primary)]/90',
+          compact
+            ? 'space-y-3 text-xs leading-relaxed'
+            : 'space-y-4 text-[15.5px] leading-[1.8] sm:text-[16px]',
         )}
       >
         {blocks.map((block, idx) => {
@@ -547,15 +583,22 @@ export function MarkdownRenderer({
             );
           }
           if (block.type === 'heading') {
+            const headingId = `md-heading-${headingIndex++}`;
             const sizeClass = compact
               ? 'text-sm font-semibold'
               : block.level === 1
-                ? 'text-xl font-bold pt-2'
+                ? 'pt-3 text-[22px] font-bold leading-snug tracking-tight'
                 : block.level === 2
-                  ? 'text-lg font-semibold pt-2 border-b border-slate-200/80 pb-1 dark:border-slate-800'
-                  : 'text-base font-semibold pt-1';
+                  ? 'border-b border-[var(--border-subtle)] pt-3 pb-1.5 text-[18.5px] font-semibold leading-snug'
+                  : block.level === 3
+                    ? 'pt-2 text-[16.5px] font-semibold leading-snug'
+                    : 'pt-1.5 text-[15.5px] font-semibold leading-snug';
             return (
-              <h3 key={key} className={cn('text-slate-950 dark:text-white', sizeClass)}>
+              <h3
+                key={key}
+                id={headingId}
+                className={cn('scroll-mt-6 text-[var(--text-primary)]', sizeClass)}
+              >
                 {renderInline(block.text, inlineOpts)}
               </h3>
             );
@@ -569,7 +612,7 @@ export function MarkdownRenderer({
             return (
               <blockquote
                 key={key}
-                className="rounded-r-lg border-l-3 border-teal-500 bg-slate-50 py-2 pl-4 pr-3 text-slate-600 dark:bg-slate-900/90 dark:text-slate-300"
+                className="rounded-r-lg border-l-3 border-[var(--accent)] bg-[var(--bg-canvas)] py-2.5 pl-4 pr-3.5 text-[var(--text-secondary)]"
               >
                 <div className="whitespace-pre-wrap">{renderInline(block.text, inlineOpts)}</div>
               </blockquote>
@@ -577,7 +620,7 @@ export function MarkdownRenderer({
           }
           if (block.type === 'list') {
             return (
-              <ul key={key} className="list-disc space-y-1.5 pl-5">
+              <ul key={key} className="list-disc space-y-2 pl-5">
                 {block.items.map((item) => (
                   <li key={item.id}>{renderInline(item.text, inlineOpts)}</li>
                 ))}
@@ -585,7 +628,7 @@ export function MarkdownRenderer({
             );
           }
           if (block.type === 'hr') {
-            return <hr key={key} className="border-slate-200 dark:border-slate-800" />;
+            return <hr key={key} className="border-[var(--border-subtle)]" />;
           }
           return (
             <p key={key} className="whitespace-pre-wrap break-words">

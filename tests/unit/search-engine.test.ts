@@ -51,6 +51,7 @@ describe('中英双语本地搜索引擎 (BookmarkSearchEngine)', () => {
         title: 'PostgreSQL 联合索引优化实录',
         tags: ['数据库'],
         summary: '里面顺带提了一句图床日志表',
+        note: '生产库迁移前务必先建并发索引',
       }),
     ];
 
@@ -66,6 +67,9 @@ describe('中英双语本地搜索引擎 (BookmarkSearchEngine)', () => {
 
     // 英文前缀命中
     expect(engine.searchIds('cloudfl')).toContain('10:1');
+
+    // 个人批注字段也能精准检索命中
+    expect(engine.searchIds('并发索引')).toEqual(['20:1']);
 
     // 仅在冷表正文快照中的词也能命中
     expect(engine.searchIds('覆盖索引')).toEqual(['20:1']);

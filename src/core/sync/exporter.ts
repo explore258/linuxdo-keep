@@ -154,6 +154,7 @@ export function exportBookmarksToCsv(bookmarks: BookmarkRecord[], folders: Folde
     '星标',
     '标签',
     'AI 摘要',
+    '个人批注',
     '类型',
     '时效性',
     '作者',
@@ -169,6 +170,7 @@ export function exportBookmarksToCsv(bookmarks: BookmarkRecord[], folders: Folde
       b.starred ? '★' : '',
       b.tags.join('; '),
       b.summary,
+      b.note ?? '',
       b.contentType,
       b.timeliness,
       b.author,
@@ -211,6 +213,7 @@ export async function exportBookmarksToObsidianMarkdown(
     );
     if (tagsInline) sections.push(`- **标签**：${tagsInline}`);
     if (b.summary) sections.push(`- **AI 摘要**：${b.summary}`);
+    if (b.note?.trim()) sections.push(`- **个人批注**：${b.note.trim().replace(/\n+/g, ' ')}`);
     if (b.extractedLinks.length > 0) {
       const linkList = b.extractedLinks.map((l) => `[${l.label}](${l.url})`).join(' · ');
       sections.push(`- **提取链接**：${linkList}`);

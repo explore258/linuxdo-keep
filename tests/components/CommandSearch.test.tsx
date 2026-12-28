@@ -51,7 +51,7 @@ describe('CommandSearch 全局命令面板', () => {
       />,
     );
 
-    const input = screen.getByPlaceholderText(/搜索帖子标题/);
+    const input = screen.getByPlaceholderText(/搜索全库帖子标题/);
     await user.type(input, '图床');
 
     const item = screen.getByText('Cloudflare R2 免费图床实战');
@@ -59,5 +59,48 @@ describe('CommandSearch 全局命令面板', () => {
 
     expect(onSelectBookmark).toHaveBeenCalledWith(bookmarks[0]);
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('突破原 50 条截断限制：全库 80 条收藏中第 75 条可通过标题或个人批注精准命中，且支持快捷跳转', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const onSelectBookmark = vi.fn();
+    const onOpenHelp = vi.fn();
+    const onOpenFolderManager = vi.fn();
+
+    const manyBookmarks: BookmarkRecord[] = Array.from({ length: 80 }, (_, idx) => ({
+      ...bookmarks[0]!,
+      id: `${idx + 100}:1`,
+      topicId: idx + 100,
+      title: idx === 74 ? '第 75 条老帖子：Caddy 反向代理避坑实录' : `常规收藏帖 #${idx + 1}`,
+      summary: idx === 74 ? '老帖子摘要' : '普通摘要',
+      note: idx === 74 ? '生产服务器必须加上 tls internal 备忘' : undefined,
+      tags: idx === 74 ? ['Caddy'] : ['日常'],
+    }));
+
+    render(
+      <CommandSearch
+        open
+        onOpenChange={onOpenChange}
+        bookmarks={manyBookmarks}
+        folders={folders}
+        onSelectBookmark={onSelectBookmark}
+        onSelectFolder={vi.fn()}
+        onOpenHelp={onOpenHelp}
+        onOpenFolderManager={onOpenFolderManager}
+        onOpenOptions={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText(/搜索全库帖子标题/);
+    await user.type(input, 'tls internal');
+    const hit = screen.getByText('第 75 条老帖子：Caddy 反向代理避坑实录');
+    await user.click(hit);
+    expect(onSelectBookmark).toHaveBeenCalledWith(manyBookmarks[74]);
+
+    await user.clear(input);
+    await user.type(input, '帮助');
+    await user.click(screen.getByText('查看使用帮助与快捷键'));
+    expect(onOpenHelp).toHaveBeenCalledTimes(1);
   });
 });

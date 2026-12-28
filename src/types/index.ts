@@ -39,6 +39,7 @@ export interface BookmarkRecord {
   folderId: string;
   tags: string[];
   summary: string;
+  note?: string; // 用户个人批注 / 心得备注
   contentType: ContentType;
   timeliness: Timeliness;
   extractedLinks: ExtractedLink[];

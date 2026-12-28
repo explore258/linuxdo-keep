@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
+import { extractMarkdownHeadings, MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 
 vi.mock('@/core/messaging/protocol', () => ({
   sendMessage: vi.fn().mockResolvedValue({ ok: false, error: 'HTTP 404' }),
@@ -53,5 +53,26 @@ describe('MarkdownRenderer 图片增强渲染与灯箱组件', () => {
       expect(screen.getByTestId('broken-image-card')).toBeInTheDocument();
     });
     expect(screen.getByText(/图片加载失败：失效图/)).toBeInTheDocument();
+  });
+
+  it('extractMarkdownHeadings 准确提取多级标题并生成与渲染一致的定位锚点 ID', () => {
+    const md = [
+      '# 一级 **总览**',
+      '普通段落',
+      '## 二级 `配置` 步骤',
+      '### 三级 [参考文档](https://example.com)',
+    ].join('\n');
+
+    const headings = extractMarkdownHeadings(md);
+    expect(headings).toEqual([
+      { id: 'md-heading-0', level: 1, text: '一级 总览' },
+      { id: 'md-heading-1', level: 2, text: '二级 配置 步骤' },
+      { id: 'md-heading-2', level: 3, text: '三级 参考文档' },
+    ]);
+
+    const { container } = render(<MarkdownRenderer markdown={md} />);
+    expect(container.querySelector('#md-heading-0')).toHaveTextContent('一级 总览');
+    expect(container.querySelector('#md-heading-1')).toHaveTextContent('二级 配置 步骤');
+    expect(container.querySelector('#md-heading-2')).toHaveTextContent('三级 参考文档');
   });
 });

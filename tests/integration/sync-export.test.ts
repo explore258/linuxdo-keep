@@ -6,6 +6,7 @@ import { createVaultDb, type VaultDatabase } from '@/core/db';
 import {
   getSnapshotMarkdown,
   reorderFolders,
+  updateBookmarkNote,
   updateFolder,
   upsertBookmarkWithSnapshot,
 } from '@/core/db/repository';
@@ -177,16 +178,20 @@ describe('脱敏导出、冲突合并与 WebDAV/Gist 云同步 (sync-export)', (
       dbA,
     );
 
+    await updateBookmarkNote('502:1', '亲测导出需带个人批注字段', dbA);
+
     const bookmarks = await dbA.bookmarks.toArray();
     const folders = await dbA.folders.toArray();
 
     const csv = exportBookmarksToCsv(bookmarks, folders);
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain('"带""引号"",逗号的标题"');
+    expect(csv).toContain('亲测导出需带个人批注字段');
 
     const md = await exportBookmarksToObsidianMarkdown(bookmarks, folders, dbA);
     expect(md).toContain('---');
     expect(md).toContain('#Obsidian #笔记');
+    expect(md).toContain('**个人批注**：亲测导出需带个人批注字段');
     expect(md).toContain('这是离线快照正文。');
   });
 

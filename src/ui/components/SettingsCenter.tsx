@@ -6,6 +6,7 @@ import {
   Filter,
   FolderCog,
   HardDrive,
+  HelpCircle,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -42,6 +43,7 @@ import {
 import type { AiTagMode, AppSettings, BookmarkRecord, FolderIconKey, LocalRule } from '@/types';
 import { AiReviewTable } from '@/ui/components/AiReviewTable';
 import { FolderManagerPanel } from '@/ui/components/FolderManagerPanel';
+import { HelpCenterPanel } from '@/ui/components/HelpCenterPanel';
 import { TagManagerPanel } from '@/ui/components/TagManagerPanel';
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
@@ -54,7 +56,8 @@ import {
 } from '@/ui/hooks/useVaultData';
 import { cn, formatBytes, TRASH_RETENTION_OPTIONS } from '@/ui/lib/utils';
 
-export type SettingsTabKey = 'review' | 'folders' | 'tags' | 'llm' | 'rules' | 'import' | 'sync';
+export type SettingsTabKey =
+  'review' | 'folders' | 'tags' | 'llm' | 'rules' | 'import' | 'sync' | 'help';
 
 export interface SettingsCenterProps {
   mode: 'page' | 'modal';
@@ -395,6 +398,7 @@ export function SettingsCenter({
       { key: 'rules', label: '前置规则', icon: Filter },
       { key: 'import', label: '导入与巡检', icon: Activity },
       { key: 'sync', label: '同步与空间', icon: Cloud },
+      { key: 'help', label: '使用帮助', icon: HelpCircle },
     ];
 
   const isModal = mode === 'modal';
@@ -405,9 +409,9 @@ export function SettingsCenter({
           chrome?: { runtime?: { getManifest?: () => { version?: string } } };
         }
       ).chrome?.runtime?.getManifest?.();
-      return manifest?.version ?? '0.9.0';
+      return manifest?.version ?? '1.0.0';
     } catch {
-      return '0.9.0';
+      return '1.0.0';
     }
   })();
 
@@ -1229,6 +1233,16 @@ export function SettingsCenter({
                   </label>
                 </div>
               </div>
+            </section>
+          )}
+
+          {/* Tab 8: 使用帮助 */}
+          {activeTab === 'help' && (
+            <section className="space-y-4">
+              <HelpCenterPanel
+                appVersion={appVersion}
+                onJumpTab={(target) => setActiveTab(target)}
+              />
             </section>
           )}
         </div>

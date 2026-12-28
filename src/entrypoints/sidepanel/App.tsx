@@ -339,58 +339,72 @@ export function SidePanelApp() {
           </Button>
         </div>
 
-        {/* 文件夹胶囊横向滚动 */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-          <button
-            type="button"
-            onClick={() => setSelectedFolderId('all')}
-            className={cn(
-              'shrink-0 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors duration-120 cursor-pointer',
-              selectedFolderId === 'all'
-                ? 'bg-[var(--accent)] text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]',
-            )}
+        {/* 文件夹胶囊横向滚动（隐藏丑滚动条 + 右端渐隐遮罩 + 滚轮横滚） */}
+        <div className="relative">
+          <div
+            data-testid="sidepanel-folder-strip"
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                e.currentTarget.scrollLeft += e.deltaY;
+              }
+            }}
+            className="dokeep-no-scrollbar flex items-center gap-1 overflow-x-auto pr-7 pb-0.5"
           >
-            全部 ({bookmarks.length})
-          </button>
+            <button
+              type="button"
+              onClick={() => setSelectedFolderId('all')}
+              className={cn(
+                'shrink-0 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors duration-120 cursor-pointer',
+                selectedFolderId === 'all'
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]',
+              )}
+            >
+              全部 ({bookmarks.length})
+            </button>
 
-          {folders.map((folder) => {
-            const count = folderCounts.get(folder.id) ?? 0;
-            const active = selectedFolderId === folder.id;
-            return (
-              <button
-                key={folder.id}
-                type="button"
-                onClick={() => setSelectedFolderId(folder.id)}
-                className={cn(
-                  'inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors duration-120 cursor-pointer',
-                  active
-                    ? 'bg-[var(--accent)] text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]',
-                )}
-              >
-                <FolderIcon
-                  folderId={folder.id}
-                  icon={folder.icon}
-                  className={cn('h-3 w-3 shrink-0', !active && 'opacity-75')}
-                />
-                <span>{folder.name}</span>
-                <span className={cn('text-[10px]', count === 0 ? 'opacity-40' : 'opacity-75')}>
-                  {count}
-                </span>
-              </button>
-            );
-          })}
+            {folders.map((folder) => {
+              const count = folderCounts.get(folder.id) ?? 0;
+              const active = selectedFolderId === folder.id;
+              return (
+                <button
+                  key={folder.id}
+                  type="button"
+                  onClick={() => setSelectedFolderId(folder.id)}
+                  className={cn(
+                    'inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors duration-120 cursor-pointer',
+                    active
+                      ? 'bg-[var(--accent)] text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]',
+                  )}
+                >
+                  <FolderIcon
+                    folderId={folder.id}
+                    icon={folder.icon}
+                    className={cn('h-3 w-3 shrink-0', !active && 'opacity-75')}
+                  />
+                  <span>{folder.name}</span>
+                  <span className={cn('text-[10px]', count === 0 ? 'opacity-40' : 'opacity-75')}>
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
 
-          <button
-            type="button"
-            aria-label="新建分类"
-            onClick={() => setCreatingFolder((v) => !v)}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] border border-dashed border-[var(--border-strong)] px-2 py-1 text-[11px] text-[var(--text-muted)] transition-colors duration-120 hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
-          >
-            <FolderPlus className="h-3 w-3" />
-            新建
-          </button>
+            <button
+              type="button"
+              aria-label="新建分类"
+              onClick={() => setCreatingFolder((v) => !v)}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] border border-dashed border-[var(--border-strong)] px-2 py-1 text-[11px] text-[var(--text-muted)] transition-colors duration-120 hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
+            >
+              <FolderPlus className="h-3 w-3" />
+              新建
+            </button>
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 right-0 bottom-0.5 w-7 bg-gradient-to-l from-[var(--bg-base)] to-transparent"
+          />
         </div>
 
         {creatingFolder && (
@@ -555,6 +569,11 @@ export function SidePanelApp() {
         }}
         onSelectFolder={(folderId) => setSelectedFolderId(folderId)}
         onOpenStarredView={() => setStarredOnly(true)}
+        onOpenUnreadView={() => setReadFilter('unread')}
+        onOpenTrashView={() => void sendMessage('openFullPage', { view: 'trash' })}
+        onOpenFolderManager={() => void sendMessage('openFullPage', { settingsTab: 'folders' })}
+        onOpenTagManager={() => void sendMessage('openFullPage', { settingsTab: 'tags' })}
+        onOpenHelp={() => void sendMessage('openFullPage', { settingsTab: 'help' })}
         onOpenOptions={openFullPageSettings}
       />
     </div>

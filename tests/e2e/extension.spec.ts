@@ -205,10 +205,12 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await vaultPage.keyboard.press('Escape');
     await expect(vaultPage.getByTestId('image-lightbox')).toBeHidden();
 
-    // 切换无图极速模式再切回显图
+    // 通过精读顶栏「⋯ 更多」菜单切换无图极速模式再切回显图
+    await vaultPage.getByTestId('reader-more-btn').click();
     await vaultPage.getByTestId('toggle-images-btn').click();
     await expect(reader.getByTestId('hidden-image-placeholder')).toBeVisible();
     await expect(reader.getByTestId('snapshot-image')).toHaveCount(0);
+    await vaultPage.getByTestId('reader-more-btn').click();
     await vaultPage.getByTestId('toggle-images-btn').click();
     await expect(reader.getByTestId('snapshot-image')).toHaveCount(1);
 
@@ -695,5 +697,76 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
 
     await vaultPage.keyboard.press('Escape');
     await expect(vaultPage.getByTestId('vault-list-item').first()).toContainText('开源工具');
+  });
+
+  test('v1.0.0 第二阶段与使用帮助闭环：专注模式/键盘流、个人批注持久化与搜索、长文目录、使用帮助页', async ({
+    context,
+    extensionId,
+    mockServer,
+  }) => {
+    const topicPage = await context.newPage();
+    await topicPage.goto(`${mockServer.origin}/t/topic/123456`);
+    await topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+    await topicPage.locator('#post_2 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_2 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+
+    const vaultPage = await context.newPage();
+    await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+
+    // 1. 添加个人批注并验证刷新后持久化 + 列表与 Alt+K 均可搜到批注内容
+    await vaultPage.getByTestId('reader-add-note-btn').click();
+    const noteInput = vaultPage.getByTestId('reader-note-input');
+    await noteInput.fill('上线前记得修改反代端口 8443');
+    await noteInput.blur();
+    await expect(vaultPage.getByText('已保存')).toBeVisible();
+
+    await vaultPage.reload();
+    await expect(vaultPage.getByTestId('reader-note-input')).toHaveValue(
+      '上线前记得修改反代端口 8443',
+    );
+
+    // 通过 Alt+K 搜索批注关键词直达该帖
+    await vaultPage.keyboard.press('Alt+k');
+    const cmdDialog = vaultPage.getByTestId('command-search-dialog');
+    await expect(cmdDialog).toBeVisible();
+    await cmdDialog.locator('input').fill('8443');
+    await expect(cmdDialog).toContainText('批注：上线前记得修改反代端口 8443');
+    await vaultPage.keyboard.press('Escape');
+    await expect(cmdDialog).toBeHidden();
+
+    // 2. 专注模式（F 进入、Esc 退出）与键盘流（S 星标、R 已读）
+    await vaultPage.keyboard.press('f');
+    await expect(vaultPage.getByTestId('vault-fullpage')).toHaveAttribute(
+      'data-focus-mode',
+      'true',
+    );
+    await expect(vaultPage.getByTestId('reader-exit-focus-btn')).toBeVisible();
+    await vaultPage.keyboard.press('Escape');
+    await expect(vaultPage.getByTestId('vault-fullpage')).toHaveAttribute(
+      'data-focus-mode',
+      'false',
+    );
+
+    await vaultPage.keyboard.press('s');
+    await expect(vaultPage.getByTestId('reader-star-btn')).toHaveAttribute('data-starred', 'true');
+    await vaultPage.keyboard.press('r');
+    await expect(vaultPage.getByTestId('vault-notice')).toContainText('已标记为已读');
+
+    // 3. 左下角「使用帮助」按钮直达使用帮助 Tab，展示快捷键与 FAQ，并可一键跳转到分类管理
+    await vaultPage.getByTestId('vault-open-help-btn').click();
+    const helpPanel = vaultPage.getByTestId('help-center-panel');
+    await expect(helpPanel).toBeVisible();
+    await expect(helpPanel).toContainText('3 步快速上手 DoKeep');
+    await expect(helpPanel).toContainText('Alt + Shift + V');
+    await helpPanel.getByRole('button', { name: /去管理分类与图标/ }).click();
+    await expect(vaultPage.getByTestId('folder-manager-panel')).toBeVisible();
   });
 });
