@@ -16,22 +16,36 @@ export interface UsePendingDeletesOptions {
 export function usePendingDeletes({ delayMs = 3000, onCommit }: UsePendingDeletesOptions) {
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
   const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const committingRef = useRef<Set<string>>(new Set());
   const onCommitRef = useRef(onCommit);
   onCommitRef.current = onCommit;
 
   const commitDelete = useCallback((id: string) => {
+    if (committingRef.current.has(id)) return;
+    committingRef.current.add(id);
+
     const timer = timersRef.current.get(id);
     if (timer !== undefined) {
       clearTimeout(timer);
       timersRef.current.delete(id);
     }
-    setPendingIds((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-    void onCommitRef.current(id);
+
+    const cleanupPending = () => {
+      committingRef.current.delete(id);
+      setPendingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    };
+
+    const result = onCommitRef.current(id);
+    if (result && typeof (result as PromiseLike<void>).then === 'function') {
+      void Promise.resolve(result).finally(cleanupPending);
+    } else {
+      cleanupPending();
+    }
   }, []);
 
   const scheduleDelete = useCallback(

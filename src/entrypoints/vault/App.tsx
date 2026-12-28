@@ -34,7 +34,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { vaultDb } from '@/core/db';
 import {
   addTagToBookmark,
@@ -541,10 +541,30 @@ export function VaultFullPageApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [bulkMode, commandOpen, settingsOpen, filteredBookmarks]);
 
+  const getItemKey = useCallback(
+    (index: number) => {
+      const item = filteredBookmarks[index];
+      if (!item) return index;
+      if (isTrashView) return `trash:${item.id}`;
+      return pendingDeleteIds.has(item.id) ? `pending:${item.id}` : item.id;
+    },
+    [filteredBookmarks, isTrashView, pendingDeleteIds],
+  );
+
+  const estimateItemSize = useCallback(
+    (index: number) => {
+      const item = filteredBookmarks[index];
+      if (item && !isTrashView && pendingDeleteIds.has(item.id)) return 72;
+      return isTrashView ? 136 : 124;
+    },
+    [filteredBookmarks, isTrashView, pendingDeleteIds],
+  );
+
   const virtualizer = useVirtualizer({
     count: filteredBookmarks.length,
     getScrollElement: () => listParentRef.current,
-    estimateSize: () => 112,
+    getItemKey,
+    estimateSize: estimateItemSize,
     overscan: 8,
   });
 
@@ -1719,7 +1739,7 @@ export function VaultFullPageApp() {
 
                 return (
                   <div
-                    key={item.id}
+                    key={row.key}
                     data-index={row.index}
                     ref={virtualizer.measureElement}
                     style={{

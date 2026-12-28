@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useRef } from 'react';
+import { useCallback, useRef } from 'react';
 import type { BookmarkRecord, FolderRecord } from '@/types';
 import { BookmarkCard, EmptyBookmarksState } from './BookmarkCard';
 import { PendingDeleteCard } from './PendingDeleteCard';
@@ -39,10 +39,29 @@ export function VirtualBookmarkList({
 }: VirtualBookmarkListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
 
+  const getItemKey = useCallback(
+    (index: number) => {
+      const item = bookmarks[index];
+      if (!item) return index;
+      return pendingDeleteIds?.has(item.id) ? `pending:${item.id}` : item.id;
+    },
+    [bookmarks, pendingDeleteIds],
+  );
+
+  const estimateItemSize = useCallback(
+    (index: number) => {
+      const item = bookmarks[index];
+      if (item && pendingDeleteIds?.has(item.id)) return 72;
+      return 152;
+    },
+    [bookmarks, pendingDeleteIds],
+  );
+
   const virtualizer = useVirtualizer({
     count: bookmarks.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 152,
+    getItemKey,
+    estimateSize: estimateItemSize,
     overscan: 6,
   });
 
@@ -73,7 +92,7 @@ export function VirtualBookmarkList({
           const isPendingDelete = Boolean(pendingDeleteIds?.has(item.id));
           return (
             <div
-              key={item.id}
+              key={virtualRow.key}
               data-index={virtualRow.index}
               ref={virtualizer.measureElement}
               style={{

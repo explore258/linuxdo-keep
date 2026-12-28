@@ -368,12 +368,12 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('nav-review')).toContainText('0');
   });
 
-  test('v0.8.0 新特性闭环：窄屏侧边栏快照顶栏不挤压 + 帖子快捷删除、撤销、回收站定时配置与一键清空', async ({
+  test('v0.8.0 新特性闭环：窄屏侧边栏快照顶栏不挤压 + 帖子快捷删除不重叠、撤销、回收站定时配置与一键清空', async ({
     context,
     extensionId,
     mockServer,
   }) => {
-    // 1. 收藏两篇帖子
+    // 1. 收藏 3 篇帖子（用于覆盖删除首条后剩余 2 条卡片不重叠的虚拟列表回归检验）
     const topicPage = await context.newPage();
     await topicPage.goto(`${mockServer.origin}/t/glimmer-real-topic/556677`);
     await topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]').click();
@@ -386,13 +386,44 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
       'data-saved',
       'true',
     );
+    await topicPage.goto(`${mockServer.origin}/t/topic/123456`);
+    await topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+
+    const expectNoVerticalOverlap = async (
+      locator: ReturnType<typeof topicPage.locator>,
+      expectedCount: number,
+    ) => {
+      await expect(locator).toHaveCount(expectedCount);
+      await expect
+        .poll(async () => {
+          const boxes = await locator.evaluateAll((els) =>
+            els
+              .map((el) => {
+                const r = el.getBoundingClientRect();
+                return { top: r.top, bottom: r.bottom, height: r.height };
+              })
+              .sort((a, b) => a.top - b.top),
+          );
+          if (boxes.length !== expectedCount) return false;
+          for (let i = 0; i < boxes.length; i++) {
+            if (boxes[i]!.height <= 0) return false;
+            if (i > 0 && boxes[i]!.top < boxes[i - 1]!.bottom - 1) return false;
+          }
+          return true;
+        })
+        .toBe(true);
+    };
 
     // 2. 在真实窄侧边栏宽度（360px）验证快照阅读器顶栏不重叠、不竖排挤字
     const sidePanel = await context.newPage();
     await sidePanel.setViewportSize({ width: 360, height: 760 });
     await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
     const cards = sidePanel.locator('[data-testid="bookmark-card"]');
-    await expect(cards).toHaveCount(2);
+    await expectNoVerticalOverlap(cards, 3);
 
     await cards.first().getByLabel('查看离线快照').click();
     const viewer = sidePanel.getByTestId('snapshot-viewer');
@@ -417,66 +448,68 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     // 3. 大屏中间列表卡片右上角点击删除 → 原卡片原地变成 3 秒进度条撤销卡片 → 点「撤销」原地恢复
     const vaultPage = await context.newPage();
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
-    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    const vaultItems = vaultPage.getByTestId('vault-list-item');
+    await expectNoVerticalOverlap(vaultItems, 3);
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
 
-    await vaultPage
-      .getByTestId('vault-list-item')
-      .first()
-      .getByTestId('vault-item-delete-btn')
-      .click();
+    await vaultItems.first().getByTestId('vault-item-delete-btn').click();
     await expect(vaultPage.getByTestId('pending-delete-card')).toHaveCount(1);
     await expect(vaultPage.getByTestId('pending-delete-progress')).toBeVisible();
-    // 撤销前尚未真正落入回收站，卡片留在原位不抖动
+    // 撤销前尚未真正落入回收站，卡片留在原位不抖动且剩余卡片绝不重叠
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+    await expectNoVerticalOverlap(
+      vaultPage.locator('[data-testid="pending-delete-card"], [data-testid="vault-list-item"]'),
+      3,
+    );
 
     await vaultPage.getByTestId('inline-undo-delete-btn').click();
     await expect(vaultPage.getByTestId('pending-delete-card')).toHaveCount(0);
-    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    await expectNoVerticalOverlap(vaultItems, 3);
 
-    // 4. 第 1 张卡片等待 3 秒倒计时自动移入回收站；第 2 张卡片点「立即移入」快速进回收站
-    await vaultPage
-      .getByTestId('vault-list-item')
-      .first()
-      .getByTestId('vault-item-delete-btn')
-      .click();
+    // 4. 第 1 张卡片等待 3 秒倒计时自动移入回收站后，剩余 2 张卡片绝不发生虚拟列表高度错位重叠
+    await vaultItems.first().getByTestId('vault-item-delete-btn').click();
     await expect(vaultPage.getByTestId('pending-delete-card')).toHaveCount(1);
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('1', { timeout: 6_000 });
-    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+    await expectNoVerticalOverlap(vaultItems, 2);
+    // 同步确认侧边栏剩余 2 张卡片也不重叠
+    await expectNoVerticalOverlap(cards, 2);
 
-    await vaultPage
-      .getByTestId('vault-list-item')
-      .first()
-      .getByTestId('vault-item-delete-btn')
-      .click();
+    // 再点第 2 张与第 3 张卡片「立即移入」快速进回收站
+    await vaultItems.first().getByTestId('vault-item-delete-btn').click();
     await vaultPage.getByTestId('inline-commit-delete-btn').click();
-    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(0);
+    await expect(vaultItems).toHaveCount(1);
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('2');
+
+    await vaultItems.first().getByTestId('vault-item-delete-btn').click();
+    await vaultPage.getByTestId('inline-commit-delete-btn').click();
+    await expect(vaultItems).toHaveCount(0);
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('3');
 
     await vaultPage.getByTestId('nav-trash').click();
     await expect(vaultPage.getByTestId('trash-page-badge')).toBeVisible();
-    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    await expectNoVerticalOverlap(vaultItems, 3);
 
     // 切换自动清除周期为 7 天
     await vaultPage.getByTestId('trash-retention-select').selectOption('7');
     await expect(vaultPage.getByTestId('vault-notice')).toContainText('7 天后自动清除');
 
-    // 恢复其中 1 条
-    await vaultPage
-      .getByTestId('vault-list-item')
-      .first()
-      .getByTestId('vault-item-restore-btn')
-      .click();
-    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
-    await expect(vaultPage.getByTestId('nav-all')).toContainText('1');
+    // 恢复其中 2 条并切回全部收藏验证恢复后也绝不重叠
+    await vaultItems.first().getByTestId('vault-item-restore-btn').click();
+    await expect(vaultItems).toHaveCount(2);
+    await vaultItems.first().getByTestId('vault-item-restore-btn').click();
+    await expect(vaultItems).toHaveCount(1);
+    await expect(vaultPage.getByTestId('nav-all')).toContainText('2');
 
     // 一键清空剩余回收站条目
     await vaultPage.getByTestId('vault-trash-empty-btn').click();
     await expect(vaultPage.getByTestId('vault-trash-empty-confirm')).toBeVisible();
     await vaultPage.getByTestId('vault-trash-confirm-empty').click();
-    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(0);
+    await expect(vaultItems).toHaveCount(0);
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
     await expect(vaultPage.getByText('回收站是空的')).toBeVisible();
+
+    await vaultPage.getByTestId('nav-all').click();
+    await expectNoVerticalOverlap(vaultItems, 2);
   });
 
   test('v0.9.0 新特性闭环：中间栏显隐多选模式、批量标签/分类/星标/导出、批量软删撤销与回收站多选清理', async ({
