@@ -122,6 +122,13 @@ export function SidePanelApp() {
 
   const foldersMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
+  // 若当前选中的分类在分类管理中被删除或合并，自动回落到全部收藏
+  useEffect(() => {
+    if (selectedFolderId !== 'all' && folders.length > 0 && !foldersMap.has(selectedFolderId)) {
+      setSelectedFolderId('all');
+    }
+  }, [selectedFolderId, folders.length, foldersMap, setSelectedFolderId]);
+
   const folderCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const b of bookmarks) {
@@ -364,6 +371,7 @@ export function SidePanelApp() {
               >
                 <FolderIcon
                   folderId={folder.id}
+                  icon={folder.icon}
                   className={cn('h-3 w-3 shrink-0', !active && 'opacity-75')}
                 />
                 <span>{folder.name}</span>

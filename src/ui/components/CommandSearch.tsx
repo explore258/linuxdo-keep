@@ -1,7 +1,8 @@
 import { Command } from 'cmdk';
-import { FileText, Folder, Search, Settings, Star, X } from 'lucide-react';
+import { FileText, Search, Settings, Star, X } from 'lucide-react';
 import { useEffect } from 'react';
 import type { BookmarkRecord, FolderRecord } from '@/types';
+import { FolderIcon } from '@/ui/components/ui/primitives';
 
 export interface CommandSearchProps {
   open: boolean;
@@ -121,7 +122,11 @@ export function CommandSearch({
                   }}
                   className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-slate-700 aria-selected:bg-slate-100 dark:text-slate-300 dark:aria-selected:bg-slate-800"
                 >
-                  <Folder className="h-3.5 w-3.5 text-slate-400" />
+                  <FolderIcon
+                    folderId={f.id}
+                    icon={f.icon}
+                    className="h-3.5 w-3.5 text-slate-400"
+                  />
                   <span>{f.name}</span>
                 </Command.Item>
               ))}

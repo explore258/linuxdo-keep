@@ -4,6 +4,7 @@ import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   callChatCompletions,
+  isLlmConfigured,
   type LlmClientError,
   normalizeChatCompletionsUrl,
   testLlmConnection,
@@ -55,13 +56,39 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
     expect(sanitized.llm.apiKey).toBe('');
   });
 
-  it('normalizeChatCompletionsUrl 正确兼容带尾斜杠和完整端点地址', () => {
+  it('normalizeChatCompletionsUrl 正确兼容带尾斜杠和完整端点地址，且 isLlmConfigured 区分远程必填 Key 与本地 Ollama', () => {
     expect(normalizeChatCompletionsUrl('https://api.example.com/v1/')).toBe(
       'https://api.example.com/v1/chat/completions',
     );
     expect(normalizeChatCompletionsUrl('https://api.example.com/v1/chat/completions')).toBe(
       'https://api.example.com/v1/chat/completions',
     );
+
+    // 默认远程地址但未填 API Key 视为未配置（防止静默向云端发无效请求）
+    expect(isLlmConfigured(DEFAULT_SETTINGS.llm)).toBe(false);
+    // 远程地址填入 Key 视为已配置
+    expect(
+      isLlmConfigured({
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-ok',
+        model: 'gpt-4o-mini',
+      }),
+    ).toBe(true);
+    // 本机 Ollama / 127.0.0.1 允许留空 API Key
+    expect(
+      isLlmConfigured({
+        baseUrl: 'http://localhost:11434/v1',
+        apiKey: '',
+        model: 'qwen2.5:7b',
+      }),
+    ).toBe(true);
+    expect(
+      isLlmConfigured({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        apiKey: '',
+        model: 'local-llm',
+      }),
+    ).toBe(true);
   });
 
   it('callChatCompletions 与 testLlmConnection 正确处理成功、401 鉴权失败与 429 限流', async () => {

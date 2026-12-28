@@ -69,15 +69,44 @@ export interface SnapshotRecord {
   capturedAt: number;
 }
 
+/** 分类目录极简线性图标标识（精选 24 个贴合论坛高频主题的 Lucide 图标） */
+export type FolderIconKey =
+  | 'folder'
+  | 'folder-open'
+  | 'book-open'
+  | 'file-text'
+  | 'bookmark'
+  | 'archive'
+  | 'terminal'
+  | 'code'
+  | 'cpu'
+  | 'bot'
+  | 'server'
+  | 'database'
+  | 'globe'
+  | 'wrench'
+  | 'puzzle'
+  | 'key'
+  | 'link'
+  | 'shield'
+  | 'gift'
+  | 'flame'
+  | 'zap'
+  | 'image'
+  | 'wallet'
+  | 'coffee';
+
 /** 自定义分类目录 */
 export interface FolderRecord {
   id: string;
   name: string;
   description?: string;
+  icon?: FolderIconKey;
   color?: string;
   order: number;
   isSystem?: boolean;
   createdAt: number;
+  updatedAt?: number;
 }
 
 /** 持久化 AI 任务队列（支持 MV3 Service Worker 休眠后断点续跑） */
@@ -192,6 +221,7 @@ export const DEFAULT_FOLDERS: Omit<FolderRecord, 'createdAt'>[] = [
     id: 'inbox',
     name: '待整理',
     description: '新收藏尚未归类',
+    icon: 'folder-open',
     color: '#94a3b8',
     order: 0,
     isSystem: true,
@@ -200,6 +230,7 @@ export const DEFAULT_FOLDERS: Omit<FolderRecord, 'createdAt'>[] = [
     id: 'guides',
     name: '教程攻略',
     description: '技术教程、配置指南、实战经验',
+    icon: 'book-open',
     color: '#14b8a6',
     order: 1,
   },
@@ -207,6 +238,7 @@ export const DEFAULT_FOLDERS: Omit<FolderRecord, 'createdAt'>[] = [
     id: 'tools',
     name: '开源工具',
     description: '软件、脚本、开源项目、实用网站',
+    icon: 'terminal',
     color: '#6366f1',
     order: 2,
   },
@@ -214,6 +246,7 @@ export const DEFAULT_FOLDERS: Omit<FolderRecord, 'createdAt'>[] = [
     id: 'ai',
     name: 'AI 与模型',
     description: '大模型、提示词、Agent、API 技巧',
+    icon: 'cpu',
     color: '#a855f7',
     order: 3,
   },
@@ -221,6 +254,7 @@ export const DEFAULT_FOLDERS: Omit<FolderRecord, 'createdAt'>[] = [
     id: 'deals',
     name: '羊毛福利',
     description: '限时优惠、免费额度、活动福利',
+    icon: 'gift',
     color: '#f59e0b',
     order: 4,
   },
@@ -228,6 +262,7 @@ export const DEFAULT_FOLDERS: Omit<FolderRecord, 'createdAt'>[] = [
     id: 'resources',
     name: '资料资源',
     description: '文档、数据集、合集、学习资料',
+    icon: 'archive',
     color: '#10b981',
     order: 5,
   },

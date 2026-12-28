@@ -1,6 +1,7 @@
 import { cva, type VariantProps } from 'class-variance-authority';
-import { Archive, BookOpen, Cpu, Folder, FolderOpen, Gift, Terminal } from 'lucide-react';
 import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
+import type { FolderIconKey } from '@/types';
+import { resolveFolderIconComponent } from '@/ui/lib/folder-icons';
 import { cn } from '@/ui/lib/utils';
 
 const buttonVariants = cva(
@@ -69,39 +70,29 @@ export function Badge({ className, tone, ...props }: BadgeProps) {
   return <span className={cn(badgeVariants({ tone }), className)} {...props} />;
 }
 
-/** 按内置分类语义渲染专属极简线性图标，自定义目录统一使用 Folder */
+/** 按用户自定义图标或内置分类语义渲染极简线性图标 */
 export function FolderIcon({
   folderId,
+  icon,
   className = 'h-3.5 w-3.5 shrink-0',
 }: {
   folderId?: string;
+  icon?: FolderIconKey;
   className?: string;
 }) {
-  switch (folderId) {
-    case 'inbox':
-      return <FolderOpen aria-hidden="true" className={className} />;
-    case 'guides':
-      return <BookOpen aria-hidden="true" className={className} />;
-    case 'tools':
-      return <Terminal aria-hidden="true" className={className} />;
-    case 'ai':
-      return <Cpu aria-hidden="true" className={className} />;
-    case 'deals':
-      return <Gift aria-hidden="true" className={className} />;
-    case 'resources':
-      return <Archive aria-hidden="true" className={className} />;
-    default:
-      return <Folder aria-hidden="true" className={className} />;
-  }
+  const Icon = resolveFolderIconComponent(icon, folderId);
+  return <Icon aria-hidden="true" className={className} />;
 }
 
 /** 统一语义图标分类胶囊（柔和青底与灰底标签形成清晰区分，无彩虹色干扰） */
 export function FolderChip({
   folderId,
+  icon,
   name,
   className,
 }: {
   folderId?: string;
+  icon?: FolderIconKey;
   name: string;
   className?: string;
 }) {
@@ -112,7 +103,7 @@ export function FolderChip({
         className,
       )}
     >
-      <FolderIcon folderId={folderId} className="h-3 w-3 shrink-0" />
+      <FolderIcon folderId={folderId} icon={icon} className="h-3 w-3 shrink-0" />
       <span>{name}</span>
     </span>
   );

@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import { testLlmConnection } from '@/core/ai/client';
+import { isLlmConfigured, testLlmConnection } from '@/core/ai/client';
 import {
   getTopicBookmarkStatuses,
   restoreBookmark,
@@ -35,8 +35,7 @@ export function registerBackgroundHandlers(): void {
       : undefined;
 
     const shouldTriggerAi =
-      (data.triggerAi ?? settings.autoClassifyOnSave) &&
-      Boolean(settings.llm.baseUrl.trim() && settings.llm.model.trim());
+      (data.triggerAi ?? settings.autoClassifyOnSave) && isLlmConfigured(settings.llm);
 
     const result = await upsertBookmarkWithSnapshot({
       topicId: data.topicId,

@@ -35,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isLlmConfigured } from '@/core/ai/client';
 import { vaultDb } from '@/core/db';
 import {
   addTagToBookmark,
@@ -128,6 +129,7 @@ function readInitialSettingsTab(): SettingsTabKey | null {
   const tab = readHashParam('settings');
   if (
     tab === 'review' ||
+    tab === 'folders' ||
     tab === 'tags' ||
     tab === 'llm' ||
     tab === 'rules' ||
@@ -283,6 +285,13 @@ export function VaultFullPageApp() {
   }, [searchableSource, snapshotsTextMap]);
 
   const foldersMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+
+  // 若当前选中的分类在分类管理中被删除或合并，自动回落到全部收藏
+  useEffect(() => {
+    if (selectedFolderId && folders.length > 0 && !foldersMap.has(selectedFolderId)) {
+      setSelectedFolderId(null);
+    }
+  }, [selectedFolderId, folders.length, foldersMap]);
 
   const folderCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -728,9 +737,9 @@ export function VaultFullPageApp() {
 
   const handleBulkAiClassify = async () => {
     if (visibleSelectedIds.length === 0) return;
-    if (!settings.llm.baseUrl.trim() || !settings.llm.model.trim()) {
+    if (!isLlmConfigured(settings.llm)) {
       openSettingsModal('llm');
-      flash('请先配置大模型 Base URL 和模型名称');
+      flash('请先配置大模型接口与 API Key（本地 Ollama 可留空 Key）');
       return;
     }
     setBulkBusy(true);
@@ -967,9 +976,9 @@ export function VaultFullPageApp() {
       flash('当前待整理目录暂无可排队条目');
       return;
     }
-    if (!settings.llm.baseUrl.trim() || !settings.llm.model.trim()) {
+    if (!isLlmConfigured(settings.llm)) {
       openSettingsModal('llm');
-      flash('请先配置大模型 Base URL 和模型名称');
+      flash('请先配置大模型接口与 API Key（本地 Ollama 可留空 Key）');
       return;
     }
     const res = await sendMessage('enqueueAiClassify', {
@@ -1195,14 +1204,24 @@ export function VaultFullPageApp() {
                 <span className="text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
                   分类目录
                 </span>
-                <button
-                  type="button"
-                  aria-label="新建分类"
-                  onClick={() => setCreatingFolder((v) => !v)}
-                  className="rounded-md p-0.5 text-[var(--text-muted)] transition-colors duration-120 hover:bg-slate-200/60 hover:text-[var(--accent-text)] dark:hover:bg-white/[0.06] cursor-pointer"
-                >
-                  <FolderPlus className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="sidebar-manage-folders-btn"
+                    onClick={() => openSettingsModal('folders')}
+                    className="text-[11px] text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:underline cursor-pointer"
+                  >
+                    管理
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="新建分类"
+                    onClick={() => setCreatingFolder((v) => !v)}
+                    className="rounded-md p-0.5 text-[var(--text-muted)] transition-colors duration-120 hover:bg-slate-200/60 hover:text-[var(--accent-text)] dark:hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
 
               {creatingFolder && (
@@ -1252,6 +1271,7 @@ export function VaultFullPageApp() {
                     >
                       <FolderIcon
                         folderId={folder.id}
+                        icon={folder.icon}
                         className={cn(
                           'h-3.5 w-3.5 shrink-0',
                           active ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)]',
@@ -1846,6 +1866,7 @@ export function VaultFullPageApp() {
                               <div className="flex flex-wrap items-center gap-1">
                                 <FolderChip
                                   folderId={folder?.id ?? item.folderId}
+                                  icon={folder?.icon}
                                   name={folder?.name ?? '待整理'}
                                 />
                                 {isTrashView && item.deletedAt && (

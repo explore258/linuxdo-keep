@@ -617,4 +617,83 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
     await expect(vaultPage.getByText('回收站是空的')).toBeVisible();
   });
+
+  test('分类管理闭环：大屏左侧「管理」直达、自定义图标与说明新建、行内重命名、排序实时生效与合并迁移', async ({
+    context,
+    extensionId,
+    mockServer,
+  }) => {
+    const topicPage = await context.newPage();
+    await topicPage.goto(`${mockServer.origin}/t/glimmer-real-topic/556677`);
+    await topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+
+    const vaultPage = await context.newPage();
+    await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+
+    // 1. 点击左侧栏「分类目录」旁「管理」直达分类管理 Tab
+    await vaultPage.getByTestId('sidebar-manage-folders-btn').click();
+    const panel = vaultPage.getByTestId('folder-manager-panel');
+    await expect(panel).toBeVisible();
+
+    // 2. 新建带 wallet 图标与 AI 归类说明的自定义分类「美卡基建」
+    await panel.getByTestId('new-folder-icon-btn').click();
+    await panel.getByTestId('icon-option-wallet').click();
+    await panel.getByTestId('new-folder-name-input').fill('美卡基建');
+    await panel.getByTestId('new-folder-desc-input').fill('海外银行卡、ITIN 与邮箱配置');
+    await panel.getByTestId('create-folder-submit-btn').click();
+
+    const customRow = panel.locator('[data-folder-name="美卡基建"]');
+    await expect(customRow).toBeVisible();
+    await expect(customRow).toHaveAttribute('data-folder-icon', 'wallet');
+    const customId = await customRow.getAttribute('data-folder-id');
+    expect(customId).toBeTruthy();
+
+    // 3. 重命名为「海外基建」并更换为 globe 图标
+    await panel.getByTestId(`edit-folder-btn-${customId}`).click();
+    await panel.getByTestId(`edit-folder-name-${customId}`).fill('海外基建');
+    await panel.getByTestId(`save-folder-edit-${customId}`).click();
+    await expect(panel.locator(`[data-folder-id="${customId}"]`)).toHaveAttribute(
+      'data-folder-name',
+      '海外基建',
+    );
+
+    await panel.getByTestId(`folder-icon-btn-${customId}`).click();
+    await panel.getByTestId('icon-option-globe').click();
+    await expect(panel.locator(`[data-folder-id="${customId}"]`)).toHaveAttribute(
+      'data-folder-icon',
+      'globe',
+    );
+
+    // 4. 上移「开源工具」排到「教程攻略」之前，关闭弹窗后验证大屏左侧栏顺序实时同步
+    await panel.getByTestId('move-folder-up-tools').click();
+    await expect
+      .poll(async () =>
+        panel
+          .getByTestId('folder-manager-row')
+          .evaluateAll((els) => els.map((el) => el.getAttribute('data-folder-id')).slice(0, 3)),
+      )
+      .toEqual(['inbox', 'tools', 'guides']);
+
+    await vaultPage.keyboard.press('Escape');
+    await expect(vaultPage.getByTestId('settings-modal')).toBeHidden();
+
+    // 把帖子归入「海外基建」，确认卡片分类胶囊实时显示
+    await vaultPage.getByLabel('修改当前帖子所属分类').selectOption(customId!);
+    await expect(vaultPage.getByTestId('vault-list-item').first()).toContainText('海外基建');
+
+    // 5. 再次打开分类管理，将「海外基建」合并到「开源工具」，验证帖子自动迁入「开源工具」且旧分类消失
+    await vaultPage.getByTestId('sidebar-manage-folders-btn').click();
+    await panel.getByTestId(`merge-folder-btn-${customId}`).click();
+    await panel.getByTestId(`folder-migrate-target-${customId}`).selectOption('tools');
+    await panel.getByTestId(`confirm-folder-action-${customId}`).click();
+    await expect(panel.locator(`[data-folder-id="${customId}"]`)).toHaveCount(0);
+
+    await vaultPage.keyboard.press('Escape');
+    await expect(vaultPage.getByTestId('vault-list-item').first()).toContainText('开源工具');
+  });
 });

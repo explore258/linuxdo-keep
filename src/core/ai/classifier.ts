@@ -7,7 +7,7 @@ import {
 import { extractLinksFromMarkdown } from '@/core/discourse/markdown';
 import { computeTagStats, normalizeTags } from '@/core/tags/normalize';
 import type { AiSuggestion, AppSettings, BookmarkRecord } from '@/types';
-import { callChatCompletions } from './client';
+import { callChatCompletions, isLlmConfigured } from './client';
 import { parseAiClassifyResponse } from './parser';
 import { resolvePrivacyDecision } from './privacy';
 import { buildClassifyPrompt } from './prompt';
@@ -77,9 +77,9 @@ export async function classifySingleBookmark(params: {
     return { status: 'skipped', bookmark: updated };
   }
 
-  // 未配置模型且非本地 Ollama 时直接标记跳过/待配置
-  if (!privacy.effectiveLlm.baseUrl.trim() || !privacy.effectiveLlm.model.trim()) {
-    const err = '尚未配置大模型 Base URL 或 Model 名称';
+  // 未配置有效模型（远程端点缺少 API Key 或未填地址/模型）时直接标记待配置，避免静默向默认云端发无效请求
+  if (!isLlmConfigured(privacy.effectiveLlm)) {
+    const err = '尚未配置大模型 API Key（或本地模型地址与名称）';
     await db.bookmarks.update(bookmark.id, {
       aiStatus: 'failed',
       aiError: err,

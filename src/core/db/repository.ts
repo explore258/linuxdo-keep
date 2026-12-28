@@ -4,6 +4,7 @@ import type {
   AiSuggestion,
   AliveStatus,
   BookmarkRecord,
+  FolderIconKey,
   FolderRecord,
   ReadStatus,
   StorageStats,
@@ -572,6 +573,7 @@ export async function createFolder(
   name: string,
   description = '',
   db: VaultDatabase = vaultDb,
+  icon?: FolderIconKey,
 ): Promise<FolderRecord> {
   await ensureDefaultFolders(db);
   const trimmed = name.trim();
@@ -583,27 +585,199 @@ export async function createFolder(
 
   const all = await db.folders.toArray();
   const maxOrder = all.reduce((acc, f) => Math.max(acc, f.order), 0);
+  const now = Date.now();
   const folder: FolderRecord = {
     id: `folder_${crypto.randomUUID().slice(0, 8)}`,
     name: trimmed,
     description: description.trim() || undefined,
+    icon,
     order: maxOrder + 1,
-    createdAt: Date.now(),
+    createdAt: now,
+    updatedAt: now,
   };
   await db.folders.put(folder);
   return folder;
 }
 
-export async function deleteFolder(folderId: string, db: VaultDatabase = vaultDb): Promise<void> {
-  if (folderId === 'inbox') {
+/** 更新分类名称、说明（AI 归类参考）或图标（系统「待整理」仅允许调整图标与说明） */
+export async function updateFolder(
+  folderId: string,
+  patch: {
+    name?: string;
+    description?: string;
+    icon?: FolderIconKey;
+  },
+  db: VaultDatabase = vaultDb,
+): Promise<FolderRecord> {
+  await ensureDefaultFolders(db);
+  const now = Date.now();
+  return db.transaction('rw', [db.folders], async () => {
+    const existing = await db.folders.get(folderId);
+    if (!existing) {
+      throw new Error('分类不存在');
+    }
+
+    let nextName = existing.name;
+    if (patch.name !== undefined) {
+      const trimmed = patch.name.trim();
+      if (!trimmed) {
+        throw new Error('分类名称不能为空');
+      }
+      if (existing.isSystem && trimmed !== existing.name) {
+        throw new Error('系统默认“待整理”分类不可重命名');
+      }
+      if (trimmed.toLowerCase() !== existing.name.toLowerCase()) {
+        const conflict = await db.folders.where('name').equalsIgnoreCase(trimmed).first();
+        if (conflict && conflict.id !== folderId) {
+          throw new Error(`已存在同名分类「${conflict.name}」`);
+        }
+      }
+      nextName = trimmed;
+    }
+
+    const nextDescription =
+      patch.description !== undefined
+        ? patch.description.trim() || undefined
+        : existing.description;
+
+    const updated: FolderRecord = {
+      ...existing,
+      name: nextName,
+      description: nextDescription,
+      icon: patch.icon !== undefined ? patch.icon : existing.icon,
+      updatedAt: now,
+    };
+    await db.folders.put(updated);
+    return updated;
+  });
+}
+
+/** 按给定顺序重排分类目录（「待整理」始终置顶保持 order = 0，单事务写入） */
+export async function reorderFolders(
+  orderedFolderIds: string[],
+  db: VaultDatabase = vaultDb,
+): Promise<FolderRecord[]> {
+  await ensureDefaultFolders(db);
+  const now = Date.now();
+  return db.transaction('rw', [db.folders], async () => {
+    const all = await db.folders.orderBy('order').toArray();
+    const byId = new Map(all.map((f) => [f.id, f]));
+    const systemInbox = byId.get('inbox');
+
+    const arranged: FolderRecord[] = [];
+    const seen = new Set<string>();
+
+    if (systemInbox) {
+      arranged.push(systemInbox);
+      seen.add(systemInbox.id);
+    }
+
+    for (const id of orderedFolderIds) {
+      if (seen.has(id)) continue;
+      const item = byId.get(id);
+      if (item) {
+        arranged.push(item);
+        seen.add(id);
+      }
+    }
+
+    for (const item of all) {
+      if (!seen.has(item.id)) {
+        arranged.push(item);
+        seen.add(item.id);
+      }
+    }
+
+    const changed: FolderRecord[] = [];
+    const result = arranged.map((folder, index) => {
+      if (folder.order === index) return folder;
+      const next: FolderRecord = { ...folder, order: index, updatedAt: now };
+      changed.push(next);
+      return next;
+    });
+
+    if (changed.length > 0) {
+      await db.folders.bulkPut(changed);
+    }
+    return result;
+  });
+}
+
+/** 合并分类或删除并迁移到指定分类（单事务迁移所有含回收站内的帖子，并删除源分类） */
+export async function mergeOrDeleteFolder(
+  sourceFolderId: string,
+  targetFolderId = 'inbox',
+  db: VaultDatabase = vaultDb,
+): Promise<{ movedBookmarks: number; sourceName: string; targetName: string }> {
+  if (sourceFolderId === 'inbox') {
     throw new Error('系统默认“待整理”分类不可删除');
   }
-  await db.transaction('rw', [db.folders, db.bookmarks], async () => {
-    await db.bookmarks
-      .where('folderId')
-      .equals(folderId)
-      .modify({ folderId: 'inbox', updatedAt: Date.now() });
-    await db.folders.delete(folderId);
+  if (sourceFolderId === targetFolderId) {
+    throw new Error('迁移目标分类不能与当前分类相同');
+  }
+  await ensureDefaultFolders(db);
+  const now = Date.now();
+  return db.transaction('rw', [db.folders, db.bookmarks], async () => {
+    const [source, target] = await Promise.all([
+      db.folders.get(sourceFolderId),
+      db.folders.get(targetFolderId),
+    ]);
+    if (!source) {
+      throw new Error('待操作的分类不存在');
+    }
+    if (!target) {
+      throw new Error('目标分类不存在');
+    }
+
+    const affected = await db.bookmarks.where('folderId').equals(sourceFolderId).toArray();
+    if (affected.length > 0) {
+      await db.bookmarks.bulkPut(
+        affected.map((b) => ({
+          ...b,
+          folderId: targetFolderId,
+          updatedAt: now,
+        })),
+      );
+    }
+    await db.folders.delete(sourceFolderId);
+    return {
+      movedBookmarks: affected.length,
+      sourceName: source.name,
+      targetName: target.name,
+    };
+  });
+}
+
+export async function deleteFolder(
+  folderId: string,
+  db: VaultDatabase = vaultDb,
+  targetFolderId = 'inbox',
+): Promise<void> {
+  await mergeOrDeleteFolder(folderId, targetFolderId, db);
+}
+
+/** 清理空分类（仅删除非系统且全库含回收站均无帖子的分类，单事务执行） */
+export async function deleteEmptyFolders(
+  folderIds: string[],
+  db: VaultDatabase = vaultDb,
+): Promise<{ deletedCount: number; deletedIds: string[] }> {
+  if (folderIds.length === 0) return { deletedCount: 0, deletedIds: [] };
+  await ensureDefaultFolders(db);
+  return db.transaction('rw', [db.folders, db.bookmarks], async () => {
+    const idSet = new Set(folderIds.filter((id) => id !== 'inbox'));
+    if (idSet.size === 0) return { deletedCount: 0, deletedIds: [] };
+
+    const [folders, bookmarks] = await Promise.all([db.folders.toArray(), db.bookmarks.toArray()]);
+    const nonEmptyFolderIds = new Set(bookmarks.map((b) => b.folderId));
+
+    const toDelete = folders
+      .filter((f) => !f.isSystem && idSet.has(f.id) && !nonEmptyFolderIds.has(f.id))
+      .map((f) => f.id);
+
+    if (toDelete.length > 0) {
+      await db.folders.bulkDelete(toDelete);
+    }
+    return { deletedCount: toDelete.length, deletedIds: toDelete };
   });
 }
 

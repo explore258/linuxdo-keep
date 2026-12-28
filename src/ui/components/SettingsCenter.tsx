@@ -4,6 +4,7 @@ import {
   Cloud,
   Download,
   Filter,
+  FolderCog,
   HardDrive,
   Plus,
   ShieldCheck,
@@ -19,10 +20,15 @@ import {
   applyAiSuggestionsBatch,
   applyAiSuggestionToBookmark,
   clearAllSnapshots,
+  createFolder,
+  deleteEmptyFolders,
   deleteTagsFromAllBookmarks,
   emptyTrash,
+  mergeOrDeleteFolder,
   purgeExpiredTrash,
   renameOrMergeTag,
+  reorderFolders,
+  updateFolder,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
 import { patchSettings, saveSettings } from '@/core/settings/store';
@@ -33,8 +39,9 @@ import {
   mergeBackupPayload,
   type VaultBackupPayload,
 } from '@/core/sync/exporter';
-import type { AiTagMode, AppSettings, BookmarkRecord, LocalRule } from '@/types';
+import type { AiTagMode, AppSettings, BookmarkRecord, FolderIconKey, LocalRule } from '@/types';
 import { AiReviewTable } from '@/ui/components/AiReviewTable';
+import { FolderManagerPanel } from '@/ui/components/FolderManagerPanel';
 import { TagManagerPanel } from '@/ui/components/TagManagerPanel';
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
@@ -43,10 +50,11 @@ import {
   useVaultBookmarks,
   useVaultFolders,
   useVaultStats,
+  useVaultTrash,
 } from '@/ui/hooks/useVaultData';
 import { cn, formatBytes, TRASH_RETENTION_OPTIONS } from '@/ui/lib/utils';
 
-export type SettingsTabKey = 'review' | 'tags' | 'llm' | 'rules' | 'import' | 'sync';
+export type SettingsTabKey = 'review' | 'folders' | 'tags' | 'llm' | 'rules' | 'import' | 'sync';
 
 export interface SettingsCenterProps {
   mode: 'page' | 'modal';
@@ -74,6 +82,7 @@ export function SettingsCenter({
   const [activeTab, setActiveTab] = useState<SettingsTabKey>(initialTab);
   const { settings, setSettings } = useAppSettings();
   const bookmarks = useVaultBookmarks();
+  const trashBookmarks = useVaultTrash();
   const folders = useVaultFolders();
   const stats = useVaultStats();
 
@@ -170,6 +179,69 @@ export function SettingsCenter({
     const res = await deleteTagsFromAllBookmarks(tags);
     if (res.updatedBookmarks === 0) return;
     flash(`已移除 ${res.removedTags} 个标签（影响 ${res.updatedBookmarks} 篇收藏）`);
+  };
+
+  const handleCreateFolderManaged = async (input: {
+    name: string;
+    description: string;
+    icon: FolderIconKey;
+  }) => {
+    const created = await createFolder(input.name, input.description, undefined, input.icon);
+    flash(`已新建分类「${created.name}」`);
+  };
+
+  const handleUpdateFolderManaged = async (
+    folderId: string,
+    patch: { name?: string; description?: string; icon?: FolderIconKey },
+  ) => {
+    const updated = await updateFolder(folderId, patch);
+    flash(`已更新分类「${updated.name}」`);
+  };
+
+  const handleReorderFoldersManaged = async (orderedFolderIds: string[]) => {
+    await reorderFolders(orderedFolderIds);
+    flash('分类排序已保存');
+  };
+
+  const handleMergeOrDeleteFolderManaged = async (
+    sourceFolderId: string,
+    targetFolderId: string,
+    actionType: 'merge' | 'delete',
+  ) => {
+    const res = await mergeOrDeleteFolder(sourceFolderId, targetFolderId);
+
+    const affectedRules = settings.rules.filter((r) => r.targetFolderId === sourceFolderId).length;
+    if (affectedRules > 0) {
+      const next = await saveSettings({
+        ...settings,
+        rules: settings.rules.map((r) =>
+          r.targetFolderId === sourceFolderId ? { ...r, targetFolderId } : r,
+        ),
+      });
+      setSettings(next);
+      onSettingsSaved?.(next);
+    }
+    if (ruleTargetFolder === sourceFolderId) {
+      setRuleTargetFolder(targetFolderId);
+    }
+
+    const detailParts: string[] = [];
+    if (res.movedBookmarks > 0) detailParts.push(`迁移 ${res.movedBookmarks} 篇收藏`);
+    if (affectedRules > 0) detailParts.push(`同步改绑 ${affectedRules} 条前置规则`);
+    const detail = detailParts.length > 0 ? `（${detailParts.join('，')}）` : '';
+
+    flash(
+      actionType === 'merge'
+        ? `已将「${res.sourceName}」合并到「${res.targetName}」${detail}`
+        : `已删除分类「${res.sourceName}」${detail}`,
+    );
+  };
+
+  const handleDeleteEmptyFoldersManaged = async (folderIds: string[]) => {
+    const res = await deleteEmptyFolders(folderIds);
+    if (res.deletedCount > 0) {
+      flash(`已清理 ${res.deletedCount} 个空闲分类`);
+    }
   };
 
   const handleDismissReview = async (bookmarkId: string) => {
@@ -317,6 +389,7 @@ export function SettingsCenter({
   const tabs: Array<{ key: SettingsTabKey; label: string; icon: typeof Sparkles; badge?: number }> =
     [
       { key: 'review', label: 'AI 审核台', icon: Sparkles, badge: reviewItems.length },
+      { key: 'folders', label: '分类管理', icon: FolderCog },
       { key: 'tags', label: '标签管理', icon: Tag },
       { key: 'llm', label: '模型与隐私', icon: ShieldCheck },
       { key: 'rules', label: '前置规则', icon: Filter },
@@ -457,7 +530,24 @@ export function SettingsCenter({
             </section>
           )}
 
-          {/* Tab 2: 标签管理 */}
+          {/* Tab 2: 分类管理 */}
+          {activeTab === 'folders' && (
+            <section className="space-y-4">
+              <FolderManagerPanel
+                folders={folders}
+                bookmarks={bookmarks}
+                trashBookmarks={trashBookmarks}
+                rules={settings.rules}
+                onCreateFolder={handleCreateFolderManaged}
+                onUpdateFolder={handleUpdateFolderManaged}
+                onReorderFolders={handleReorderFoldersManaged}
+                onMergeOrDeleteFolder={handleMergeOrDeleteFolderManaged}
+                onDeleteEmptyFolders={handleDeleteEmptyFoldersManaged}
+              />
+            </section>
+          )}
+
+          {/* Tab 3: 标签管理 */}
           {activeTab === 'tags' && (
             <section className="space-y-4">
               <TagManagerPanel

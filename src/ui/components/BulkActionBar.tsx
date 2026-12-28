@@ -114,7 +114,11 @@ export function BulkActionBar({
                 }}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:border-teal-500 hover:bg-teal-50 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-teal-500 dark:hover:bg-teal-500/15 dark:hover:text-teal-300 cursor-pointer"
               >
-                <FolderIcon folderId={folder.id} className="h-3 w-3 shrink-0 opacity-80" />
+                <FolderIcon
+                  folderId={folder.id}
+                  icon={folder.icon}
+                  className="h-3 w-3 shrink-0 opacity-80"
+                />
                 <span>{folder.name}</span>
               </button>
             ))}

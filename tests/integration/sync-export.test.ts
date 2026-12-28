@@ -3,7 +3,12 @@ import { HttpResponse, http } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createVaultDb, type VaultDatabase } from '@/core/db';
-import { getSnapshotMarkdown, upsertBookmarkWithSnapshot } from '@/core/db/repository';
+import {
+  getSnapshotMarkdown,
+  reorderFolders,
+  updateFolder,
+  upsertBookmarkWithSnapshot,
+} from '@/core/db/repository';
 import { GistSyncAdapter, WebDavSyncAdapter } from '@/core/sync/adapter';
 import {
   buildSanitizedBackupPayload,
@@ -183,5 +188,43 @@ describe('脱敏导出、冲突合并与 WebDAV/Gist 云同步 (sync-export)', (
     expect(md).toContain('---');
     expect(md).toContain('#Obsidian #笔记');
     expect(md).toContain('这是离线快照正文。');
+  });
+
+  it('备份合并按 updatedAt 同步分类改名、自定义图标与排序', async () => {
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 503,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/503',
+        title: '分类同步测试',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        folderId: 'guides',
+      },
+      dbB,
+    );
+
+    // 设备 A 对分类进行了改名、更换图标与排序调整（较新的 updatedAt）
+    await updateFolder(
+      'guides',
+      { name: '实战攻略', description: '最新攻略说明', icon: 'flame' },
+      dbA,
+    );
+    await reorderFolders(['tools', 'guides'], dbA);
+    const futureTs = Date.now() + 5000;
+    await dbA.folders.update('guides', { updatedAt: futureTs });
+    await dbA.folders.update('tools', { updatedAt: futureTs });
+
+    const payload = await buildSanitizedBackupPayload({ db: dbA });
+    await mergeBackupPayload(payload, dbB);
+
+    const syncedGuides = await dbB.folders.get('guides');
+    const syncedTools = await dbB.folders.get('tools');
+    expect(syncedGuides?.name).toBe('实战攻略');
+    expect(syncedGuides?.icon).toBe('flame');
+    expect(syncedGuides?.description).toBe('最新攻略说明');
+    expect(syncedTools?.order).toBe(1);
+    expect(syncedGuides?.order).toBe(2);
   });
 });

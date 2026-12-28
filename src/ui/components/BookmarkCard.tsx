@@ -128,7 +128,11 @@ export function BookmarkCard({
 
       {/* 分类胶囊 + 属性徽章 + 标签胶囊 */}
       <div className="mt-2 flex flex-wrap items-center gap-1">
-        <FolderChip folderId={folder?.id ?? bookmark.folderId} name={folder?.name ?? '待整理'} />
+        <FolderChip
+          folderId={folder?.id ?? bookmark.folderId}
+          icon={folder?.icon}
+          name={folder?.name ?? '待整理'}
+        />
 
         {bookmark.contentType !== 'other' && (
           <Badge tone="neutral">{CONTENT_TYPE_LABELS[bookmark.contentType]}</Badge>

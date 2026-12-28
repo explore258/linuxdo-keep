@@ -28,6 +28,27 @@ export function normalizeChatCompletionsUrl(baseUrl: string): string {
   return `${clean}/chat/completions`;
 }
 
+/** 判断大模型配置是否真正可执行：远程云端端点必须填写 API Key，本机回环地址（Ollama/LM Studio）允许留空 */
+export function isLlmConfigured(config: Pick<LlmConfig, 'baseUrl' | 'apiKey' | 'model'>): boolean {
+  const baseUrl = config.baseUrl.trim();
+  const model = config.model.trim();
+  if (!baseUrl || !model) return false;
+  if (config.apiKey.trim()) return true;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local')
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** 零依赖轻量 OpenAI 兼容客户端（兼容 OpenAI/DeepSeek/Qwen/Gemini/OpenRouter/中转站/Ollama） */
 export async function callChatCompletions(params: {
   config: Pick<LlmConfig, 'baseUrl' | 'apiKey' | 'model' | 'timeoutMs' | 'temperature'>;

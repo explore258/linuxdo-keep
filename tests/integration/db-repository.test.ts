@@ -6,6 +6,7 @@ import {
   clearAllSnapshots,
   createFolder,
   deleteBookmark,
+  deleteEmptyFolders,
   deleteFolder,
   deleteTagsFromAllBookmarks,
   dismissAiSuggestionsBatch,
@@ -14,10 +15,12 @@ import {
   getStorageStats,
   getTopicBookmarkStatuses,
   markAllBookmarksRead,
+  mergeOrDeleteFolder,
   moveBookmarksFolderBatch,
   permanentlyDeleteBookmarksBatch,
   purgeExpiredTrash,
   renameOrMergeTag,
+  reorderFolders,
   restoreBookmark,
   restoreBookmarksBatch,
   softDeleteBookmark,
@@ -26,6 +29,7 @@ import {
   updateBookmarksReadStatusBatch,
   updateBookmarksStarBatch,
   updateBookmarksTagsBatch,
+  updateFolder,
   upsertBookmarkWithSnapshot,
 } from '@/core/db/repository';
 import { BookmarkSearchEngine } from '@/core/search/engine';
@@ -517,6 +521,79 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
     expect(await db.bookmarks.get('601:1')).toBeUndefined();
     expect(await getSnapshotMarkdown('601:1', db)).toBeNull();
     expect(await db.bookmarks.get('602:1')).toBeDefined();
+  });
+
+  it('分类管理单事务操作：自选图标新建、重命名防重名、置顶保护排序、合并迁移与清理空分类', async () => {
+    const fA = await createFolder('美卡基建', '海外卡与节点', db, 'wallet');
+    const fB = await createFolder('待清理空类', '', db, 'coffee');
+    expect(fA.icon).toBe('wallet');
+
+    // 1. 更新名称、说明与图标，并拦截重名与系统目录改名
+    const updated = await updateFolder(
+      fA.id,
+      { name: '海外数字基建', description: '银行卡、ITIN、接码', icon: 'globe' },
+      db,
+    );
+    expect(updated.name).toBe('海外数字基建');
+    expect(updated.icon).toBe('globe');
+    expect(updated.description).toBe('银行卡、ITIN、接码');
+
+    await expect(updateFolder(fA.id, { name: '教程攻略' }, db)).rejects.toThrow(/已存在同名分类/);
+    await expect(updateFolder('inbox', { name: '收件箱' }, db)).rejects.toThrow(/不可重命名/);
+    // 系统目录允许修改图标
+    const inboxUpdated = await updateFolder('inbox', { icon: 'bookmark' }, db);
+    expect(inboxUpdated.icon).toBe('bookmark');
+
+    // 2. 重排顺序：inbox 永远置顶（order=0），fA 排到第 1 位
+    const reordered = await reorderFolders([fA.id, 'tools', 'guides'], db);
+    expect(reordered[0]?.id).toBe('inbox');
+    expect(reordered[0]?.order).toBe(0);
+    expect(reordered[1]?.id).toBe(fA.id);
+    expect(reordered[1]?.order).toBe(1);
+    expect(reordered[2]?.id).toBe('tools');
+    expect(reordered[2]?.order).toBe(2);
+
+    // 3. 合并/迁移分类：活跃帖与回收站内的帖子均随分类一并迁移到目标目录
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 701,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/701',
+        title: '活跃帖',
+        author: 'a',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        folderId: fA.id,
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 702,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/702',
+        title: '回收站帖',
+        author: 'b',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        folderId: fA.id,
+      },
+      db,
+    );
+    await softDeleteBookmark('702:1', db);
+
+    const merged = await mergeOrDeleteFolder(fA.id, 'guides', db);
+    expect(merged.movedBookmarks).toBe(2);
+    expect(await db.folders.get(fA.id)).toBeUndefined();
+    expect((await db.bookmarks.get('701:1'))?.folderId).toBe('guides');
+    expect((await db.bookmarks.get('702:1'))?.folderId).toBe('guides');
+
+    // 4. 清理空分类：仅删除确实为空的非系统分类（guides 非空、inbox 系统均跳过）
+    const cleaned = await deleteEmptyFolders(['inbox', 'guides', fB.id], db);
+    expect(cleaned.deletedCount).toBe(1);
+    expect(cleaned.deletedIds).toEqual([fB.id]);
+    expect(await db.folders.get(fB.id)).toBeUndefined();
+    expect(await db.folders.get('guides')).toBeDefined();
   });
 
   it('【性能压测】5,000 条热表收藏读取与中文全文检索保持毫秒级响应', async () => {

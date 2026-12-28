@@ -87,8 +87,29 @@ export async function mergeBackupPayload(
     for (const folder of payload.folders ?? []) {
       const existing = await db.folders.get(folder.id);
       if (!existing) {
-        await db.folders.put(folder);
-        importedFolders++;
+        const sameName = await db.folders.where('name').equalsIgnoreCase(folder.name).first();
+        if (!sameName) {
+          await db.folders.put(folder);
+          importedFolders++;
+        }
+      } else {
+        const incomingTs = folder.updatedAt ?? folder.createdAt ?? 0;
+        const existingTs = existing.updatedAt ?? existing.createdAt ?? 0;
+        if (incomingTs > existingTs) {
+          const nameConflict =
+            folder.name.toLowerCase() !== existing.name.toLowerCase()
+              ? await db.folders.where('name').equalsIgnoreCase(folder.name).first()
+              : undefined;
+          await db.folders.put({
+            ...existing,
+            name: nameConflict && nameConflict.id !== existing.id ? existing.name : folder.name,
+            description: folder.description,
+            icon: folder.icon ?? existing.icon,
+            order: existing.isSystem ? 0 : folder.order,
+            updatedAt: incomingTs,
+          });
+          importedFolders++;
+        }
       }
     }
 
