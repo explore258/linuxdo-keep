@@ -146,6 +146,164 @@ export async function softDeleteBookmark(
   });
 }
 
+/** 批量软删除：将多条收藏单事务移入回收站（保留快照、自动清理 AI 队列） */
+export async function softDeleteBookmarksBatch(
+  bookmarkIds: string[],
+  db: VaultDatabase = vaultDb,
+): Promise<string[]> {
+  if (bookmarkIds.length === 0) return [];
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks, db.aiQueue], async () => {
+    const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
+      Boolean(b && !b.deletedAt),
+    );
+    if (records.length === 0) return [];
+    const movedIds = records.map((b) => b.id);
+    await db.bookmarks.bulkPut(records.map((b) => ({ ...b, deletedAt: now, updatedAt: now })));
+    await db.aiQueue.where('bookmarkId').anyOf(movedIds).delete();
+    return movedIds;
+  });
+}
+
+/** 批量永久删除：单事务彻底删除选中的收藏及其离线快照与 AI 队列 */
+export async function permanentlyDeleteBookmarksBatch(
+  bookmarkIds: string[],
+  db: VaultDatabase = vaultDb,
+): Promise<TrashPurgeResult> {
+  if (bookmarkIds.length === 0) {
+    return { deletedCount: 0, freedSnapshotBytes: 0 };
+  }
+  return db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
+    const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
+      Boolean(b),
+    );
+    if (records.length === 0) {
+      return { deletedCount: 0, freedSnapshotBytes: 0 };
+    }
+    const ids = records.map((b) => b.id);
+    const freedSnapshotBytes = records.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
+    await db.bookmarks.bulkDelete(ids);
+    await db.snapshots.bulkDelete(ids);
+    await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
+    return { deletedCount: ids.length, freedSnapshotBytes };
+  });
+}
+
+/** 批量移动多条收藏到目标分类（单事务增量更新，零冷表触碰） */
+export async function moveBookmarksFolderBatch(
+  bookmarkIds: string[],
+  targetFolderId: string,
+  db: VaultDatabase = vaultDb,
+): Promise<number> {
+  if (bookmarkIds.length === 0) return 0;
+  await ensureDefaultFolders(db);
+  const now = Date.now();
+  return db.transaction('rw', [db.folders, db.bookmarks], async () => {
+    const folder = await db.folders.get(targetFolderId);
+    if (!folder) {
+      throw new Error('目标分类不存在');
+    }
+    const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
+      Boolean(b && !b.deletedAt && b.folderId !== targetFolderId),
+    );
+    if (records.length === 0) return 0;
+    await db.bookmarks.bulkPut(
+      records.map((b) => ({ ...b, folderId: targetFolderId, updatedAt: now })),
+    );
+    return records.length;
+  });
+}
+
+/** 批量为多条收藏增删标签（自动与全库高频标签大小写对齐去重，单事务增量更新） */
+export async function updateBookmarksTagsBatch(
+  bookmarkIds: string[],
+  options: { addTags?: string[]; removeTags?: string[] },
+  db: VaultDatabase = vaultDb,
+): Promise<number> {
+  const addList = (options.addTags ?? []).map((t) => cleanTagText(t)).filter(Boolean);
+  const removeLowerSet = new Set(
+    (options.removeTags ?? []).map((t) => cleanTagText(t).toLowerCase()).filter(Boolean),
+  );
+  if (bookmarkIds.length === 0 || (addList.length === 0 && removeLowerSet.size === 0)) {
+    return 0;
+  }
+
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const all = await db.bookmarks.toArray();
+    const activeAll = all.filter((b) => !b.deletedAt);
+    const canonicalTags = computeTagStats(activeAll).map((s) => s.tag);
+    const idSet = new Set(bookmarkIds);
+
+    const changed: BookmarkRecord[] = [];
+    for (const item of activeAll) {
+      if (!idSet.has(item.id)) continue;
+      let nextTags = item.tags;
+      if (removeLowerSet.size > 0) {
+        nextTags = nextTags.filter((t) => !removeLowerSet.has(t.toLowerCase()));
+      }
+      if (addList.length > 0) {
+        nextTags = normalizeTags([...nextTags, ...addList], canonicalTags, 8);
+      }
+
+      const isSame =
+        nextTags.length === item.tags.length &&
+        nextTags.every((tag, idx) => tag === item.tags[idx]);
+      if (!isSame) {
+        changed.push({ ...item, tags: nextTags, updatedAt: now });
+      }
+    }
+
+    if (changed.length > 0) {
+      await db.bookmarks.bulkPut(changed);
+    }
+    return changed.length;
+  });
+}
+
+/** 批量设置多条收藏的已读/未读状态（单事务增量更新） */
+export async function updateBookmarksReadStatusBatch(
+  bookmarkIds: string[],
+  readStatus: ReadStatus,
+  db: VaultDatabase = vaultDb,
+): Promise<number> {
+  if (bookmarkIds.length === 0) return 0;
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
+      Boolean(b && !b.deletedAt && b.readStatus !== readStatus),
+    );
+    if (records.length === 0) return 0;
+    await db.bookmarks.bulkPut(records.map((b) => ({ ...b, readStatus, updatedAt: now })));
+    return records.length;
+  });
+}
+
+/** 批量设置多条收藏的星标状态（单事务增量更新） */
+export async function updateBookmarksStarBatch(
+  bookmarkIds: string[],
+  starred: boolean,
+  db: VaultDatabase = vaultDb,
+): Promise<number> {
+  if (bookmarkIds.length === 0) return 0;
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
+      Boolean(b && !b.deletedAt && Boolean(b.starred) !== starred),
+    );
+    if (records.length === 0) return 0;
+    await db.bookmarks.bulkPut(
+      records.map((b) => ({
+        ...b,
+        starred,
+        starredAt: starred ? now : undefined,
+        updatedAt: now,
+      })),
+    );
+    return records.length;
+  });
+}
+
 /** 从回收站恢复单条收藏 */
 export async function restoreBookmark(
   bookmarkId: string,

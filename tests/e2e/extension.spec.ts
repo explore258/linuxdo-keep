@@ -469,4 +469,104 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
     await expect(vaultPage.getByText('回收站是空的')).toBeVisible();
   });
+
+  test('v0.9.0 新特性闭环：中间栏显隐多选模式、批量标签/分类/星标/导出、批量软删撤销与回收站多选清理', async ({
+    context,
+    extensionId,
+    mockServer,
+  }) => {
+    // 1. 收藏两篇帖子
+    const topicPage = await context.newPage();
+    await topicPage.goto(`${mockServer.origin}/t/glimmer-real-topic/556677`);
+    await topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+    await topicPage.locator('#post_14 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_14 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+
+    const vaultPage = await context.newPage();
+    await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    // 默认无复选框干扰
+    await expect(vaultPage.getByTestId('vault-item-checkbox')).toHaveCount(0);
+
+    // 2. 点击「多选」并「全选」，吸底批量操作栏浮现
+    await vaultPage.getByTestId('vault-bulk-toggle').click();
+    await expect(vaultPage.getByTestId('vault-bulk-header')).toBeVisible();
+    await expect(vaultPage.getByTestId('vault-item-checkbox')).toHaveCount(2);
+    await vaultPage.getByTestId('vault-bulk-select-all').click();
+    await expect(vaultPage.getByTestId('bulk-action-bar')).toBeVisible();
+
+    // 3. 批量加标签 + 批量移标签
+    await vaultPage.getByTestId('bulk-tags-btn').click();
+    await vaultPage.getByTestId('bulk-add-tag-input').fill('精选专题, 临时标');
+    await vaultPage.getByTestId('bulk-add-tag-submit').click();
+    await expect(vaultPage.getByTestId('vault-notice')).toContainText('已为 2 篇收藏添加标签');
+
+    await vaultPage.getByTestId('bulk-tags-tab-remove').click();
+    await vaultPage.getByTestId('bulk-remove-tag-chip').filter({ hasText: '#临时标' }).click();
+    await expect(vaultPage.getByTestId('vault-notice')).toContainText('已从 2 篇收藏移除标签');
+
+    // 4. 更多菜单：批量加星标 + 导出所选为 Obsidian Markdown
+    await vaultPage.getByTestId('bulk-more-btn').click();
+    await vaultPage.getByTestId('bulk-star-btn').click();
+    await expect(vaultPage.getByTestId('nav-starred')).toContainText('2');
+
+    await vaultPage.getByTestId('bulk-more-btn').click();
+    const mdDownloadPromise = vaultPage.waitForEvent('download');
+    await vaultPage.getByTestId('bulk-export-md-btn').click();
+    const mdDownload = await mdDownloadPromise;
+    const mdPath = await mdDownload.path();
+    expect(mdPath).toBeTruthy();
+    const exportedMd = fs.readFileSync(mdPath!, 'utf-8');
+    expect(exportedMd).toContain('真实 Glimmer 结构：Linux.do 帖子收藏验证');
+    expect(exportedMd).toContain('#精选专题');
+
+    // 5. 批量移动到「开源工具」目录（执行后自动退出多选）
+    await vaultPage.getByTestId('bulk-move-btn').click();
+    await vaultPage.getByTestId('bulk-move-to-tools').click();
+    await expect(vaultPage.getByTestId('vault-bulk-header')).toBeHidden();
+    await expect(vaultPage.locator('aside').getByText('开源工具')).toBeVisible();
+    await expect(vaultPage.getByTestId('vault-notice')).toContainText('移动到「开源工具」');
+
+    // 6. Shift + 点击区间连选进入多选 → 批量软删除移入回收站 → 点「撤销」全恢复
+    await vaultPage.getByTestId('vault-list-item').first().click();
+    await vaultPage
+      .getByTestId('vault-list-item')
+      .nth(1)
+      .click({ modifiers: ['Shift'] });
+    await expect(vaultPage.getByTestId('vault-bulk-header')).toContainText('已选 2 / 2');
+
+    await vaultPage.getByTestId('bulk-delete-btn').click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(0);
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('2');
+    await vaultPage.getByTestId('vault-undo-bulk-delete').click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+
+    // 7. 再次批量移入回收站，在回收站内多选恢复 1 篇、永久删除另 1 篇
+    await vaultPage.getByTestId('vault-bulk-toggle').click();
+    await vaultPage.getByTestId('vault-bulk-select-all').click();
+    await vaultPage.getByTestId('bulk-delete-btn').click();
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('2');
+
+    await vaultPage.getByTestId('nav-trash').click();
+    await vaultPage.getByTestId('vault-bulk-toggle').click();
+    await vaultPage.getByTestId('vault-list-item').first().click();
+    await vaultPage.getByTestId('bulk-restore-btn').click();
+    await expect(vaultPage.getByTestId('nav-all')).toContainText('1');
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('1');
+
+    await vaultPage.getByTestId('vault-bulk-toggle').click();
+    await vaultPage.getByTestId('vault-bulk-select-all').click();
+    await vaultPage.getByTestId('bulk-perm-delete-btn').click();
+    await vaultPage.getByTestId('bulk-confirm-perm-delete-btn').click();
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+    await expect(vaultPage.getByText('回收站是空的')).toBeVisible();
+  });
 });

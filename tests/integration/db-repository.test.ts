@@ -14,12 +14,18 @@ import {
   getStorageStats,
   getTopicBookmarkStatuses,
   markAllBookmarksRead,
+  moveBookmarksFolderBatch,
+  permanentlyDeleteBookmarksBatch,
   purgeExpiredTrash,
   renameOrMergeTag,
   restoreBookmark,
   restoreBookmarksBatch,
   softDeleteBookmark,
+  softDeleteBookmarksBatch,
   toggleBookmarkStar,
+  updateBookmarksReadStatusBatch,
+  updateBookmarksStarBatch,
+  updateBookmarksTagsBatch,
   upsertBookmarkWithSnapshot,
 } from '@/core/db/repository';
 import { BookmarkSearchEngine } from '@/core/search/engine';
@@ -435,6 +441,82 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
     // 活跃帖 503:1 丝毫不受影响
     expect(await db.bookmarks.get('503:1')).toBeDefined();
     expect(await getSnapshotMarkdown('503:1', db)).toBe('活跃帖正文');
+  });
+
+  it('中间栏多选单事务批量接口：移分类、增删标签归一化、已读/星标、批量软删与批量永久删除', async () => {
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 601,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/601',
+        title: '批量测试 1',
+        author: 'a',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        tags: ['Telegram'],
+        snapshotMarkdown: '正文一',
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 602,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/602',
+        title: '批量测试 2',
+        author: 'b',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        tags: ['旧标签'],
+        snapshotMarkdown: '正文二',
+      },
+      db,
+    );
+
+    // 1. 批量移动分类
+    expect(await moveBookmarksFolderBatch(['601:1', '602:1'], 'tools', db)).toBe(2);
+    expect((await db.bookmarks.get('601:1'))?.folderId).toBe('tools');
+    expect((await db.bookmarks.get('602:1'))?.folderId).toBe('tools');
+    await expect(moveBookmarksFolderBatch(['601:1'], 'nonexistent', db)).rejects.toThrow(/不存在/);
+
+    // 2. 批量加标签（自动对齐已有 `Telegram` 大小写）+ 批量移除标签（大小写不敏感）
+    expect(
+      await updateBookmarksTagsBatch(['601:1', '602:1'], { addTags: ['telegram', '干货'] }, db),
+    ).toBe(2);
+    expect((await db.bookmarks.get('601:1'))?.tags).toEqual(['Telegram', '干货']);
+    expect((await db.bookmarks.get('602:1'))?.tags).toEqual(['旧标签', 'Telegram', '干货']);
+
+    expect(await updateBookmarksTagsBatch(['601:1', '602:1'], { removeTags: ['旧标签'] }, db)).toBe(
+      1,
+    );
+    expect((await db.bookmarks.get('602:1'))?.tags).toEqual(['Telegram', '干货']);
+
+    // 3. 批量已读与星标
+    expect(await updateBookmarksReadStatusBatch(['601:1', '602:1'], 'read', db)).toBe(2);
+    expect(await updateBookmarksStarBatch(['601:1', '602:1'], true, db)).toBe(2);
+    expect((await db.bookmarks.get('601:1'))?.readStatus).toBe('read');
+    expect((await db.bookmarks.get('602:1'))?.starred).toBe(true);
+
+    // 4. 批量软删除（清理队列、保留快照）→ 批量永久删除（级联释放快照）
+    await db.aiQueue.add({
+      bookmarkId: '601:1',
+      mode: 'auto',
+      status: 'queued',
+      attempts: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    const moved = await softDeleteBookmarksBatch(['601:1', '602:1'], db);
+    expect(moved).toEqual(['601:1', '602:1']);
+    expect(await db.aiQueue.count()).toBe(0);
+    expect((await getStorageStats(db)).trashCount).toBe(2);
+
+    const perm = await permanentlyDeleteBookmarksBatch(['601:1'], db);
+    expect(perm.deletedCount).toBe(1);
+    expect(perm.freedSnapshotBytes).toBeGreaterThan(0);
+    expect(await db.bookmarks.get('601:1')).toBeUndefined();
+    expect(await getSnapshotMarkdown('601:1', db)).toBeNull();
+    expect(await db.bookmarks.get('602:1')).toBeDefined();
   });
 
   it('【性能压测】5,000 条热表收藏读取与中文全文检索保持毫秒级响应', async () => {

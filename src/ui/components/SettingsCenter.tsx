@@ -332,9 +332,9 @@ export function SettingsCenter({
           chrome?: { runtime?: { getManifest?: () => { version?: string } } };
         }
       ).chrome?.runtime?.getManifest?.();
-      return manifest?.version ?? '0.8.0';
+      return manifest?.version ?? '0.9.0';
     } catch {
-      return '0.8.0';
+      return '0.9.0';
     }
   })();
 
