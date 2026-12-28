@@ -9,6 +9,7 @@ export interface VirtualBookmarkListProps {
   onOpenSnapshot: (bookmarkId: string) => void;
   onToggleRead: (bookmark: BookmarkRecord) => void;
   onToggleStar: (bookmark: BookmarkRecord) => void;
+  onOpenExternal?: (bookmark: BookmarkRecord) => void;
   onReclassify: (bookmarkId: string) => void;
   onDelete: (bookmarkId: string) => void;
   onTagClick: (tag: string) => void;
@@ -21,6 +22,7 @@ export function VirtualBookmarkList({
   onOpenSnapshot,
   onToggleRead,
   onToggleStar,
+  onOpenExternal,
   onReclassify,
   onDelete,
   onTagClick,
@@ -79,6 +81,7 @@ export function VirtualBookmarkList({
                 onOpenSnapshot={onOpenSnapshot}
                 onToggleRead={onToggleRead}
                 onToggleStar={onToggleStar}
+                onOpenExternal={onOpenExternal}
                 onReclassify={onReclassify}
                 onDelete={onDelete}
                 onTagClick={onTagClick}

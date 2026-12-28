@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BookOpen,
   Check,
+  CheckCheck,
   CheckCircle2,
   Circle,
   Clock,
@@ -33,17 +34,22 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { vaultDb } from '@/core/db';
 import {
+  addTagToBookmark,
+  applyAiSuggestionsBatch,
   applyAiSuggestionToBookmark,
   createFolder,
   deleteBookmark,
   deleteFolder,
+  dismissAiSuggestionsBatch,
   getSnapshotMarkdown,
+  markAllBookmarksRead,
   toggleBookmarkStar,
   updateBookmarkReadStatus,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
 import { BookmarkSearchEngine } from '@/core/search/engine';
 import { patchSettings } from '@/core/settings/store';
+import { computeTagStats, getPromotableDiscourseTags } from '@/core/tags/normalize';
 import type { BookmarkRecord } from '@/types';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
@@ -85,7 +91,14 @@ function readInitialSmartView(): SmartView {
 
 function readInitialSettingsTab(): SettingsTabKey | null {
   const tab = readHashParam('settings');
-  if (tab === 'review' || tab === 'llm' || tab === 'rules' || tab === 'import' || tab === 'sync') {
+  if (
+    tab === 'review' ||
+    tab === 'tags' ||
+    tab === 'llm' ||
+    tab === 'rules' ||
+    tab === 'import' ||
+    tab === 'sync'
+  ) {
     return tab;
   }
   return null;
@@ -98,9 +111,9 @@ function getExtensionVersion(): string {
         chrome?: { runtime?: { getManifest?: () => { version?: string } } };
       }
     ).chrome?.runtime?.getManifest?.();
-    return manifest?.version ?? '0.6.1';
+    return manifest?.version ?? '0.7.0';
   } catch {
-    return '0.6.1';
+    return '0.7.0';
   }
 }
 
@@ -135,8 +148,13 @@ export function VaultFullPageApp() {
   const [copiedMd, setCopiedMd] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [snapshotsTextMap, setSnapshotsTextMap] = useState<Map<string, string> | undefined>();
+  // 在「未读待看」视图下保留本会话刚标记为已读的条目，防止精读中途文章从列表跳走
+  const [sessionReadIds, setSessionReadIds] = useState<Set<string>>(() => new Set());
+  const [batchReviewBusy, setBatchReviewBusy] = useState(false);
 
   const listParentRef = useRef<HTMLDivElement>(null);
+  const isUnreadSmartViewRef = useRef(false);
+  isUnreadSmartViewRef.current = !selectedFolderId && smartView === 'unread';
 
   // 监听 URL Hash 跳转（从侧边栏或 Toast 跳转到指定帖子、星标页或直接弹出设置弹窗）
   useEffect(() => {
@@ -207,17 +225,13 @@ export function VaultFullPageApp() {
     return map;
   }, [bookmarks]);
 
-  const topTags = useMemo(() => {
-    const freq = new Map<string, number>();
-    for (const b of bookmarks) {
-      for (const t of b.tags) {
-        freq.set(t, (freq.get(t) ?? 0) + 1);
-      }
-    }
-    return Array.from(freq.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 20);
-  }, [bookmarks]);
+  const topTags = useMemo(
+    () =>
+      computeTagStats(bookmarks)
+        .slice(0, 20)
+        .map((item) => [item.tag, item.count] as const),
+    [bookmarks],
+  );
 
   const unreadCount = useMemo(
     () => bookmarks.filter((b) => b.readStatus === 'unread').length,
@@ -236,20 +250,25 @@ export function VaultFullPageApp() {
       base = base.filter((b) => matched.has(b.id));
     }
 
+    const selectedTagLower = selectedTag?.toLowerCase();
     const filtered = base.filter((b) => {
       if (selectedFolderId) {
         if (b.folderId !== selectedFolderId) return false;
       } else if (smartView === 'starred') {
         if (!b.starred) return false;
       } else if (smartView === 'unread') {
-        if (b.readStatus !== 'unread') return false;
+        if (b.readStatus !== 'unread' && !sessionReadIds.has(b.id)) return false;
       } else if (smartView === 'review') {
         if (b.aiStatus !== 'review') return false;
       } else if (smartView === 'broken') {
         if (b.aliveStatus !== 'deleted' && b.aliveStatus !== 'forbidden') return false;
       }
 
-      if (selectedTag && !b.tags.includes(selectedTag) && !b.discourseTags.includes(selectedTag)) {
+      if (
+        selectedTagLower &&
+        !b.tags.some((t) => t.toLowerCase() === selectedTagLower) &&
+        !b.discourseTags.some((t) => t.toLowerCase() === selectedTagLower)
+      ) {
         return false;
       }
       return true;
@@ -262,7 +281,56 @@ export function VaultFullPageApp() {
     }
 
     return [...filtered].sort((a, b) => b[sortBy] - a[sortBy]);
-  }, [bookmarks, searchQuery, searchEngine, selectedFolderId, smartView, selectedTag, sortBy]);
+  }, [
+    bookmarks,
+    searchQuery,
+    searchEngine,
+    selectedFolderId,
+    smartView,
+    selectedTag,
+    sortBy,
+    sessionReadIds,
+  ]);
+
+  // 统计当前待审核列表的新建目录与已有目录条目，用于顶部一键批量栏
+  const reviewBatchMeta = useMemo(() => {
+    if (selectedFolderId || smartView !== 'review') {
+      return {
+        reviewIds: [] as string[],
+        existingFolderCount: 0,
+        newFolderNames: [] as string[],
+      };
+    }
+    const existingLower = new Set(folders.map((f) => f.name.trim().toLowerCase()));
+    const reviewIds: string[] = [];
+    const newFolderSet = new Set<string>();
+    let existingFolderCount = 0;
+
+    for (const item of filteredBookmarks) {
+      if (item.aiStatus !== 'review' || !item.aiSuggestion) continue;
+      reviewIds.push(item.id);
+      const name = item.aiSuggestion.folderName.trim();
+      if (name && !existingLower.has(name.toLowerCase())) {
+        newFolderSet.add(name);
+      } else {
+        existingFolderCount++;
+      }
+    }
+
+    return {
+      reviewIds,
+      existingFolderCount,
+      newFolderNames: Array.from(newFolderSet),
+    };
+  }, [selectedFolderId, smartView, filteredBookmarks, folders]);
+
+  // 统计「待整理」目录中尚未进入 AI 排队/审核的条目
+  const inboxClassifiableIds = useMemo(() => {
+    if (selectedFolderId !== 'inbox') return [] as string[];
+    return filteredBookmarks
+      .filter((b) => b.aiStatus !== 'processing' && b.aiStatus !== 'review')
+      .map((b) => b.id);
+  }, [selectedFolderId, filteredBookmarks]);
 
   // 自动选中当前列表第一篇（若尚未选择或当前选择不在当前过滤视图中）
   const activeBookmark = useMemo(() => {
@@ -300,6 +368,58 @@ export function VaultFullPageApp() {
       active = false;
     };
   }, [activeBookmark]);
+
+  // 精读停留 3 秒自动标记已读（仅页面处于前台可见状态计时，避免后台标签误标）
+  const activeBookmarkId = activeBookmark?.id ?? null;
+  const activeBookmarkReadStatus = activeBookmark?.readStatus ?? null;
+  useEffect(() => {
+    if (
+      !settings.autoMarkReadOnOpen ||
+      !activeBookmarkId ||
+      activeBookmarkReadStatus !== 'unread'
+    ) {
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clear = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const schedule = () => {
+      clear();
+      if (document.visibilityState === 'hidden') return;
+      timer = setTimeout(() => {
+        if (isUnreadSmartViewRef.current) {
+          setSessionReadIds((prev) => {
+            if (prev.has(activeBookmarkId)) return prev;
+            const next = new Set(prev);
+            next.add(activeBookmarkId);
+            return next;
+          });
+        }
+        void updateBookmarkReadStatus(activeBookmarkId, 'read');
+      }, 3000);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        schedule();
+      } else {
+        clear();
+      }
+    };
+
+    schedule();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clear();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [activeBookmarkId, activeBookmarkReadStatus, settings.autoMarkReadOnOpen]);
 
   const virtualizer = useVirtualizer({
     count: filteredBookmarks.length,
@@ -370,10 +490,19 @@ export function VaultFullPageApp() {
   const handleAddTag = async (bookmark: BookmarkRecord) => {
     const trimmed = newTagText.trim();
     if (!trimmed) return;
-    const nextTags = Array.from(new Set([...bookmark.tags, trimmed])).slice(0, 8);
-    await vaultDb.bookmarks.update(bookmark.id, { tags: nextTags, updatedAt: Date.now() });
+    const res = await addTagToBookmark(bookmark.id, trimmed);
     setNewTagText('');
     setAddingTag(false);
+    if (res.addedTag && res.addedTag !== trimmed.replace(/^#+/, '').trim()) {
+      flash(`已自动对齐规范标签 #${res.addedTag}`);
+    }
+  };
+
+  const handlePromoteDiscourseTag = async (bookmark: BookmarkRecord, tag: string) => {
+    const res = await addTagToBookmark(bookmark.id, tag);
+    if (res.addedTag) {
+      flash(`已转为个人标签 #${res.addedTag}`);
+    }
   };
 
   const handleRemoveTag = async (bookmark: BookmarkRecord, tagToRemove: string) => {
@@ -383,7 +512,89 @@ export function VaultFullPageApp() {
 
   const handleToggleRead = async (bookmark: BookmarkRecord) => {
     const next = bookmark.readStatus === 'read' ? 'unread' : 'read';
+    if (!selectedFolderId && smartView === 'unread') {
+      setSessionReadIds((prev) => {
+        const copy = new Set(prev);
+        if (next === 'read') {
+          copy.add(bookmark.id);
+        } else {
+          copy.delete(bookmark.id);
+        }
+        return copy;
+      });
+    }
     await updateBookmarkReadStatus(bookmark.id, next);
+  };
+
+  const handleOpenOriginalPost = (bookmark: BookmarkRecord) => {
+    if (!settings.autoMarkReadOnOpen || bookmark.readStatus !== 'unread') return;
+    if (!selectedFolderId && smartView === 'unread') {
+      setSessionReadIds((prev) => {
+        const copy = new Set(prev);
+        copy.add(bookmark.id);
+        return copy;
+      });
+    }
+    void updateBookmarkReadStatus(bookmark.id, 'read');
+  };
+
+  const handleMarkAllRead = async () => {
+    const targetIds = filteredBookmarks.filter((b) => b.readStatus === 'unread').map((b) => b.id);
+    const updated = await markAllBookmarksRead(targetIds.length > 0 ? targetIds : undefined);
+    setSessionReadIds(new Set());
+    if (updated > 0) {
+      flash(`已将 ${updated} 篇未读收藏全部标为已读`);
+    } else {
+      flash('当前已全部是已读状态');
+    }
+  };
+
+  const handleBatchApproveReview = async (onlyExistingFolders: boolean) => {
+    if (reviewBatchMeta.reviewIds.length === 0) return;
+    setBatchReviewBusy(true);
+    try {
+      const res = await applyAiSuggestionsBatch(reviewBatchMeta.reviewIds, {
+        allowCreateFolder: !onlyExistingFolders,
+        onlyExistingFolders,
+      });
+      if (res.appliedCount === 0) {
+        flash('没有可采纳的已有分类条目，请点击“一键全部采纳”或“逐条审核”');
+      } else {
+        const createdText =
+          res.createdFolders.length > 0 ? `，新建分类：${res.createdFolders.join('、')}` : '';
+        flash(`已批量采纳 ${res.appliedCount} 条 AI 建议${createdText}`);
+      }
+    } finally {
+      setBatchReviewBusy(false);
+    }
+  };
+
+  const handleBatchDismissReview = async () => {
+    if (reviewBatchMeta.reviewIds.length === 0) return;
+    setBatchReviewBusy(true);
+    try {
+      const count = await dismissAiSuggestionsBatch(reviewBatchMeta.reviewIds);
+      flash(`已忽略 ${count} 条待审核建议`);
+    } finally {
+      setBatchReviewBusy(false);
+    }
+  };
+
+  const handleBatchClassifyInbox = async () => {
+    if (inboxClassifiableIds.length === 0) {
+      flash('当前待整理目录暂无可排队条目');
+      return;
+    }
+    if (!settings.llm.baseUrl.trim() || !settings.llm.model.trim()) {
+      openSettingsModal('llm');
+      flash('请先配置大模型 Base URL 和模型名称');
+      return;
+    }
+    const res = await sendMessage('enqueueAiClassify', {
+      bookmarkIds: inboxClassifiableIds,
+      mode: 'review',
+    });
+    flash(`已将 ${res.queued || inboxClassifiableIds.length} 条待整理加入 AI 审核队列`);
   };
 
   const handleToggleStar = async (bookmark: BookmarkRecord) => {
@@ -488,6 +699,7 @@ export function VaultFullPageApp() {
                     onClick={() => {
                       setSelectedFolderId(null);
                       setSmartView(item.key);
+                      setSessionReadIds(new Set());
                     }}
                     className={cn(
                       'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition cursor-pointer',
@@ -560,7 +772,10 @@ export function VaultFullPageApp() {
                   >
                     <button
                       type="button"
-                      onClick={() => setSelectedFolderId(folder.id)}
+                      onClick={() => {
+                        setSelectedFolderId(folder.id);
+                        setSessionReadIds(new Set());
+                      }}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
                     >
                       <Folder className="h-3.5 w-3.5 shrink-0" />
@@ -591,15 +806,25 @@ export function VaultFullPageApp() {
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                     热门标签
                   </span>
-                  {selectedTag && (
+                  <div className="flex items-center gap-2">
+                    {selectedTag && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTag(null)}
+                        className="text-[10px] text-teal-600 hover:underline cursor-pointer"
+                      >
+                        清除
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setSelectedTag(null)}
-                      className="text-[10px] text-teal-600 hover:underline cursor-pointer"
+                      data-testid="sidebar-manage-tags-btn"
+                      onClick={() => openSettingsModal('tags')}
+                      className="text-[10px] text-slate-400 hover:text-teal-600 hover:underline cursor-pointer"
                     >
-                      清除
+                      管理
                     </button>
-                  )}
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-1 px-1.5">
                   {topTags.map(([tag, count]) => (
@@ -731,6 +956,116 @@ export function VaultFullPageApp() {
               <option value="updatedAt">按最近更新</option>
             </select>
           </div>
+
+          {/* 未读待看快捷条 */}
+          {!selectedFolderId && smartView === 'unread' && unreadCount > 0 && (
+            <div
+              data-testid="unread-action-bar"
+              className="flex items-center justify-between gap-2 rounded-lg bg-slate-100/90 px-2.5 py-1.5 text-[11px] dark:bg-slate-900"
+            >
+              <span className="truncate text-slate-500 dark:text-slate-400">
+                {settings.autoMarkReadOnOpen
+                  ? '精读 3 秒或打开原帖自动已读'
+                  : '自动已读已关闭（需手动标记）'}
+              </span>
+              <Button
+                data-testid="vault-mark-all-read"
+                variant="outline"
+                size="xs"
+                onClick={() => void handleMarkAllRead()}
+                className="shrink-0"
+              >
+                <CheckCheck className="h-3 w-3" />
+                全部标为已读
+              </Button>
+            </div>
+          )}
+
+          {/* AI 待审核顶部批量操作条 */}
+          {!selectedFolderId && smartView === 'review' && reviewBatchMeta.reviewIds.length > 0 && (
+            <div
+              data-testid="review-batch-bar"
+              className="space-y-1.5 rounded-lg border border-amber-200/80 bg-amber-50/80 p-2 text-[11px] dark:border-amber-500/30 dark:bg-amber-500/10"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-amber-900 dark:text-amber-200">
+                  待审核 {reviewBatchMeta.reviewIds.length} 条
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => openSettingsModal('review')}
+                    className="text-[10px] text-amber-800 hover:underline dark:text-amber-300 cursor-pointer"
+                  >
+                    逐条审
+                  </button>
+                  <span className="text-amber-400">·</span>
+                  <button
+                    type="button"
+                    data-testid="vault-review-dismiss-all"
+                    disabled={batchReviewBusy}
+                    onClick={() => void handleBatchDismissReview()}
+                    className="text-[10px] text-slate-500 hover:text-rose-600 hover:underline dark:text-slate-400 cursor-pointer"
+                  >
+                    全部忽略
+                  </button>
+                </div>
+              </div>
+
+              {reviewBatchMeta.newFolderNames.length > 0 && (
+                <div className="truncate text-[10px] text-amber-800/90 dark:text-amber-300/90">
+                  将新建目录：{reviewBatchMeta.newFolderNames.join('、')}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  data-testid="vault-review-approve-all"
+                  variant="primary"
+                  size="xs"
+                  disabled={batchReviewBusy}
+                  onClick={() => void handleBatchApproveReview(false)}
+                >
+                  <CheckCheck className="h-3 w-3" />
+                  {batchReviewBusy ? '处理中…' : '一键全部采纳'}
+                </Button>
+                {reviewBatchMeta.newFolderNames.length > 0 &&
+                  reviewBatchMeta.existingFolderCount > 0 && (
+                    <Button
+                      data-testid="vault-review-approve-existing"
+                      variant="outline"
+                      size="xs"
+                      disabled={batchReviewBusy}
+                      onClick={() => void handleBatchApproveReview(true)}
+                    >
+                      仅采纳已有 ({reviewBatchMeta.existingFolderCount})
+                    </Button>
+                  )}
+              </div>
+            </div>
+          )}
+
+          {/* 待整理目录顶部一键 AI 整理条 */}
+          {selectedFolderId === 'inbox' && inboxClassifiableIds.length > 0 && (
+            <div
+              data-testid="inbox-batch-ai-bar"
+              className="flex items-center justify-between gap-2 rounded-lg border border-teal-200/80 bg-teal-50/70 px-2.5 py-1.5 text-[11px] dark:border-teal-500/30 dark:bg-teal-500/10"
+            >
+              <span className="truncate text-teal-900 dark:text-teal-200">
+                可整理 {inboxClassifiableIds.length} 篇（结果进审核台）
+              </span>
+              <Button
+                data-testid="vault-inbox-batch-ai"
+                variant="primary"
+                size="xs"
+                onClick={() => void handleBatchClassifyInbox()}
+                className="shrink-0"
+              >
+                <Sparkles className="h-3 w-3" />
+                一键 AI 整理
+              </Button>
+            </div>
+          )}
         </div>
 
         {/* 虚拟滚动列表 */}
@@ -814,10 +1149,32 @@ export function VaultFullPageApp() {
                         )}
 
                         <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
-                          <div className="flex items-center gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
                             <Badge tone="teal">{folder?.name ?? '待整理'}</Badge>
                             {item.aiStatus === 'review' && <Badge tone="amber">待审核</Badge>}
                             {item.aliveStatus === 'deleted' && <Badge tone="rose">404</Badge>}
+                            {!selectedFolderId &&
+                              smartView === 'unread' &&
+                              item.readStatus === 'read' && <Badge tone="emerald">已读</Badge>}
+                            {item.tags.length > 0
+                              ? item.tags.slice(0, 2).map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="rounded bg-slate-100 px-1 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                                  >
+                                    #{tag}
+                                  </span>
+                                ))
+                              : item.discourseTags.slice(0, 2).map((tag) => (
+                                  <span
+                                    key={`orig-${tag}`}
+                                    data-testid="vault-discourse-fallback-tag"
+                                    title="原帖标签（辅助展示）"
+                                    className="rounded border border-dashed border-slate-300 px-1 py-0.5 text-[10px] text-slate-400 dark:border-slate-700"
+                                  >
+                                    #{tag}
+                                  </span>
+                                ))}
                           </div>
                           <span>{formatRelativeTime(item.createdAt)}</span>
                         </div>
@@ -987,6 +1344,7 @@ export function VaultFullPageApp() {
                   href={activeBookmark.url}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() => handleOpenOriginalPost(activeBookmark)}
                   className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-teal-700 px-3 text-xs font-medium text-white hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
@@ -1083,7 +1441,7 @@ export function VaultFullPageApp() {
                     </div>
                   )}
 
-                  {/* 标签管理 */}
+                  {/* 个人标签管理 */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Tag className="h-3.5 w-3.5 text-slate-400" />
                     {activeBookmark.tags.map((tag) => (
@@ -1128,6 +1486,32 @@ export function VaultFullPageApp() {
                       </button>
                     )}
                   </div>
+
+                  {/* 原帖辅助标签（点击一键转为个人标签） */}
+                  {(() => {
+                    const promotable = getPromotableDiscourseTags(activeBookmark);
+                    if (promotable.length === 0) return null;
+                    return (
+                      <div
+                        data-testid="reader-discourse-tags"
+                        className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400"
+                      >
+                        <span>原帖标签：</span>
+                        {promotable.map((tag) => (
+                          <button
+                            key={`promote-${tag}`}
+                            type="button"
+                            data-testid="promote-discourse-tag"
+                            title="点击转为个人标签（自动大小写归一化）"
+                            onClick={() => void handlePromoteDiscourseTag(activeBookmark, tag)}
+                            className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-slate-300 bg-white/70 px-1.5 py-0.5 text-[11px] text-slate-500 transition hover:border-teal-500 hover:bg-teal-50 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+                          >
+                            <Plus className="h-2.5 w-2.5" />#{tag}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
 
                   {/* 提取的高价值外链 */}
                   {activeBookmark.extractedLinks.length > 0 && (

@@ -57,6 +57,45 @@ describe('AI Prompt 构建与结构化 JSON 容错解析', () => {
     ).toThrow(/未找到合法 JSON/);
   });
 
+  it('aiTagMode 为 strict 且存在已有标签时注入严格标签约束，库为空时自动回退', () => {
+    const strictPrompt = buildClassifyPrompt({
+      bookmark: {
+        title: 'Docker 部署说明',
+        author: 'tester',
+        discourseCategory: '开发调优',
+        discourseTags: ['docker'],
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/2',
+      },
+      markdownBody: '正文内容',
+      folders,
+      existingTags: ['Docker', 'Cloudflare'],
+      maxInputChars: 2000,
+      allowBody: true,
+      aiTagMode: 'strict',
+    });
+    expect(strictPrompt.system).toContain('严格模式');
+    expect(strictPrompt.system).toContain('严禁自造新标签');
+
+    const emptyLibraryPrompt = buildClassifyPrompt({
+      bookmark: {
+        title: '冷启动帖子',
+        author: 'tester',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/3',
+      },
+      markdownBody: '正文内容',
+      folders,
+      existingTags: [],
+      maxInputChars: 2000,
+      allowBody: true,
+      aiTagMode: 'strict',
+    });
+    expect(emptyLibraryPrompt.system).not.toContain('严禁自造新标签');
+  });
+
   it('estimateTokens 对中英混排估算合理', () => {
     expect(estimateTokens('Hello world 你好世界')).toBeGreaterThan(3);
   });

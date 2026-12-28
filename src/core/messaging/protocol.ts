@@ -60,7 +60,7 @@ export interface ProtocolMap {
   openFullPage(data?: {
     bookmarkId?: string;
     view?: 'all' | 'starred' | 'unread' | 'review' | 'broken';
-    settingsTab?: 'review' | 'llm' | 'rules' | 'import' | 'sync';
+    settingsTab?: 'review' | 'tags' | 'llm' | 'rules' | 'import' | 'sync';
   }): { ok: boolean };
   fetchImageProxy(data: { url: string }): {
     ok: boolean;

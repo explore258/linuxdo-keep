@@ -245,4 +245,53 @@ describe('AI 异步队列、隐私脱敏防线与崩溃恢复 (ai-worker)', () =
     expect(updated?.aiStatus).toBe('done');
     expect(await db.aiQueue.count()).toBe(0);
   });
+
+  it('aiTagMode 为 strict 时仅保留已有标签库中的标签并自动对齐大小写', async () => {
+    // 预先种下一条带已有规范标签 `cloudflare`（小写）的收藏
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 106,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/106',
+        title: '已有标签种子帖',
+        author: 'seed',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        tags: ['cloudflare'],
+        aiStatus: 'done',
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 107,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/107',
+        title: '严格标签过滤测试帖',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: 'Cloudflare Workers 教程',
+      },
+      db,
+    );
+
+    const worker = new AiQueueWorker({
+      db,
+      getSettingsFn: async () => ({
+        ...baseSettings,
+        llm: { ...baseSettings.llm, aiTagMode: 'strict' },
+      }),
+      intervalMs: 0,
+      sleepFn: async () => undefined,
+    });
+
+    await worker.enqueue(['107:1'], 'auto');
+    await worker.processAll();
+
+    const updated = await db.bookmarks.get('107:1');
+    // llmFixtures.valid 返回 ["Cloudflare", "图床", "Workers"]；严格模式下仅命中已有库 `cloudflare` 并对齐大小写
+    expect(updated?.aiStatus).toBe('done');
+    expect(updated?.tags).toEqual(['cloudflare']);
+  });
 });

@@ -255,4 +255,107 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     expect(vaultPage.url()).toContain('/vault.html');
     expect(context.pages().some((p) => p.url().includes('/options.html'))).toBe(false);
   });
+
+  test('v0.7.0 新特性闭环：自动已读防跳动、原帖标签转个人与治理、大屏批量 AI 整理与采纳', async ({
+    context,
+    extensionId,
+    mockServer,
+  }) => {
+    // 1. 收藏两篇带原帖标签（discourse / 插件）的 Glimmer 帖子
+    const topicPage = await context.newPage();
+    await topicPage.goto(`${mockServer.origin}/t/glimmer-real-topic/556677`);
+    await topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+    await topicPage.locator('#post_14 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_14 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+
+    // 2. 进入大屏「未读待看」视图：验证原帖兜底标签展示 + 3 秒精读自动已读防跳动 + 全部标为已读
+    const vaultPage = await context.newPage();
+    await vaultPage.goto(`chrome-extension://${extensionId}/vault.html#view=unread`);
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    await expect(vaultPage.getByTestId('vault-discourse-fallback-tag').first()).toBeVisible();
+    await expect(vaultPage.getByTestId('nav-unread')).toContainText('2');
+
+    // 停留 3 秒后当前正在精读的帖子自动已读：未读计数减为 1，但列表仍保留 2 项防止阅读中途跳走
+    await expect(vaultPage.getByTestId('nav-unread')).toContainText('1', { timeout: 8_000 });
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+
+    // 一键全部标为已读
+    await vaultPage.getByTestId('vault-mark-all-read').click();
+    await expect(vaultPage.getByTestId('nav-unread')).toContainText('0');
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(0);
+
+    // 3. 切回全部收藏：原帖标签一键转个人标签 + 大小写自动归一化 + 标签管理面板治理
+    await vaultPage.getByTestId('nav-all').click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+
+    const reader = vaultPage.getByTestId('vault-reader-pane');
+    await expect(reader.getByTestId('reader-discourse-tags')).toBeVisible();
+    await reader.getByTestId('promote-discourse-tag').filter({ hasText: '#discourse' }).click();
+    await expect(reader).toContainText('#discourse');
+    await expect(
+      reader.getByTestId('promote-discourse-tag').filter({ hasText: '#discourse' }),
+    ).toHaveCount(0);
+
+    // 输入大写同义标签 `DISCOURSE` 自动对齐已有 `#discourse` 不产生重复，再新增两个待治理标签
+    for (const tag of ['DISCOURSE', '临时标签', '杂项标签']) {
+      await vaultPage.getByRole('button', { name: '加标签' }).click();
+      const input = vaultPage.getByPlaceholder('输入标签回车');
+      await input.fill(tag);
+      await input.press('Enter');
+    }
+
+    // 通过左侧栏「管理」入口直达页内设置弹窗「标签管理」Tab
+    await vaultPage.getByTestId('sidebar-manage-tags-btn').click();
+    const tagPanel = vaultPage.getByTestId('tag-manager-panel');
+    await expect(tagPanel).toBeVisible();
+    await expect(tagPanel.getByTestId('tag-manager-row')).toHaveCount(3);
+
+    // 重命名 `临时标签` -> `精选归档`
+    await tagPanel.getByLabel('重命名 临时标签').click();
+    const renameInput = tagPanel.getByLabel('重命名标签 临时标签');
+    await renameInput.fill('精选归档');
+    await renameInput.press('Enter');
+    await expect(tagPanel.locator('[data-tag-name="精选归档"]')).toBeVisible();
+
+    // 合并 `杂项标签` -> `精选归档`
+    await tagPanel.getByLabel('合并 杂项标签').click();
+    await tagPanel.getByLabel('选择将 杂项标签 合并到的目标标签').selectOption('精选归档');
+    await tagPanel.getByRole('button', { name: '确认合并' }).click();
+    await expect(tagPanel.getByTestId('tag-manager-row')).toHaveCount(2);
+
+    // 清理全部低频标签（仅 1 篇引用）
+    await tagPanel.getByTestId('cleanup-low-freq-tags-btn').click();
+    await tagPanel.getByTestId('confirm-cleanup-low-freq-btn').click();
+    await expect(tagPanel.getByTestId('tag-manager-row')).toHaveCount(0);
+
+    // 4. 在同一弹窗配置 Mock LLM，验证大屏「待整理」一键 AI 整理 → 「AI 待审核」顶部一键全部采纳
+    await vaultPage.getByTestId('tab-llm').click();
+    await vaultPage.getByTestId('llm-base-url').fill(`${mockServer.origin}/v1`);
+    await vaultPage.getByTestId('llm-model').fill('mock-gpt');
+    await vaultPage.getByTestId('llm-api-key').fill('sk-v070-test');
+    await vaultPage.getByRole('button', { name: '保存模型与隐私设置' }).click();
+    await expect(vaultPage.getByTestId('options-notice')).toContainText('配置已安全保存');
+    await vaultPage.keyboard.press('Escape');
+    await expect(vaultPage.getByTestId('settings-modal')).toBeHidden();
+
+    // 切到「待整理」分类并点击顶部「一键 AI 整理」
+    await vaultPage.locator('aside').getByRole('button', { name: '待整理' }).click();
+    await expect(vaultPage.getByTestId('inbox-batch-ai-bar')).toBeVisible();
+    await vaultPage.getByTestId('vault-inbox-batch-ai').click();
+
+    // 切到「AI 待审核」等待 2 条建议返回后直接在大屏顶部「一键全部采纳」
+    await vaultPage.getByTestId('nav-review').click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2, { timeout: 15_000 });
+    await expect(vaultPage.getByTestId('review-batch-bar')).toBeVisible();
+    await vaultPage.getByTestId('vault-review-approve-all').click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(0);
+    await expect(vaultPage.getByTestId('nav-review')).toContainText('0');
+  });
 });

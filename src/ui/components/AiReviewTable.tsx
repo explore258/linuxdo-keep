@@ -10,10 +10,17 @@ export interface AiReviewTableProps {
     bookmark: BookmarkRecord,
     options: { allowCreateFolder: boolean; overrideFolderId?: string },
   ) => Promise<void>;
+  onApproveAll?: (items: BookmarkRecord[], overrides: Record<string, string>) => Promise<void>;
   onDismiss: (bookmarkId: string) => Promise<void>;
 }
 
-export function AiReviewTable({ items, folders, onApprove, onDismiss }: AiReviewTableProps) {
+export function AiReviewTable({
+  items,
+  folders,
+  onApprove,
+  onApproveAll,
+  onDismiss,
+}: AiReviewTableProps) {
   const [selectedFolderOverride, setSelectedFolderOverride] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -29,12 +36,16 @@ export function AiReviewTable({ items, folders, onApprove, onDismiss }: AiReview
   const handleApproveAll = async () => {
     setBatchBusy(true);
     try {
-      for (const item of items) {
-        const override = selectedFolderOverride[item.id];
-        await onApprove(item, {
-          allowCreateFolder: !override,
-          overrideFolderId: override || undefined,
-        });
+      if (onApproveAll) {
+        await onApproveAll(items, selectedFolderOverride);
+      } else {
+        for (const item of items) {
+          const override = selectedFolderOverride[item.id];
+          await onApprove(item, {
+            allowCreateFolder: !override,
+            overrideFolderId: override || undefined,
+          });
+        }
       }
     } finally {
       setBatchBusy(false);

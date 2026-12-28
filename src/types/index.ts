@@ -104,6 +104,8 @@ export interface LocalRule {
   skipAi: boolean;
 }
 
+export type AiTagMode = 'open' | 'strict';
+
 export interface LlmConfig {
   providerName: string;
   baseUrl: string; // OpenAI 兼容端点，如 https://api.openai.com/v1
@@ -113,6 +115,7 @@ export interface LlmConfig {
   maxInputChars: number;
   temperature: number;
   confidenceThreshold: number; // 低于此阈值或建议新分类时进入 review 状态
+  aiTagMode: AiTagMode; // open: 优先复用允许补充；strict: 严格复用已有标签库
 }
 
 export interface PrivacyConfig {
@@ -142,6 +145,7 @@ export interface AppSettings {
   autoClassifyOnSave: boolean;
   autoCaptureSnapshot: boolean;
   showSnapshotImages: boolean;
+  autoMarkReadOnOpen: boolean;
   allowedDomains: string[];
 }
 
@@ -199,6 +203,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     maxInputChars: 2200,
     temperature: 0.2,
     confidenceThreshold: 0.7,
+    aiTagMode: 'open',
   },
   privacy: {
     privateCategories: ['深海', '搞七捻三', '内板', '私密'],
@@ -220,5 +225,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoClassifyOnSave: true,
   autoCaptureSnapshot: true,
   showSnapshotImages: true,
+  autoMarkReadOnOpen: true,
   allowedDomains: ['linux.do'],
 };

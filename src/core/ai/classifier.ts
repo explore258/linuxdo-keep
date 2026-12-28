@@ -1,6 +1,11 @@
 import { ensureDefaultFolders, type VaultDatabase, vaultDb } from '@/core/db';
-import { applyAiSuggestionToBookmark, getSnapshotMarkdown } from '@/core/db/repository';
+import {
+  applyAiSuggestionToBookmark,
+  getAllTagStats,
+  getSnapshotMarkdown,
+} from '@/core/db/repository';
 import { extractLinksFromMarkdown } from '@/core/discourse/markdown';
+import { computeTagStats, normalizeTags } from '@/core/tags/normalize';
 import type { AiSuggestion, AppSettings, BookmarkRecord } from '@/types';
 import { callChatCompletions } from './client';
 import { parseAiClassifyResponse } from './parser';
@@ -41,7 +46,9 @@ export async function classifySingleBookmark(params: {
   );
 
   if (ruleMatch?.skipAi) {
-    const mergedTags = Array.from(new Set([...bookmark.tags, ...ruleMatch.addTags])).slice(0, 8);
+    const existingTags =
+      ruleMatch.addTags.length > 0 ? (await getAllTagStats(db)).map((s) => s.tag) : undefined;
+    const mergedTags = normalizeTags([...bookmark.tags, ...ruleMatch.addTags], existingTags, 8);
     const updated: BookmarkRecord = {
       ...bookmark,
       folderId: ruleMatch.folderId,
@@ -92,15 +99,8 @@ export async function classifySingleBookmark(params: {
       privacy.allowBody ? getSnapshotMarkdown(bookmark.id, db) : Promise.resolve(null),
     ]);
 
-    const tagFrequency = new Map<string, number>();
-    for (const item of allBookmarks) {
-      for (const tag of item.tags) {
-        tagFrequency.set(tag, (tagFrequency.get(tag) ?? 0) + 1);
-      }
-    }
-    const existingTags = Array.from(tagFrequency.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([tag]) => tag);
+    const existingTags = computeTagStats(allBookmarks).map((s) => s.tag);
+    const aiTagMode = params.settings.llm.aiTagMode ?? 'open';
 
     const prompt = buildClassifyPrompt({
       bookmark,
@@ -109,6 +109,7 @@ export async function classifySingleBookmark(params: {
       existingTags,
       maxInputChars: privacy.effectiveLlm.maxInputChars,
       allowBody: privacy.allowBody,
+      aiTagMode,
     });
 
     // 4. 调用大模型并经过 Zod 强校验
@@ -129,8 +130,15 @@ export async function classifySingleBookmark(params: {
       (f) => f.name.trim().toLowerCase() === parsed.folder.trim().toLowerCase(),
     );
 
-    const mergedTags = Array.from(new Set([...(ruleMatch?.addTags ?? []), ...parsed.tags])).slice(
-      0,
+    const existingTagLowerSet = new Set(existingTags.map((t) => t.toLowerCase()));
+    const filteredAiTags =
+      aiTagMode === 'strict' && existingTags.length > 0
+        ? parsed.tags.filter((t) => existingTagLowerSet.has(t.trim().toLowerCase()))
+        : parsed.tags;
+
+    const mergedTags = normalizeTags(
+      [...(ruleMatch?.addTags ?? []), ...filteredAiTags],
+      existingTags,
       6,
     );
 

@@ -83,4 +83,33 @@ describe('BookmarkCard 组件渲染与交互', () => {
     await user.click(screen.getByLabelText('删除收藏'));
     expect(onDelete).toHaveBeenCalledWith('200102:14');
   });
+
+  it('无个人标签时兜底显示虚线原帖标签，点击外链触发 onOpenExternal', async () => {
+    const user = userEvent.setup();
+    const onTagClick = vi.fn();
+    const onOpenExternal = vi.fn();
+
+    render(
+      <BookmarkCard
+        bookmark={{ ...sampleBookmark, tags: [], discourseTags: ['cloudflare', 'r2'] }}
+        folder={sampleFolder}
+        onOpenSnapshot={vi.fn()}
+        onToggleRead={vi.fn()}
+        onOpenExternal={onOpenExternal}
+        onReclassify={vi.fn()}
+        onDelete={vi.fn()}
+        onTagClick={onTagClick}
+      />,
+    );
+
+    const fallbackTags = screen.getAllByTestId('discourse-fallback-tag');
+    expect(fallbackTags).toHaveLength(2);
+    await user.click(fallbackTags[0]!);
+    expect(onTagClick).toHaveBeenCalledWith('cloudflare');
+
+    const extLink = screen.getByLabelText('打开原帖');
+    extLink.addEventListener('click', (e) => e.preventDefault());
+    await user.click(extLink);
+    expect(onOpenExternal).toHaveBeenCalledTimes(1);
+  });
 });

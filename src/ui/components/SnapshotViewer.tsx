@@ -10,10 +10,16 @@ import { formatBytes } from '@/ui/lib/utils';
 export interface SnapshotViewerProps {
   bookmark: BookmarkRecord | null;
   hideImages?: boolean;
+  onOpenExternal?: (bookmark: BookmarkRecord) => void;
   onClose: () => void;
 }
 
-export function SnapshotViewer({ bookmark, hideImages = false, onClose }: SnapshotViewerProps) {
+export function SnapshotViewer({
+  bookmark,
+  hideImages = false,
+  onOpenExternal,
+  onClose,
+}: SnapshotViewerProps) {
   const [markdown, setMarkdown] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -84,6 +90,7 @@ export function SnapshotViewer({ bookmark, hideImages = false, onClose }: Snapsh
             href={bookmark.url}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => onOpenExternal?.(bookmark)}
             className="inline-flex h-6 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             <ExternalLink className="h-3 w-3" />

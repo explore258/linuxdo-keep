@@ -8,13 +8,20 @@ import {
   Plus,
   ShieldCheck,
   Sparkles,
+  Tag,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { vaultDb } from '@/core/db';
-import { applyAiSuggestionToBookmark, clearAllSnapshots } from '@/core/db/repository';
+import {
+  applyAiSuggestionsBatch,
+  applyAiSuggestionToBookmark,
+  clearAllSnapshots,
+  deleteTagsFromAllBookmarks,
+  renameOrMergeTag,
+} from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
 import { saveSettings } from '@/core/settings/store';
 import {
@@ -24,8 +31,9 @@ import {
   mergeBackupPayload,
   type VaultBackupPayload,
 } from '@/core/sync/exporter';
-import type { AppSettings, BookmarkRecord, LocalRule } from '@/types';
+import type { AiTagMode, AppSettings, BookmarkRecord, LocalRule } from '@/types';
 import { AiReviewTable } from '@/ui/components/AiReviewTable';
+import { TagManagerPanel } from '@/ui/components/TagManagerPanel';
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import {
@@ -36,7 +44,7 @@ import {
 } from '@/ui/hooks/useVaultData';
 import { cn, formatBytes } from '@/ui/lib/utils';
 
-export type SettingsTabKey = 'review' | 'llm' | 'rules' | 'import' | 'sync';
+export type SettingsTabKey = 'review' | 'tags' | 'llm' | 'rules' | 'import' | 'sync';
 
 export interface SettingsCenterProps {
   mode: 'page' | 'modal';
@@ -128,6 +136,38 @@ export function SettingsCenter({
   ) => {
     if (!bookmark.aiSuggestion) return;
     await applyAiSuggestionToBookmark(bookmark.id, bookmark.aiSuggestion, opts);
+  };
+
+  const handleApproveAllReview = async (
+    items: BookmarkRecord[],
+    overrides: Record<string, string>,
+  ) => {
+    const res = await applyAiSuggestionsBatch(
+      items.map((item) => item.id),
+      {
+        allowCreateFolder: true,
+        folderOverrides: overrides,
+      },
+    );
+    const createdText =
+      res.createdFolders.length > 0 ? `（新建分类：${res.createdFolders.join('、')}）` : '';
+    flash(`已批量采纳 ${res.appliedCount} 条 AI 建议${createdText}`);
+  };
+
+  const handleRenameOrMergeTag = async (sourceTag: string, targetTag: string) => {
+    const res = await renameOrMergeTag(sourceTag, targetTag);
+    if (res.updatedBookmarks === 0) return;
+    flash(
+      res.merged
+        ? `已将 #${sourceTag} 合并到 #${res.targetTag}（更新 ${res.updatedBookmarks} 篇收藏）`
+        : `已将 #${sourceTag} 重命名为 #${res.targetTag}（更新 ${res.updatedBookmarks} 篇收藏）`,
+    );
+  };
+
+  const handleDeleteTags = async (tags: string[]) => {
+    const res = await deleteTagsFromAllBookmarks(tags);
+    if (res.updatedBookmarks === 0) return;
+    flash(`已移除 ${res.removedTags} 个标签（影响 ${res.updatedBookmarks} 篇收藏）`);
   };
 
   const handleDismissReview = async (bookmarkId: string) => {
@@ -271,6 +311,7 @@ export function SettingsCenter({
   const tabs: Array<{ key: SettingsTabKey; label: string; icon: typeof Sparkles; badge?: number }> =
     [
       { key: 'review', label: 'AI 审核台', icon: Sparkles, badge: reviewItems.length },
+      { key: 'tags', label: '标签管理', icon: Tag },
       { key: 'llm', label: '模型与隐私', icon: ShieldCheck },
       { key: 'rules', label: '前置规则', icon: Filter },
       { key: 'import', label: '导入与巡检', icon: Activity },
@@ -285,9 +326,9 @@ export function SettingsCenter({
           chrome?: { runtime?: { getManifest?: () => { version?: string } } };
         }
       ).chrome?.runtime?.getManifest?.();
-      return manifest?.version ?? '0.6.1';
+      return manifest?.version ?? '0.7.0';
     } catch {
-      return '0.6.1';
+      return '0.7.0';
     }
   })();
 
@@ -404,7 +445,19 @@ export function SettingsCenter({
                 items={reviewItems}
                 folders={folders}
                 onApprove={handleApproveReview}
+                onApproveAll={handleApproveAllReview}
                 onDismiss={handleDismissReview}
+              />
+            </section>
+          )}
+
+          {/* Tab 2: 标签管理 */}
+          {activeTab === 'tags' && (
+            <section className="space-y-4">
+              <TagManagerPanel
+                bookmarks={bookmarks}
+                onRenameOrMerge={handleRenameOrMergeTag}
+                onDeleteTags={handleDeleteTags}
               />
             </section>
           )}
@@ -501,6 +554,31 @@ export function SettingsCenter({
                       }
                     />
                   </label>
+
+                  <label className="space-y-1 text-xs sm:col-span-2">
+                    <span className="font-medium">AI 标签生成策略</span>
+                    <select
+                      data-testid="llm-tag-mode"
+                      value={settings.llm.aiTagMode}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          llm: {
+                            ...settings.llm,
+                            aiTagMode: e.target.value as AiTagMode,
+                          },
+                        })
+                      }
+                      className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    >
+                      <option value="open">
+                        优先复用已有标签，允许适度补充新标签（推荐，自动大小写归一化）
+                      </option>
+                      <option value="strict">
+                        严格仅从已有标签库中选择（防止标签膨胀；库为空时自动回退）
+                      </option>
+                    </select>
+                  </label>
                 </div>
 
                 <div className="mt-4 flex flex-wrap items-center gap-4 text-xs">
@@ -533,6 +611,17 @@ export function SettingsCenter({
                       }
                     />
                     阅读快照时自动渲染在线图片（关闭可切为无图极速模式）
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      data-testid="setting-auto-mark-read"
+                      type="checkbox"
+                      checked={settings.autoMarkReadOnOpen}
+                      onChange={(e) =>
+                        setSettings({ ...settings, autoMarkReadOnOpen: e.target.checked })
+                      }
+                    />
+                    精读停留 3 秒或打开原帖时自动标为已读
                   </label>
                 </div>
 

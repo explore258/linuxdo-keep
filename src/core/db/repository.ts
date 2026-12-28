@@ -1,3 +1,4 @@
+import { cleanTagText, computeTagStats, normalizeTags, type TagStat } from '@/core/tags/normalize';
 import type {
   AiStatus,
   AiSuggestion,
@@ -144,6 +145,145 @@ export async function updateBookmarkReadStatus(
   await db.bookmarks.update(bookmarkId, { readStatus, updatedAt: Date.now() });
 }
 
+/** 批量将未读收藏标记为已读（单事务增量写入，零冷表触碰） */
+export async function markAllBookmarksRead(
+  bookmarkIds?: string[],
+  db: VaultDatabase = vaultDb,
+): Promise<number> {
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const candidates = bookmarkIds
+      ? (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord => Boolean(b))
+      : await db.bookmarks.where('readStatus').equals('unread').toArray();
+
+    const changed: BookmarkRecord[] = [];
+    for (const item of candidates) {
+      if (item.readStatus === 'unread') {
+        changed.push({ ...item, readStatus: 'read', updatedAt: now });
+      }
+    }
+    if (changed.length > 0) {
+      await db.bookmarks.bulkPut(changed);
+    }
+    return changed.length;
+  });
+}
+
+/** 获取全库个人标签高频规范列表（用于大小写归一化与 AI 约束提示词） */
+export async function getAllTagStats(db: VaultDatabase = vaultDb): Promise<TagStat[]> {
+  const all = await db.bookmarks.toArray();
+  return computeTagStats(all);
+}
+
+/** 为单篇收藏新增标签，自动与全库高频标签执行大小写归一化去重 */
+export async function addTagToBookmark(
+  bookmarkId: string,
+  rawTag: string,
+  db: VaultDatabase = vaultDb,
+): Promise<{ tags: string[]; addedTag: string | null }> {
+  const cleaned = cleanTagText(rawTag);
+  if (!cleaned) {
+    const existing = await db.bookmarks.get(bookmarkId);
+    return { tags: existing?.tags ?? [], addedTag: null };
+  }
+
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const all = await db.bookmarks.toArray();
+    const target = all.find((b) => b.id === bookmarkId);
+    if (!target) return { tags: [], addedTag: null };
+
+    const canonicalOrder = computeTagStats(all).map((s) => s.tag);
+    const [canonicalIncoming] = normalizeTags([cleaned], canonicalOrder, 1);
+    const nextTags = normalizeTags([...target.tags, canonicalIncoming ?? cleaned], canonicalOrder);
+
+    const changed =
+      nextTags.length !== target.tags.length ||
+      nextTags.some((tag, idx) => tag !== target.tags[idx]);
+
+    if (changed) {
+      await db.bookmarks.update(bookmarkId, { tags: nextTags, updatedAt: Date.now() });
+    }
+    return { tags: nextTags, addedTag: canonicalIncoming ?? cleaned };
+  });
+}
+
+/** 全局重命名或合并个人标签（若目标标签已存在则自动无重复合并，单事务增量落库） */
+export async function renameOrMergeTag(
+  sourceTag: string,
+  targetTag: string,
+  db: VaultDatabase = vaultDb,
+): Promise<{ updatedBookmarks: number; targetTag: string; merged: boolean }> {
+  const src = cleanTagText(sourceTag);
+  const dst = cleanTagText(targetTag);
+  if (!src || !dst) {
+    throw new Error('源标签和目标标签均不能为空');
+  }
+  if (src === dst) {
+    return { updatedBookmarks: 0, targetTag: dst, merged: false };
+  }
+
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const all = await db.bookmarks.toArray();
+    const dstLower = dst.toLowerCase();
+    const srcLower = src.toLowerCase();
+    let targetAlreadyExists = false;
+    for (const item of all) {
+      if (item.tags.some((t) => t.toLowerCase() === dstLower && t !== src)) {
+        targetAlreadyExists = true;
+        break;
+      }
+    }
+
+    const changed: BookmarkRecord[] = [];
+    for (const item of all) {
+      if (!item.tags.includes(src)) continue;
+      const replaced = item.tags.map((t) => (t === src ? dst : t));
+      const deduped = normalizeTags(replaced, [dst], 8);
+      changed.push({ ...item, tags: deduped, updatedAt: now });
+    }
+
+    if (changed.length > 0) {
+      await db.bookmarks.bulkPut(changed);
+    }
+
+    return {
+      updatedBookmarks: changed.length,
+      targetTag: dst,
+      merged: targetAlreadyExists || (srcLower === dstLower && src !== dst),
+    };
+  });
+}
+
+/** 全局批量删除指定个人标签（适用于单删或一键清理低频标签，单事务增量写入） */
+export async function deleteTagsFromAllBookmarks(
+  tagsToDelete: string[],
+  db: VaultDatabase = vaultDb,
+): Promise<{ updatedBookmarks: number; removedTags: number }> {
+  const deleteSet = new Set(tagsToDelete.map((t) => cleanTagText(t)).filter(Boolean));
+  if (deleteSet.size === 0) {
+    return { updatedBookmarks: 0, removedTags: 0 };
+  }
+
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const all = await db.bookmarks.toArray();
+    const changed: BookmarkRecord[] = [];
+
+    for (const item of all) {
+      const nextTags = item.tags.filter((t) => !deleteSet.has(t));
+      if (nextTags.length !== item.tags.length) {
+        changed.push({ ...item, tags: nextTags, updatedAt: now });
+      }
+    }
+
+    if (changed.length > 0) {
+      await db.bookmarks.bulkPut(changed);
+    }
+    return { updatedBookmarks: changed.length, removedTags: deleteSet.size };
+  });
+}
+
 export async function toggleBookmarkStar(
   bookmarkId: string,
   db: VaultDatabase = vaultDb,
@@ -219,7 +359,10 @@ export async function applyAiSuggestionToBookmark(
   db: VaultDatabase = vaultDb,
 ): Promise<BookmarkRecord | null> {
   await ensureDefaultFolders(db);
-  const bookmark = await db.bookmarks.get(bookmarkId);
+  const [bookmark, allBookmarks] = await Promise.all([
+    db.bookmarks.get(bookmarkId),
+    db.bookmarks.toArray(),
+  ]);
   if (!bookmark) return null;
 
   let targetFolderId = options.overrideFolderId;
@@ -238,9 +381,8 @@ export async function applyAiSuggestionToBookmark(
     }
   }
 
-  const finalTags = Array.from(
-    new Set((options.overrideTags ?? suggestion.tags).map((t) => t.trim()).filter(Boolean)),
-  ).slice(0, 8);
+  const existingTags = computeTagStats(allBookmarks).map((s) => s.tag);
+  const finalTags = normalizeTags(options.overrideTags ?? suggestion.tags, existingTags, 8);
 
   const updated: BookmarkRecord = {
     ...bookmark,
@@ -258,6 +400,142 @@ export async function applyAiSuggestionToBookmark(
 
   await db.bookmarks.put(updated);
   return updated;
+}
+
+export interface BatchApproveResult {
+  appliedCount: number;
+  skippedCount: number;
+  createdFolders: string[];
+}
+
+/** 批量采纳待审核 AI 建议（单次事务落库，自动去重新建分类并执行标签归一化） */
+export async function applyAiSuggestionsBatch(
+  bookmarkIds: string[],
+  options: {
+    allowCreateFolder: boolean;
+    onlyExistingFolders?: boolean;
+    folderOverrides?: Record<string, string>;
+  },
+  db: VaultDatabase = vaultDb,
+): Promise<BatchApproveResult> {
+  await ensureDefaultFolders(db);
+  if (bookmarkIds.length === 0) {
+    return { appliedCount: 0, skippedCount: 0, createdFolders: [] };
+  }
+
+  const now = Date.now();
+  return db.transaction('rw', [db.folders, db.bookmarks], async () => {
+    const [folders, allBookmarks] = await Promise.all([
+      db.folders.toArray(),
+      db.bookmarks.toArray(),
+    ]);
+
+    const folderByLower = new Map<string, FolderRecord>();
+    let maxOrder = 0;
+    for (const f of folders) {
+      folderByLower.set(f.name.trim().toLowerCase(), f);
+      if (f.order > maxOrder) maxOrder = f.order;
+    }
+
+    const bookmarkMap = new Map(allBookmarks.map((b) => [b.id, b]));
+    const canonicalTags = computeTagStats(allBookmarks).map((s) => s.tag);
+    const createdFolders: FolderRecord[] = [];
+    const changedBookmarks: BookmarkRecord[] = [];
+    let skippedCount = 0;
+
+    for (const id of bookmarkIds) {
+      const bookmark = bookmarkMap.get(id);
+      const suggestion = bookmark?.aiSuggestion;
+      if (bookmark?.aiStatus !== 'review' || !suggestion) {
+        skippedCount++;
+        continue;
+      }
+
+      const overrideFolderId = options.folderOverrides?.[id];
+      let targetFolderId = overrideFolderId;
+
+      if (!targetFolderId) {
+        const key = suggestion.folderName.trim().toLowerCase();
+        const matched = folderByLower.get(key);
+        if (matched) {
+          targetFolderId = matched.id;
+        } else if (options.onlyExistingFolders) {
+          skippedCount++;
+          continue;
+        } else if (options.allowCreateFolder && suggestion.folderName.trim()) {
+          maxOrder += 1;
+          const created: FolderRecord = {
+            id: `folder_${crypto.randomUUID().slice(0, 8)}`,
+            name: suggestion.folderName.trim(),
+            description: '由 AI 建议并经用户批量确认创建',
+            order: maxOrder,
+            createdAt: now,
+          };
+          folderByLower.set(key, created);
+          createdFolders.push(created);
+          targetFolderId = created.id;
+        } else {
+          targetFolderId = bookmark.folderId || 'inbox';
+        }
+      }
+
+      const finalTags = normalizeTags(suggestion.tags, canonicalTags, 8);
+      for (const t of finalTags) {
+        canonicalTags.push(t);
+      }
+
+      changedBookmarks.push({
+        ...bookmark,
+        folderId: targetFolderId,
+        tags: finalTags,
+        summary: suggestion.summary || bookmark.summary,
+        contentType: suggestion.contentType,
+        timeliness: suggestion.timeliness,
+        extractedLinks: suggestion.extractedLinks,
+        aiStatus: 'done',
+        aiSuggestion: undefined,
+        aiError: undefined,
+        updatedAt: now,
+      });
+    }
+
+    if (createdFolders.length > 0) {
+      await db.folders.bulkPut(createdFolders);
+    }
+    if (changedBookmarks.length > 0) {
+      await db.bookmarks.bulkPut(changedBookmarks);
+    }
+
+    return {
+      appliedCount: changedBookmarks.length,
+      skippedCount,
+      createdFolders: createdFolders.map((f) => f.name),
+    };
+  });
+}
+
+/** 批量忽略待审核 AI 建议（单次事务落库） */
+export async function dismissAiSuggestionsBatch(
+  bookmarkIds: string[],
+  db: VaultDatabase = vaultDb,
+): Promise<number> {
+  if (bookmarkIds.length === 0) return 0;
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
+      Boolean(b && b.aiStatus === 'review'),
+    );
+    if (records.length === 0) return 0;
+    await db.bookmarks.bulkPut(
+      records.map((b) => ({
+        ...b,
+        aiStatus: 'skipped' as const,
+        aiSuggestion: undefined,
+        updatedAt: now,
+      })),
+    );
+    return records.length;
+  });
 }
 
 export async function getStorageStats(db: VaultDatabase = vaultDb): Promise<StorageStats> {

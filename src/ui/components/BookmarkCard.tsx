@@ -23,6 +23,7 @@ export interface BookmarkCardProps {
   onOpenSnapshot: (bookmarkId: string) => void;
   onToggleRead: (bookmark: BookmarkRecord) => void;
   onToggleStar?: (bookmark: BookmarkRecord) => void;
+  onOpenExternal?: (bookmark: BookmarkRecord) => void;
   onReclassify: (bookmarkId: string) => void;
   onDelete: (bookmarkId: string) => void;
   onTagClick?: (tag: string) => void;
@@ -34,12 +35,15 @@ export function BookmarkCard({
   onOpenSnapshot,
   onToggleRead,
   onToggleStar,
+  onOpenExternal,
   onReclassify,
   onDelete,
   onTagClick,
 }: BookmarkCardProps) {
   const isRead = bookmark.readStatus === 'read';
   const isStarred = Boolean(bookmark.starred);
+  const fallbackDiscourseTags =
+    bookmark.tags.length === 0 ? bookmark.discourseTags.slice(0, 3) : [];
 
   return (
     <article
@@ -56,6 +60,7 @@ export function BookmarkCard({
           href={bookmark.url}
           target="_blank"
           rel="noopener noreferrer"
+          onClick={() => onOpenExternal?.(bookmark)}
           className="line-clamp-2 text-[13px] font-semibold leading-snug text-slate-900 hover:text-teal-700 dark:text-slate-100 dark:hover:text-teal-400"
         >
           {bookmark.title}
@@ -85,6 +90,7 @@ export function BookmarkCard({
             target="_blank"
             rel="noopener noreferrer"
             aria-label="打开原帖"
+            onClick={() => onOpenExternal?.(bookmark)}
             className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <ExternalLink className="h-3.5 w-3.5" />
@@ -161,6 +167,19 @@ export function BookmarkCard({
             type="button"
             onClick={() => onTagClick?.(tag)}
             className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 transition hover:bg-teal-50 hover:text-teal-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-teal-500/20 dark:hover:text-teal-300 cursor-pointer"
+          >
+            #{tag}
+          </button>
+        ))}
+
+        {fallbackDiscourseTags.map((tag) => (
+          <button
+            key={`orig-${tag}`}
+            type="button"
+            data-testid="discourse-fallback-tag"
+            title="原帖标签（尚未打个人标签时的辅助显示，点击筛选）"
+            onClick={() => onTagClick?.(tag)}
+            className="rounded-md border border-dashed border-slate-300 px-1.5 py-0.5 text-[11px] text-slate-500 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-400 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
           >
             #{tag}
           </button>

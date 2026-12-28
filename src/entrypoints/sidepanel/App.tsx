@@ -114,9 +114,14 @@ export function SidePanelApp() {
       const matchedIds = new Set(searchEngine.searchIds(searchQuery));
       base = base.filter((b) => matchedIds.has(b.id));
     }
+    const selectedTagLower = selectedTag?.toLowerCase();
     return base.filter((b) => {
       if (selectedFolderId !== 'all' && b.folderId !== selectedFolderId) return false;
-      if (selectedTag && !b.tags.includes(selectedTag) && !b.discourseTags.includes(selectedTag)) {
+      if (
+        selectedTagLower &&
+        !b.tags.some((t) => t.toLowerCase() === selectedTagLower) &&
+        !b.discourseTags.some((t) => t.toLowerCase() === selectedTagLower)
+      ) {
         return false;
       }
       if (readFilter !== 'all' && b.readStatus !== readFilter) return false;
@@ -159,6 +164,12 @@ export function SidePanelApp() {
 
   const handleToggleStar = async (bookmark: BookmarkRecord) => {
     await toggleBookmarkStar(bookmark.id);
+  };
+
+  const handleOpenExternal = (bookmark: BookmarkRecord) => {
+    if (settings.autoMarkReadOnOpen && bookmark.readStatus === 'unread') {
+      void updateBookmarkReadStatus(bookmark.id, 'read');
+    }
   };
 
   const handleReclassify = async (bookmarkId: string) => {
@@ -440,6 +451,7 @@ export function SidePanelApp() {
           onOpenSnapshot={(id) => setActiveSnapshotBookmarkId(id)}
           onToggleRead={(b) => void handleToggleRead(b)}
           onToggleStar={(b) => void handleToggleStar(b)}
+          onOpenExternal={handleOpenExternal}
           onReclassify={(id) => void handleReclassify(id)}
           onDelete={(id) => void handleDelete(id)}
           onTagClick={(tag) => setSelectedTag(selectedTag === tag ? null : tag)}
@@ -462,6 +474,7 @@ export function SidePanelApp() {
       <SnapshotViewer
         bookmark={activeSnapshotBookmark}
         hideImages={!settings.showSnapshotImages}
+        onOpenExternal={handleOpenExternal}
         onClose={() => setActiveSnapshotBookmarkId(null)}
       />
 

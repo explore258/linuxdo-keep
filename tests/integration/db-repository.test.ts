@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createVaultDb, type VaultDatabase } from '@/core/db';
 import {
+  addTagToBookmark,
+  applyAiSuggestionsBatch,
   clearAllSnapshots,
   createFolder,
   deleteBookmark,
   deleteFolder,
+  deleteTagsFromAllBookmarks,
+  dismissAiSuggestionsBatch,
   getSnapshotMarkdown,
   getStorageStats,
   getTopicBookmarkStatuses,
+  markAllBookmarksRead,
+  renameOrMergeTag,
   toggleBookmarkStar,
   upsertBookmarkWithSnapshot,
 } from '@/core/db/repository';
@@ -125,6 +131,193 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
     await deleteFolder(custom.id, db);
     const moved = await db.bookmarks.get('888:1');
     expect(moved?.folderId).toBe('inbox');
+  });
+
+  it('批量标为已读、大小写对齐新增标签与全局标签重命名/合并/批量清理准确无误', async () => {
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 301,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/301',
+        title: '帖子 A',
+        author: 'u1',
+        discourseCategory: '开发调优',
+        discourseTags: ['telegram'],
+        tags: ['Telegram', 'tg', '一次性标签'],
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 302,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/302',
+        title: '帖子 B',
+        author: 'u2',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        tags: ['tg'],
+      },
+      db,
+    );
+
+    // 1. 新增小写同义标签时自动复用全库已有大小写 `Telegram`
+    const added = await addTagToBookmark('302:1', 'telegram', db);
+    expect(added.addedTag).toBe('Telegram');
+    expect(added.tags).toEqual(['tg', 'Telegram']);
+
+    // 2. 合并 tg -> Telegram：帖子 A/B 均去重，不出现重复 Telegram
+    const mergeRes = await renameOrMergeTag('tg', 'Telegram', db);
+    expect(mergeRes.merged).toBe(true);
+    expect(mergeRes.updatedBookmarks).toBe(2);
+    expect((await db.bookmarks.get('301:1'))?.tags).toEqual(['Telegram', '一次性标签']);
+    expect((await db.bookmarks.get('302:1'))?.tags).toEqual(['Telegram']);
+
+    // 3. 普通重命名 Telegram -> TG电报
+    const renameRes = await renameOrMergeTag('Telegram', 'TG电报', db);
+    expect(renameRes.merged).toBe(false);
+    expect(renameRes.updatedBookmarks).toBe(2);
+    expect((await db.bookmarks.get('302:1'))?.tags).toEqual(['TG电报']);
+
+    // 4. 批量清理低频标签
+    const delRes = await deleteTagsFromAllBookmarks(['一次性标签'], db);
+    expect(delRes).toEqual({ updatedBookmarks: 1, removedTags: 1 });
+    expect((await db.bookmarks.get('301:1'))?.tags).toEqual(['TG电报']);
+
+    // 5. 批量全部标为已读
+    const readCount = await markAllBookmarksRead(undefined, db);
+    expect(readCount).toBe(2);
+    expect((await db.bookmarks.get('301:1'))?.readStatus).toBe('read');
+    expect((await db.bookmarks.get('302:1'))?.readStatus).toBe('read');
+    // 再次执行应为 0（幂等）
+    expect(await markAllBookmarksRead(undefined, db)).toBe(0);
+  });
+
+  it('批量采纳 AI 建议支持仅采纳已有目录、去重新建目录与批量忽略', async () => {
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 401,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/401',
+        title: '待审已有目录',
+        author: 'a',
+        discourseCategory: '开发',
+        discourseTags: [],
+        tags: ['Cloudflare'],
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 402,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/402',
+        title: '待审新建目录 1',
+        author: 'b',
+        discourseCategory: '硬件',
+        discourseTags: [],
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 403,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/403',
+        title: '待审新建目录 2（同名）',
+        author: 'c',
+        discourseCategory: '硬件',
+        discourseTags: [],
+      },
+      db,
+    );
+
+    await db.bookmarks.update('401:1', {
+      aiStatus: 'review',
+      aiSuggestion: {
+        folderName: '教程攻略',
+        isNewFolder: false,
+        tags: ['cloudflare', '图床'],
+        summary: '摘要1',
+        contentType: 'guide',
+        timeliness: 'evergreen',
+        extractedLinks: [],
+        confidence: 0.9,
+      },
+    });
+    await db.bookmarks.update('402:1', {
+      aiStatus: 'review',
+      aiSuggestion: {
+        folderName: '硬件折腾',
+        isNewFolder: true,
+        tags: ['NAS'],
+        summary: '摘要2',
+        contentType: 'guide',
+        timeliness: 'evergreen',
+        extractedLinks: [],
+        confidence: 0.8,
+      },
+    });
+    await db.bookmarks.update('403:1', {
+      aiStatus: 'review',
+      aiSuggestion: {
+        folderName: '硬件折腾',
+        isNewFolder: true,
+        tags: ['nas', '散热'],
+        summary: '摘要3',
+        contentType: 'guide',
+        timeliness: 'evergreen',
+        extractedLinks: [],
+        confidence: 0.78,
+      },
+    });
+
+    // 1. 仅采纳已有目录：只通过 401:1，402/403 保持 review 且不建新目录
+    const existingOnly = await applyAiSuggestionsBatch(
+      ['401:1', '402:1', '403:1'],
+      {
+        allowCreateFolder: false,
+        onlyExistingFolders: true,
+      },
+      db,
+    );
+    expect(existingOnly.appliedCount).toBe(1);
+    expect(existingOnly.createdFolders).toEqual([]);
+    const b401 = await db.bookmarks.get('401:1');
+    expect(b401?.folderId).toBe('guides');
+    expect(b401?.tags).toEqual(['Cloudflare', '图床']); // 自动大小写对齐
+
+    // 2. 全部采纳 402 & 403：同名新建目录仅创建 1 次，且同批次 NAS/nas 归一化
+    const batchAll = await applyAiSuggestionsBatch(
+      ['402:1', '403:1'],
+      {
+        allowCreateFolder: true,
+      },
+      db,
+    );
+    expect(batchAll.appliedCount).toBe(2);
+    expect(batchAll.createdFolders).toEqual(['硬件折腾']);
+    const b402 = await db.bookmarks.get('402:1');
+    const b403 = await db.bookmarks.get('403:1');
+    expect(b402?.folderId).toBe(b403?.folderId);
+    expect(b403?.tags).toEqual(['NAS', '散热']);
+
+    // 3. 批量忽略
+    await db.bookmarks.update('401:1', {
+      aiStatus: 'review',
+      aiSuggestion: {
+        folderName: '测试',
+        isNewFolder: true,
+        tags: [],
+        summary: 's',
+        contentType: 'other',
+        timeliness: 'evergreen',
+        extractedLinks: [],
+        confidence: 0.5,
+      },
+    });
+    expect(await dismissAiSuggestionsBatch(['401:1'], db)).toBe(1);
+    expect((await db.bookmarks.get('401:1'))?.aiStatus).toBe('skipped');
   });
 
   it('【性能压测】5,000 条热表收藏读取与中文全文检索保持毫秒级响应', async () => {
