@@ -1,0 +1,224 @@
+import { z } from 'zod';
+
+export type ContentType = 'guide' | 'tool' | 'deal' | 'api' | 'discussion' | 'resource' | 'other';
+
+export type Timeliness = 'evergreen' | 'time-sensitive';
+export type AiStatus = 'pending' | 'processing' | 'done' | 'review' | 'failed' | 'skipped';
+export type ReadStatus = 'unread' | 'read' | 'archived';
+export type AliveStatus = 'unknown' | 'alive' | 'deleted' | 'forbidden';
+
+export interface ExtractedLink {
+  label: string;
+  url: string;
+}
+
+export interface AiSuggestion {
+  folderName: string;
+  isNewFolder: boolean;
+  tags: string[];
+  summary: string;
+  contentType: ContentType;
+  timeliness: Timeliness;
+  extractedLinks: ExtractedLink[];
+  confidence: number;
+  estimatedTokens?: number;
+}
+
+/** 热表：bookmarks（单条 < 1 KB，保障侧边栏与虚拟列表毫秒级读取） */
+export interface BookmarkRecord {
+  id: string; // `${topicId}:${postNumber}`
+  topicId: number;
+  postNumber: number; // 1 为主楼，>1 为特定回复楼层
+  url: string;
+  title: string;
+  author: string;
+  discourseCategory: string;
+  discourseTags: string[];
+
+  // 分类与 AI 整理字段
+  folderId: string;
+  tags: string[];
+  summary: string;
+  contentType: ContentType;
+  timeliness: Timeliness;
+  extractedLinks: ExtractedLink[];
+  aiSuggestion?: AiSuggestion; // 待人工审核或建议新建分类时暂存
+  aiError?: string;
+
+  // 生命周期与状态
+  aiStatus: AiStatus;
+  readStatus: ReadStatus;
+  aliveStatus: AliveStatus;
+  starred?: boolean;
+  starredAt?: number;
+  remindAt?: number;
+  hasSnapshot: boolean;
+  snapshotSizeBytes: number;
+  createdAt: number;
+  updatedAt: number;
+  lastCheckedAt?: number;
+}
+
+/** 冷表：snapshots（gzip 压缩后的 Markdown 正文，按需读取解压） */
+export interface SnapshotRecord {
+  bookmarkId: string;
+  format: 'md-gzip';
+  compressed: Uint8Array;
+  rawCharCount: number;
+  capturedAt: number;
+}
+
+/** 自定义分类目录 */
+export interface FolderRecord {
+  id: string;
+  name: string;
+  description?: string;
+  color?: string;
+  order: number;
+  isSystem?: boolean;
+  createdAt: number;
+}
+
+/** 持久化 AI 任务队列（支持 MV3 Service Worker 休眠后断点续跑） */
+export interface AiQueueRecord {
+  id?: number;
+  bookmarkId: string;
+  mode: 'auto' | 'review';
+  status: 'queued' | 'running' | 'failed';
+  attempts: number;
+  lastError?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 本地前置规则 */
+export interface LocalRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  matchCategory?: string; // 精确或包含匹配 Discourse 板块名
+  matchTag?: string; // 匹配原生标签
+  titlePattern?: string; // 正则字符串
+  targetFolderId: string;
+  addTags: string[];
+  skipAi: boolean;
+}
+
+export interface LlmConfig {
+  providerName: string;
+  baseUrl: string; // OpenAI 兼容端点，如 https://api.openai.com/v1
+  apiKey: string;
+  model: string;
+  timeoutMs: number;
+  maxInputChars: number;
+  temperature: number;
+  confidenceThreshold: number; // 低于此阈值或建议新分类时进入 review 状态
+}
+
+export interface PrivacyConfig {
+  privateCategories: string[]; // 隐私/高权限板块列表
+  strategy: 'skip' | 'title-only' | 'local-only';
+  localBaseUrl: string; // 如 http://localhost:11434/v1
+  localModel: string;
+}
+
+export interface SyncConfig {
+  provider: 'none' | 'webdav' | 'gist';
+  webdavUrl: string;
+  webdavUsername: string;
+  webdavPassword: string;
+  webdavPath: string;
+  gistToken: string;
+  gistId: string;
+  lastSyncedAt?: number;
+}
+
+export interface AppSettings {
+  llm: LlmConfig;
+  privacy: PrivacyConfig;
+  sync: SyncConfig;
+  rules: LocalRule[];
+  theme: 'system' | 'light' | 'dark';
+  autoClassifyOnSave: boolean;
+  autoCaptureSnapshot: boolean;
+  showSnapshotImages: boolean;
+  allowedDomains: string[];
+}
+
+export interface StorageStats {
+  bookmarkCount: number;
+  snapshotCount: number;
+  snapshotCompressedBytes: number;
+  snapshotRawChars: number;
+  estimatedHotBytes: number;
+  pendingAiCount: number;
+  reviewAiCount: number;
+  starredCount: number;
+}
+
+/** AI 分类结构化输出 Zod Schema */
+export const AiClassifyOutputSchema = z.object({
+  folder: z.string().trim().min(1).max(32),
+  isNewFolderSuggestion: z.boolean().default(false),
+  tags: z.array(z.string().trim().min(1).max(24)).max(5).default([]),
+  summary: z.string().trim().min(1).max(160),
+  contentType: z
+    .enum(['guide', 'tool', 'deal', 'api', 'discussion', 'resource', 'other'])
+    .default('other'),
+  timeliness: z.enum(['evergreen', 'time-sensitive']).default('evergreen'),
+  extractedLinks: z
+    .array(
+      z.object({
+        label: z.string().trim().min(1).max(40),
+        url: z.string().trim().url(),
+      }),
+    )
+    .max(5)
+    .default([]),
+  confidence: z.number().min(0).max(1).default(0.8),
+});
+
+export type AiClassifyOutput = z.infer<typeof AiClassifyOutputSchema>;
+
+export const DEFAULT_FOLDERS: Omit<FolderRecord, 'createdAt'>[] = [
+  { id: 'inbox', name: '待整理', description: '新收藏尚未归类', order: 0, isSystem: true },
+  { id: 'guides', name: '教程攻略', description: '技术教程、配置指南、实战经验', order: 1 },
+  { id: 'tools', name: '开源工具', description: '软件、脚本、开源项目、实用网站', order: 2 },
+  { id: 'ai', name: 'AI 与模型', description: '大模型、提示词、Agent、API 技巧', order: 3 },
+  { id: 'deals', name: '羊毛福利', description: '限时优惠、免费额度、活动福利', order: 4 },
+  { id: 'resources', name: '资料资源', description: '文档、数据集、合集、学习资料', order: 5 },
+];
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  llm: {
+    providerName: 'OpenAI 兼容接口',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: '',
+    model: 'gpt-4o-mini',
+    timeoutMs: 30_000,
+    maxInputChars: 2200,
+    temperature: 0.2,
+    confidenceThreshold: 0.7,
+  },
+  privacy: {
+    privateCategories: ['深海', '搞七捻三', '内板', '私密'],
+    strategy: 'title-only',
+    localBaseUrl: 'http://localhost:11434/v1',
+    localModel: 'qwen2.5:7b',
+  },
+  sync: {
+    provider: 'none',
+    webdavUrl: '',
+    webdavUsername: '',
+    webdavPassword: '',
+    webdavPath: '/dokeep/backup.json',
+    gistToken: '',
+    gistId: '',
+  },
+  rules: [],
+  theme: 'system',
+  autoClassifyOnSave: true,
+  autoCaptureSnapshot: true,
+  showSnapshotImages: true,
+  allowedDomains: ['linux.do'],
+};

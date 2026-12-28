@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>零成本搭建 Cloudflare Workers 图床完整指南 - 开发调优 - LINUX DO</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 24px; background: #f8fafc; color: #0f172a; }
+      .topic-post { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+      .post-controls .actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+    </style>
+  </head>
+  <body>
+    <div id="topic-title">
+      <h1>
+        <a class="fancy-title" href="/t/topic/123456">零成本搭建 Cloudflare Workers 图床完整指南</a>
+      </h1>
+      <div class="title-wrapper">
+        <a class="badge-category__wrapper" href="/c/develop/4">
+          <span class="badge-category__name">开发调优</span>
+        </a>
+        <div class="discourse-tags">
+          <a class="discourse-tag" href="/tag/cloudflare" data-tag-name="cloudflare">cloudflare</a>
+          <a class="discourse-tag" href="/tag/图床" data-tag-name="图床">图床</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="post-stream">
+      <article id="post_1" class="topic-post" data-topic-id="123456" data-post-number="1">
+        <div class="topic-meta-data">
+          <span class="first username"><a href="/u/alice_dev">alice_dev</a></span>
+        </div>
+        <div class="cooked">
+          <p>今天分享一个利用 <strong>Cloudflare R2 + Workers</strong> 搭建个人免费图床的完整方案，每月 10GB 免费额度完全够个人博客和论坛贴图。</p>
+          <h2>核心步骤</h2>
+          <ol>
+            <li>在 Cloudflare 控制台创建 R2 存储桶 <code>my-images</code></li>
+            <li>部署开源仓库 <a href="https://github.com/example/cf-r2-img">cf-r2-img</a></li>
+          </ol>
+          <pre><code class="lang-bash">npx wrangler deploy --env production</code></pre>
+          <img src="https://cdn.example.com/demo-architecture.png" alt="架构图" />
+        </div>
+        <nav class="post-controls">
+          <div class="actions">
+            <button type="button" class="widget-button bookmark">书签</button>
+          </div>
+        </nav>
+      </article>
+
+      <article id="post_2" class="topic-post" data-topic-id="123456" data-post-number="2">
+        <div class="topic-meta-data">
+          <span class="first username"><a href="/u/bob_ops">bob_ops</a></span>
+        </div>
+        <div class="cooked">
+          <aside class="quote">
+            <blockquote>每月 10GB 免费额度</blockquote>
+          </aside>
+          <p>补充一个避坑点：记得在 R2 绑定自定义域名并开启 Cache Rule，否则超过 A 类操作免费配额会扣费。脚本参考 <a href="https://docs.example.com/cache-rule">缓存规则文档</a>。</p>
+        </div>
+        <nav class="post-controls">
+          <div class="actions">
+            <button type="button" class="widget-button bookmark">书签</button>
+          </div>
+        </nav>
+      </article>
+    </div>
+
+    <script>
+      // 辅助 E2E 模拟 Ember SPA 切帖与动态追加楼层
+      window.__mockNavigateTopic = (topicId, title, category) => {
+        history.pushState({}, '', `/t/topic/${topicId}`);
+        document.querySelector('.fancy-title').textContent = title;
+        document.querySelector('.badge-category__name').textContent = category;
+        const tagsBox = document.querySelector('.discourse-tags');
+        if (tagsBox) {
+          tagsBox.innerHTML =
+            '<a class="discourse-tag" href="/tag/deepseek" data-tag-name="deepseek">deepseek</a>' +
+            '<a class="discourse-tag" href="/tag/ollama" data-tag-name="ollama">ollama</a>';
+        }
+        const stream = document.querySelector('.post-stream');
+        stream.innerHTML =
+          `<article id="post_1" class="topic-post" data-topic-id="${topicId}" data-post-number="1">` +
+          `<div class="topic-meta-data"><span class="first username"><a href="/u/carol_ai">carol_ai</a></span></div>` +
+          `<div class="cooked"><p>这是 SPA 切换后的新帖子正文，介绍了 DeepSeek 与 Ollama 的本地部署技巧。</p></div>` +
+          `<nav class="post-controls"><div class="actions"><button type="button" class="widget-button bookmark">书签</button></div></nav>` +
+          `</article>`;
+      };
+
+      window.__mockAppendPost = (topicId, postNumber, author, text) => {
+        const stream = document.querySelector('.post-stream');
+        const el = document.createElement('article');
+        el.id = `post_${postNumber}`;
+        el.className = 'topic-post';
+        el.dataset.topicId = String(topicId);
+        el.dataset.postNumber = String(postNumber);
+        el.innerHTML =
+          `<div class="topic-meta-data"><span class="first username"><a href="/u/${author}">${author}</a></span></div>` +
+          `<div class="cooked"><p>${text}</p></div>` +
+          `<nav class="post-controls"><div class="actions"><button type="button" class="widget-button bookmark">书签</button></div></nav>`;
+        stream.appendChild(el);
+      };
+    </script>
+  </body>
+</html>

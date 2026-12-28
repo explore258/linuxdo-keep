@@ -1,0 +1,72 @@
+import { defineExtensionMessaging } from '@webext-core/messaging';
+import type { AliveStatus } from '@/types';
+
+export interface SaveBookmarkPayload {
+  topicId: number;
+  postNumber: number;
+  url: string;
+  title: string;
+  author: string;
+  discourseCategory: string;
+  discourseTags: string[];
+  rawHtml: string;
+  triggerAi?: boolean;
+}
+
+export interface SaveBookmarkResponse {
+  bookmarkId: string;
+  duplicated: boolean;
+  snapshotBytes: number;
+}
+
+export interface ImportNativeResponse {
+  imported: number;
+  skipped: number;
+  queuedForAi: number;
+  errors: string[];
+}
+
+export interface SyncRunResponse {
+  ok: boolean;
+  pushedCount: number;
+  pulledCount: number;
+  message: string;
+}
+
+export interface AliveCheckResponse {
+  checked: number;
+  results: Record<string, AliveStatus>;
+}
+
+export interface ProtocolMap {
+  saveBookmark(data: SaveBookmarkPayload): SaveBookmarkResponse;
+  removeBookmark(data: { bookmarkId: string }): { ok: boolean };
+  getBookmarkStatuses(data: { topicId: number; postNumbers: number[] }): Record<number, boolean>;
+  enqueueAiClassify(data: { bookmarkIds: string[]; mode: 'auto' | 'review' }): { queued: number };
+  processAiQueue(): { processed: number };
+  importNativeBookmarks(data: {
+    baseOrigin: string;
+    username: string;
+    triggerAi: boolean;
+  }): ImportNativeResponse;
+  testLlmConnection(data: { baseUrl: string; apiKey: string; model: string; timeoutMs?: number }): {
+    ok: boolean;
+    latencyMs?: number;
+    error?: string;
+  };
+  runSync(data: { direction: 'push' | 'pull' | 'merge' }): SyncRunResponse;
+  checkAliveStatuses(data: { bookmarkIds: string[] }): AliveCheckResponse;
+  openSidePanel(): { ok: boolean };
+  openFullPage(data?: {
+    bookmarkId?: string;
+    view?: 'all' | 'starred' | 'unread' | 'review' | 'broken';
+    settingsTab?: 'review' | 'llm' | 'rules' | 'import' | 'sync';
+  }): { ok: boolean };
+  fetchImageProxy(data: { url: string }): {
+    ok: boolean;
+    dataUrl?: string;
+    error?: string;
+  };
+}
+
+export const { sendMessage, onMessage } = defineExtensionMessaging<ProtocolMap>();

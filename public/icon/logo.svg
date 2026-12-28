@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#182235" />
+      <stop offset="55%" stop-color="#0D1422" />
+      <stop offset="100%" stop-color="#060911" />
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="38%" r="55%">
+      <stop offset="0%" stop-color="#14B8A6" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#14B8A6" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="rim" x1="16" y1="10" x2="112" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
+      <stop offset="50%" stop-color="#2DD4BF" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04" />
+    </linearGradient>
+    <linearGradient id="ribbon" x1="34" y1="24" x2="94" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4" />
+      <stop offset="48%" stop-color="#14B8A6" />
+      <stop offset="100%" stop-color="#0D9488" />
+    </linearGradient>
+    <linearGradient id="spark" x1="92" y1="16" x2="110" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F0FDFA" />
+      <stop offset="100%" stop-color="#5EEAD4" />
+    </linearGradient>
+  </defs>
+
+  <!-- 深邃黑曜石圆角方盾底座 -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)" />
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#glow)" />
+  <rect x="7.5" y="7.5" width="113" height="113" rx="26.5" fill="none" stroke="url(#rim)" stroke-width="3" />
+
+  <!-- 主视觉：极简几何书签丝带 -->
+  <path
+    d="M37 28 H85 C91.075 28 96 32.925 96 39 V101.2 C96 104.2 92.6 105.9 90.2 104.1 L61 82.6 L31.8 104.1 C29.4 105.9 26 104.2 26 101.2 V39 C26 32.925 30.925 28 37 28 Z"
+    fill="url(#ribbon)"
+  />
+
+  <!-- 极客内核：终端提示符 >_ 负形镂空 -->
+  <path
+    d="M44 47 L57 57.5 L44 68"
+    fill="none"
+    stroke="#08111E"
+    stroke-width="7.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <line
+    x1="64"
+    y1="68"
+    x2="78"
+    y2="68"
+    stroke="#08111E"
+    stroke-width="7.5"
+    stroke-linecap="round"
+  />
+
+  <!-- 右上角 AI 智能星芒点缀 -->
+  <path
+    d="M101 16 C101.8 23.2 103.8 25.2 111 26 C103.8 26.8 101.8 28.8 101 36 C100.2 28.8 98.2 26.8 91 26 C98.2 25.2 100.2 23.2 101 16 Z"
+    fill="url(#spark)"
+  />
+</svg>

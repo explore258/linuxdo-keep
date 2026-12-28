@@ -1,0 +1,190 @@
+import { ensureDefaultFolders, type VaultDatabase, vaultDb } from '@/core/db';
+import { applyAiSuggestionToBookmark, getSnapshotMarkdown } from '@/core/db/repository';
+import { extractLinksFromMarkdown } from '@/core/discourse/markdown';
+import type { AiSuggestion, AppSettings, BookmarkRecord } from '@/types';
+import { callChatCompletions } from './client';
+import { parseAiClassifyResponse } from './parser';
+import { resolvePrivacyDecision } from './privacy';
+import { buildClassifyPrompt } from './prompt';
+import { evaluateLocalRules } from './rules';
+
+export interface ClassifyBookmarkResult {
+  status: 'done' | 'review' | 'skipped' | 'failed';
+  bookmark?: BookmarkRecord;
+  error?: string;
+}
+
+/** 单条收藏 AI 分类编排器：前置规则 → 隐私策略 → 约束 Prompt → Zod 校验 → 自动归类或进审核台 */
+export async function classifySingleBookmark(params: {
+  bookmarkId: string;
+  mode: 'auto' | 'review';
+  settings: AppSettings;
+  db?: VaultDatabase;
+  fetchImpl?: typeof fetch;
+}): Promise<ClassifyBookmarkResult> {
+  const db = params.db ?? vaultDb;
+  await ensureDefaultFolders(db);
+
+  const bookmark = await db.bookmarks.get(params.bookmarkId);
+  if (!bookmark) {
+    return { status: 'failed', error: '收藏记录不存在' };
+  }
+
+  // 1. 本地前置规则匹配（零 Token 消耗）
+  const ruleMatch = evaluateLocalRules(
+    {
+      title: bookmark.title,
+      discourseCategory: bookmark.discourseCategory,
+      discourseTags: bookmark.discourseTags,
+    },
+    params.settings.rules,
+  );
+
+  if (ruleMatch?.skipAi) {
+    const mergedTags = Array.from(new Set([...bookmark.tags, ...ruleMatch.addTags])).slice(0, 8);
+    const updated: BookmarkRecord = {
+      ...bookmark,
+      folderId: ruleMatch.folderId,
+      tags: mergedTags,
+      aiStatus: 'done',
+      aiError: undefined,
+      updatedAt: Date.now(),
+    };
+    await db.bookmarks.put(updated);
+    return { status: 'done', bookmark: updated };
+  }
+
+  // 2. 隐私板块防线判定
+  const privacy = resolvePrivacyDecision(bookmark.discourseCategory, params.settings);
+  if (privacy.action === 'skip') {
+    const updated: BookmarkRecord = {
+      ...bookmark,
+      aiStatus: 'skipped',
+      aiError: undefined,
+      updatedAt: Date.now(),
+    };
+    await db.bookmarks.put(updated);
+    return { status: 'skipped', bookmark: updated };
+  }
+
+  // 未配置模型且非本地 Ollama 时直接标记跳过/待配置
+  if (!privacy.effectiveLlm.baseUrl.trim() || !privacy.effectiveLlm.model.trim()) {
+    const err = '尚未配置大模型 Base URL 或 Model 名称';
+    await db.bookmarks.update(bookmark.id, {
+      aiStatus: 'failed',
+      aiError: err,
+      updatedAt: Date.now(),
+    });
+    return { status: 'failed', error: err };
+  }
+
+  await db.bookmarks.update(bookmark.id, {
+    aiStatus: 'processing',
+    aiError: undefined,
+    updatedAt: Date.now(),
+  });
+
+  try {
+    // 3. 收集上下文：仅允许读取正文时才解压冷表快照
+    const [folders, allBookmarks, snapshotMd] = await Promise.all([
+      db.folders.orderBy('order').toArray(),
+      db.bookmarks.toArray(),
+      privacy.allowBody ? getSnapshotMarkdown(bookmark.id, db) : Promise.resolve(null),
+    ]);
+
+    const tagFrequency = new Map<string, number>();
+    for (const item of allBookmarks) {
+      for (const tag of item.tags) {
+        tagFrequency.set(tag, (tagFrequency.get(tag) ?? 0) + 1);
+      }
+    }
+    const existingTags = Array.from(tagFrequency.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([tag]) => tag);
+
+    const prompt = buildClassifyPrompt({
+      bookmark,
+      markdownBody: snapshotMd,
+      folders,
+      existingTags,
+      maxInputChars: privacy.effectiveLlm.maxInputChars,
+      allowBody: privacy.allowBody,
+    });
+
+    // 4. 调用大模型并经过 Zod 强校验
+    const completion = await callChatCompletions({
+      config: privacy.effectiveLlm,
+      system: prompt.system,
+      user: prompt.user,
+      fetchImpl: params.fetchImpl,
+    });
+
+    const parsed = parseAiClassifyResponse(completion.content);
+    const fallbackLinks =
+      parsed.extractedLinks.length > 0 || !snapshotMd
+        ? parsed.extractedLinks
+        : extractLinksFromMarkdown(snapshotMd, 5);
+
+    const matchedFolder = folders.find(
+      (f) => f.name.trim().toLowerCase() === parsed.folder.trim().toLowerCase(),
+    );
+
+    const mergedTags = Array.from(new Set([...(ruleMatch?.addTags ?? []), ...parsed.tags])).slice(
+      0,
+      6,
+    );
+
+    const suggestion: AiSuggestion = {
+      folderName: parsed.folder,
+      isNewFolder: parsed.isNewFolderSuggestion || !matchedFolder,
+      tags: mergedTags,
+      summary: parsed.summary,
+      contentType: parsed.contentType,
+      timeliness: parsed.timeliness,
+      extractedLinks: fallbackLinks,
+      confidence: parsed.confidence,
+      estimatedTokens: completion.totalTokens ?? prompt.estimatedTokens,
+    };
+
+    // 5. 审核模式 / 建议新分类 / 置信度不足 → 进入人工审核台，防止标签与分类失控
+    const needsReview =
+      params.mode === 'review' ||
+      suggestion.isNewFolder ||
+      suggestion.confidence < params.settings.llm.confidenceThreshold;
+
+    if (needsReview) {
+      const reviewRecord: BookmarkRecord = {
+        ...bookmark,
+        folderId: ruleMatch?.folderId ?? bookmark.folderId,
+        aiStatus: 'review',
+        aiSuggestion: suggestion,
+        aiError: undefined,
+        updatedAt: Date.now(),
+      };
+      await db.bookmarks.put(reviewRecord);
+      return { status: 'review', bookmark: reviewRecord };
+    }
+
+    // 6. 高置信度命中现有目录 → 自动应用落库
+    const applied = await applyAiSuggestionToBookmark(
+      bookmark.id,
+      suggestion,
+      {
+        allowCreateFolder: false,
+        overrideFolderId: ruleMatch?.folderId ?? matchedFolder?.id,
+        overrideTags: mergedTags,
+      },
+      db,
+    );
+
+    return { status: 'done', bookmark: applied ?? undefined };
+  } catch (err) {
+    const message = (err as Error).message || 'AI 分类异常';
+    await db.bookmarks.update(bookmark.id, {
+      aiStatus: 'failed',
+      aiError: message,
+      updatedAt: Date.now(),
+    });
+    return { status: 'failed', error: message };
+  }
+}

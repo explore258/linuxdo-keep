@@ -1,0 +1,39 @@
+{
+  "valid": {
+    "choices": [
+      {
+        "message": {
+          "content": "{\"folder\":\"教程攻略\",\"isNewFolderSuggestion\":false,\"tags\":[\"Cloudflare\",\"R2\",\"图床\"],\"summary\":\"利用 Cloudflare R2 与 Workers 零成本搭建个人图床，含 Wrangler 部署命令与仓库地址。\",\"contentType\":\"guide\",\"timeliness\":\"evergreen\",\"extractedLinks\":[{\"label\":\"cf-r2-img 仓库\",\"url\":\"https://github.com/example/cf-r2-img\"}],\"confidence\":0.94}"
+        }
+      }
+    ],
+    "usage": { "prompt_tokens": 380, "completion_tokens": 110, "total_tokens": 490 }
+  },
+  "markdownWrapped": {
+    "choices": [
+      {
+        "message": {
+          "content": "好的，这是分类结果：\n```json\n{\"folder\":\"羊毛福利\",\"isNewFolderSuggestion\":false,\"tags\":[\"GPU\",\"免费额度\"],\"summary\":\"汇总年末免费 GPU 额度领取渠道，14楼补充本月截止的50美元体验金。\",\"contentType\":\"deal\",\"timeliness\":\"time-sensitive\",\"extractedLinks\":[],\"confidence\":0.88}\n```"
+        }
+      }
+    ]
+  },
+  "newFolderLowConfidence": {
+    "choices": [
+      {
+        "message": {
+          "content": "{\"folder\":\"硬件折腾\",\"isNewFolderSuggestion\":true,\"tags\":[\"NAS\",\"散热\"],\"summary\":\"分享迷你主机改水冷散热的实测温控数据。\",\"contentType\":\"guide\",\"timeliness\":\"evergreen\",\"extractedLinks\":[],\"confidence\":0.52}"
+        }
+      }
+    ]
+  },
+  "malformed": {
+    "choices": [
+      {
+        "message": {
+          "content": "抱歉，我无法判断这篇文章的分类，因为内容太短了。"
+        }
+      }
+    ]
+  }
+}

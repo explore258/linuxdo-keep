@@ -1,0 +1,51 @@
+{
+  "page0": {
+    "user_bookmark_list": {
+      "more_bookmarks_url": "/u/tester/bookmarks.json?page=1",
+      "bookmarks": [
+        {
+          "id": 1001,
+          "topic_id": 200101,
+          "linked_post_number": 1,
+          "title": "开源自托管书签 Karakeep 配合 Ollama 完整部署笔记",
+          "slug": "karakeep-ollama-guide",
+          "category_id": 4,
+          "tags": ["开源", "ollama", "docker"],
+          "excerpt": "使用 Docker Compose 一键启动 Karakeep 并接入本地 Ollama 进行自动打标与摘要。",
+          "user": { "username": "docker_fan" },
+          "created_at": "2026-10-01T10:00:00.000Z"
+        },
+        {
+          "id": 1002,
+          "topic_id": 200102,
+          "linked_post_number": 14,
+          "title": "年末各大云厂商免费 GPU 额度汇总（限时领取）",
+          "slug": "free-gpu-deals",
+          "category_id": 11,
+          "tags": ["羊毛", "gpu"],
+          "excerpt": "14楼补充：某平台新号注册可领 50 美元体验金，本月底截止。",
+          "user": { "username": "deal_hunter" },
+          "created_at": "2026-11-12T08:30:00.000Z"
+        }
+      ]
+    }
+  },
+  "page1": {
+    "user_bookmark_list": {
+      "bookmarks": [
+        {
+          "id": 1003,
+          "topic_id": 200103,
+          "linked_post_number": 1,
+          "title": "PostgreSQL 索引优化踩坑实录",
+          "slug": "pg-index-tips",
+          "category_id": 4,
+          "tags": ["postgresql", "数据库"],
+          "excerpt": "联合索引最左前缀与覆盖索引在百万级日志表中的实测对比。",
+          "user": { "username": "dba_lin" },
+          "created_at": "2026-12-05T15:20:00.000Z"
+        }
+      ]
+    }
+  }
+}

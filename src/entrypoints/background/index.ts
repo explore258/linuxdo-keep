@@ -1,0 +1,41 @@
+import { browser } from 'wxt/browser';
+import { ensureDefaultFolders } from '@/core/db';
+import { defaultAiWorker } from './ai-worker';
+import { registerBackgroundHandlers } from './handlers';
+
+export default defineBackground(() => {
+  registerBackgroundHandlers();
+
+  void ensureDefaultFolders();
+  void defaultAiWorker.processAll();
+
+  // 点击扩展图标直接打开 Chrome/Edge 原生侧边栏
+  const chromeApi = (
+    globalThis as unknown as {
+      chrome?: {
+        sidePanel?: {
+          setPanelBehavior?: (opts: { openPanelOnActionClick: boolean }) => Promise<void>;
+          open?: (opts: { windowId?: number }) => Promise<void>;
+        };
+      };
+    }
+  ).chrome;
+
+  void chromeApi?.sidePanel
+    ?.setPanelBehavior?.({ openPanelOnActionClick: true })
+    .catch(() => undefined);
+
+  browser.commands?.onCommand?.addListener((command) => {
+    if (command === 'open-dokeep-sidepanel') {
+      void browser.windows.getCurrent().then(async (win) => {
+        if (chromeApi?.sidePanel?.open && win.id !== undefined) {
+          await chromeApi.sidePanel.open({ windowId: win.id });
+          return;
+        }
+        await browser.tabs.create({ url: browser.runtime.getURL('/vault.html') });
+      });
+    } else if (command === 'open-dokeep-fullpage') {
+      void browser.tabs.create({ url: browser.runtime.getURL('/vault.html') });
+    }
+  });
+});

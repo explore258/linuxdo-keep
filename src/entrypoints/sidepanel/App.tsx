@@ -1,0 +1,487 @@
+import {
+  Command as CommandIcon,
+  FileSearch,
+  FolderPlus,
+  Maximize2,
+  Moon,
+  Search,
+  Settings,
+  Sparkles,
+  Star,
+  Sun,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { vaultDb } from '@/core/db';
+import {
+  createFolder,
+  deleteBookmark,
+  getSnapshotMarkdown,
+  toggleBookmarkStar,
+  updateBookmarkReadStatus,
+} from '@/core/db/repository';
+import { sendMessage } from '@/core/messaging/protocol';
+import { BookmarkSearchEngine } from '@/core/search/engine';
+import { patchSettings } from '@/core/settings/store';
+import type { BookmarkRecord } from '@/types';
+import { CommandSearch } from '@/ui/components/CommandSearch';
+import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
+import { Badge, Button, Input } from '@/ui/components/ui/primitives';
+import { VaultLogo } from '@/ui/components/VaultLogo';
+import { VirtualBookmarkList } from '@/ui/components/VirtualBookmarkList';
+import {
+  useAppSettings,
+  useVaultBookmarks,
+  useVaultFolders,
+  useVaultStats,
+} from '@/ui/hooks/useVaultData';
+import { cn, formatBytes } from '@/ui/lib/utils';
+import { useUiStore } from '@/ui/stores/ui-store';
+
+export function SidePanelApp() {
+  const bookmarks = useVaultBookmarks();
+  const folders = useVaultFolders();
+  const stats = useVaultStats();
+  const { settings, setSettings } = useAppSettings();
+
+  const {
+    selectedFolderId,
+    selectedTag,
+    readFilter,
+    aiFilter,
+    starredOnly,
+    searchQuery,
+    fullTextSearch,
+    activeSnapshotBookmarkId,
+    commandOpen,
+    setSelectedFolderId,
+    setSelectedTag,
+    setReadFilter,
+    setAiFilter,
+    setStarredOnly,
+    setSearchQuery,
+    setFullTextSearch,
+    setActiveSnapshotBookmarkId,
+    setCommandOpen,
+    resetFilters,
+  } = useUiStore();
+
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [snapshotsTextMap, setSnapshotsTextMap] = useState<Map<string, string> | undefined>();
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  // 按需解压冷表快照，仅在用户勾选“搜全文”时加载
+  useEffect(() => {
+    if (!fullTextSearch) {
+      setSnapshotsTextMap(undefined);
+      return;
+    }
+    let active = true;
+    void (async () => {
+      const map = new Map<string, string>();
+      const withSnap = bookmarks.filter((b) => b.hasSnapshot);
+      for (const b of withSnap) {
+        const md = await getSnapshotMarkdown(b.id);
+        if (md) map.set(b.id, md);
+      }
+      if (active) setSnapshotsTextMap(map);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [fullTextSearch, bookmarks]);
+
+  const searchEngine = useMemo(() => {
+    const engine = new BookmarkSearchEngine();
+    engine.rebuild(bookmarks, snapshotsTextMap);
+    return engine;
+  }, [bookmarks, snapshotsTextMap]);
+
+  const foldersMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+
+  const folderCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of bookmarks) {
+      map.set(b.folderId, (map.get(b.folderId) ?? 0) + 1);
+    }
+    return map;
+  }, [bookmarks]);
+
+  const filteredBookmarks = useMemo(() => {
+    let base = bookmarks;
+    if (searchQuery.trim()) {
+      const matchedIds = new Set(searchEngine.searchIds(searchQuery));
+      base = base.filter((b) => matchedIds.has(b.id));
+    }
+    return base.filter((b) => {
+      if (selectedFolderId !== 'all' && b.folderId !== selectedFolderId) return false;
+      if (selectedTag && !b.tags.includes(selectedTag) && !b.discourseTags.includes(selectedTag)) {
+        return false;
+      }
+      if (readFilter !== 'all' && b.readStatus !== readFilter) return false;
+      if (aiFilter !== 'all' && b.aiStatus !== aiFilter) return false;
+      if (starredOnly && !b.starred) return false;
+      return true;
+    });
+  }, [
+    bookmarks,
+    searchQuery,
+    searchEngine,
+    selectedFolderId,
+    selectedTag,
+    readFilter,
+    aiFilter,
+    starredOnly,
+  ]);
+
+  const activeSnapshotBookmark = useMemo(
+    () => bookmarks.find((b) => b.id === activeSnapshotBookmarkId) ?? null,
+    [bookmarks, activeSnapshotBookmarkId],
+  );
+
+  const openFullPageSettings = () => {
+    void sendMessage('openFullPage', {
+      settingsTab: stats.reviewAiCount > 0 ? 'review' : 'llm',
+    });
+  };
+
+  const toggleTheme = async () => {
+    const nextTheme = settings.theme === 'dark' ? 'light' : 'dark';
+    const next = await patchSettings({ theme: nextTheme });
+    setSettings(next);
+  };
+
+  const handleToggleRead = async (bookmark: BookmarkRecord) => {
+    const next = bookmark.readStatus === 'read' ? 'unread' : 'read';
+    await updateBookmarkReadStatus(bookmark.id, next);
+  };
+
+  const handleToggleStar = async (bookmark: BookmarkRecord) => {
+    await toggleBookmarkStar(bookmark.id);
+  };
+
+  const handleReclassify = async (bookmarkId: string) => {
+    await sendMessage('enqueueAiClassify', { bookmarkIds: [bookmarkId], mode: 'auto' });
+    setStatusBanner('已加入 AI 分类队列');
+    setTimeout(() => setStatusBanner(null), 2200);
+  };
+
+  const handleDelete = async (bookmarkId: string) => {
+    await deleteBookmark(bookmarkId);
+    if (activeSnapshotBookmarkId === bookmarkId) {
+      setActiveSnapshotBookmarkId(null);
+    }
+  };
+
+  const handleCreateFolder = async () => {
+    const trimmed = newFolderName.trim();
+    if (!trimmed) return;
+    const created = await createFolder(trimmed);
+    setNewFolderName('');
+    setCreatingFolder(false);
+    setSelectedFolderId(created.id);
+  };
+
+  const handleBatchClassifyInbox = async () => {
+    const targets = await vaultDb.bookmarks
+      .filter((b) => b.folderId === 'inbox' || b.aiStatus === 'failed' || b.aiStatus === 'skipped')
+      .toArray();
+    if (targets.length === 0) {
+      setStatusBanner('当前没有需要分类的待整理收藏');
+      setTimeout(() => setStatusBanner(null), 2200);
+      return;
+    }
+    await sendMessage('enqueueAiClassify', {
+      bookmarkIds: targets.map((t) => t.id),
+      mode: 'review',
+    });
+    setStatusBanner(`已排队 ${targets.length} 条进入 AI 分类（可在审核台查看）`);
+    setTimeout(() => setStatusBanner(null), 3000);
+  };
+
+  return (
+    <div className="flex h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* 顶栏 */}
+      <header className="flex items-center justify-between border-b border-slate-200/80 bg-white/95 px-3 py-2.5 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95">
+        <div className="flex items-center gap-2">
+          <VaultLogo className="h-6 w-6" />
+          <span className="text-sm font-semibold tracking-tight">DoKeep</span>
+          <Badge tone="neutral">{stats.bookmarkCount}</Badge>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <Button
+            variant="outline"
+            size="xs"
+            aria-label="在独立大屏页面打开"
+            title="在独立标签页大屏精读 (Alt+Shift+V)"
+            onClick={() =>
+              void sendMessage('openFullPage', starredOnly ? { view: 'starred' } : undefined)
+            }
+          >
+            <Maximize2 className="h-3 w-3" />
+            大屏
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="全局命令搜索"
+            title="全局命令搜索 (Alt+K)"
+            onClick={() => setCommandOpen(true)}
+          >
+            <CommandIcon className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="切换明暗主题"
+            title="切换明暗主题"
+            onClick={() => void toggleTheme()}
+          >
+            {settings.theme === 'dark' ? (
+              <Sun className="h-3.5 w-3.5" />
+            ) : (
+              <Moon className="h-3.5 w-3.5" />
+            )}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="打开设置与审核台"
+            title="在独立页面弹窗打开设置、批量审核与同步"
+            className="relative"
+            onClick={openFullPageSettings}
+          >
+            <Settings className="h-3.5 w-3.5" />
+            {stats.reviewAiCount > 0 && (
+              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-500" />
+            )}
+          </Button>
+        </div>
+      </header>
+
+      {/* 搜索与快捷筛选区 */}
+      <div className="space-y-2 border-b border-slate-200/70 bg-white px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+            <Input
+              aria-label="搜索收藏"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜标题、AI 摘要、标签、作者…"
+              className="pl-8 pr-7"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <Button
+            variant={fullTextSearch ? 'primary' : 'outline'}
+            size="sm"
+            title="开启后按需解压离线快照参与全文检索"
+            onClick={() => setFullTextSearch(!fullTextSearch)}
+          >
+            <FileSearch className="h-3.5 w-3.5" />
+            全文
+          </Button>
+        </div>
+
+        {/* 文件夹胶囊横向滚动 */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+          <button
+            type="button"
+            onClick={() => setSelectedFolderId('all')}
+            className={cn(
+              'shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium transition cursor-pointer',
+              selectedFolderId === 'all'
+                ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300',
+            )}
+          >
+            全部 ({bookmarks.length})
+          </button>
+
+          {folders.map((folder) => {
+            const count = folderCounts.get(folder.id) ?? 0;
+            const active = selectedFolderId === folder.id;
+            return (
+              <button
+                key={folder.id}
+                type="button"
+                onClick={() => setSelectedFolderId(folder.id)}
+                className={cn(
+                  'shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium transition cursor-pointer',
+                  active
+                    ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300',
+                )}
+              >
+                {folder.name} ({count})
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            aria-label="新建分类"
+            onClick={() => setCreatingFolder((v) => !v)}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-dashed border-slate-300 px-2 py-1 text-[11px] text-slate-500 hover:border-teal-600 hover:text-teal-700 dark:border-slate-700 dark:text-slate-400 cursor-pointer"
+          >
+            <FolderPlus className="h-3 w-3" />
+            新建
+          </button>
+        </div>
+
+        {creatingFolder && (
+          <div className="flex items-center gap-1.5">
+            <Input
+              autoFocus
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleCreateFolder();
+                if (e.key === 'Escape') setCreatingFolder(false);
+              }}
+              placeholder="输入新分类名称后回车…"
+            />
+            <Button variant="primary" size="sm" onClick={() => void handleCreateFolder()}>
+              创建
+            </Button>
+          </div>
+        )}
+
+        {/* 二级状态筛选与当前标签 */}
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+          <div className="flex items-center gap-1">
+            {(['all', 'unread', 'read'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setReadFilter(mode)}
+                className={cn(
+                  'rounded-md px-1.5 py-0.5 transition cursor-pointer',
+                  readFilter === mode
+                    ? 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900'
+                    : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800',
+                )}
+              >
+                {mode === 'all' ? '全部状态' : mode === 'unread' ? '未读' : '已读'}
+              </button>
+            ))}
+
+            <button
+              type="button"
+              data-testid="sidepanel-starred-filter"
+              onClick={() => setStarredOnly(!starredOnly)}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium transition cursor-pointer',
+                starredOnly
+                  ? 'bg-amber-500 text-white'
+                  : 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300',
+              )}
+            >
+              <Star className={cn('h-3 w-3', starredOnly ? 'fill-white' : 'fill-amber-400')} />
+              星标 ({stats.starredCount})
+            </button>
+
+            {stats.reviewAiCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setAiFilter(aiFilter === 'review' ? 'all' : 'review')}
+                className={cn(
+                  'rounded-md px-1.5 py-0.5 font-medium transition cursor-pointer',
+                  aiFilter === 'review'
+                    ? 'bg-amber-500 text-white'
+                    : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
+                )}
+              >
+                待审核 ({stats.reviewAiCount})
+              </button>
+            )}
+          </div>
+
+          {(selectedTag ||
+            selectedFolderId !== 'all' ||
+            readFilter !== 'all' ||
+            aiFilter !== 'all' ||
+            starredOnly) && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+            >
+              {selectedTag ? `清除 #${selectedTag}` : '重置筛选'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 临时状态条 */}
+      {statusBanner && (
+        <div className="border-b border-teal-500/20 bg-teal-50 px-3 py-1.5 text-[11px] text-teal-800 dark:bg-teal-500/15 dark:text-teal-200">
+          {statusBanner}
+        </div>
+      )}
+
+      {/* 虚拟滚动卡片区 */}
+      <main className="min-h-0 flex-1">
+        <VirtualBookmarkList
+          bookmarks={filteredBookmarks}
+          foldersMap={foldersMap}
+          onOpenSnapshot={(id) => setActiveSnapshotBookmarkId(id)}
+          onToggleRead={(b) => void handleToggleRead(b)}
+          onToggleStar={(b) => void handleToggleStar(b)}
+          onReclassify={(id) => void handleReclassify(id)}
+          onDelete={(id) => void handleDelete(id)}
+          onTagClick={(tag) => setSelectedTag(selectedTag === tag ? null : tag)}
+          onOpenOptions={openFullPageSettings}
+        />
+      </main>
+
+      {/* 底栏空间与批量整理 */}
+      <footer className="flex items-center justify-between border-t border-slate-200/80 bg-white px-3 py-2 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+        <span>
+          快照 {stats.snapshotCount} 份 · 压缩占用 {formatBytes(stats.snapshotCompressedBytes)}
+        </span>
+        <Button variant="ghost" size="xs" onClick={() => void handleBatchClassifyInbox()}>
+          <Sparkles className="h-3 w-3 text-teal-600 dark:text-teal-400" />
+          批量整理
+        </Button>
+      </footer>
+
+      {/* 离线快照抽屉 */}
+      <SnapshotViewer
+        bookmark={activeSnapshotBookmark}
+        hideImages={!settings.showSnapshotImages}
+        onClose={() => setActiveSnapshotBookmarkId(null)}
+      />
+
+      {/* 全局命令面板 */}
+      <CommandSearch
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        bookmarks={bookmarks}
+        folders={folders}
+        onSelectBookmark={(b) => {
+          if (b.hasSnapshot) {
+            setActiveSnapshotBookmarkId(b.id);
+          } else {
+            window.open(b.url, '_blank', 'noopener,noreferrer');
+          }
+        }}
+        onSelectFolder={(folderId) => setSelectedFolderId(folderId)}
+        onOpenStarredView={() => setStarredOnly(true)}
+        onOpenOptions={openFullPageSettings}
+      />
+    </div>
+  );
+}

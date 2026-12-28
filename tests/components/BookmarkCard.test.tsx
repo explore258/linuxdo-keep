@@ -1,0 +1,86 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import type { BookmarkRecord, FolderRecord } from '@/types';
+import { BookmarkCard } from '@/ui/components/BookmarkCard';
+
+const sampleFolder: FolderRecord = {
+  id: 'deals',
+  name: '羊毛福利',
+  order: 4,
+  createdAt: 1,
+};
+
+const sampleBookmark: BookmarkRecord = {
+  id: '200102:14',
+  topicId: 200102,
+  postNumber: 14,
+  url: 'https://linux.do/t/free-gpu/200102/14',
+  title: '年末免费 GPU 额度汇总',
+  author: 'deal_hunter',
+  discourseCategory: '福利羊毛',
+  discourseTags: ['gpu'],
+  folderId: 'deals',
+  tags: ['GPU', '免费额度'],
+  summary: '14楼补充本月截止的 50 美元体验金领取入口。',
+  contentType: 'deal',
+  timeliness: 'time-sensitive',
+  extractedLinks: [{ label: '官方活动页', url: 'https://example.com/gpu' }],
+  aiStatus: 'done',
+  readStatus: 'unread',
+  aliveStatus: 'deleted',
+  hasSnapshot: true,
+  snapshotSizeBytes: 2048,
+  createdAt: Date.now() - 120_000,
+  updatedAt: Date.now(),
+};
+
+describe('BookmarkCard 组件渲染与交互', () => {
+  it('正确渲染标题、摘要、楼层、限时、404 徽标并触发所有回调', async () => {
+    const user = userEvent.setup();
+    const onOpenSnapshot = vi.fn();
+    const onToggleRead = vi.fn();
+    const onToggleStar = vi.fn();
+    const onReclassify = vi.fn();
+    const onDelete = vi.fn();
+    const onTagClick = vi.fn();
+
+    render(
+      <BookmarkCard
+        bookmark={sampleBookmark}
+        folder={sampleFolder}
+        onOpenSnapshot={onOpenSnapshot}
+        onToggleRead={onToggleRead}
+        onToggleStar={onToggleStar}
+        onReclassify={onReclassify}
+        onDelete={onDelete}
+        onTagClick={onTagClick}
+      />,
+    );
+
+    expect(screen.getByText('年末免费 GPU 额度汇总')).toBeInTheDocument();
+    expect(screen.getByText('#14楼')).toBeInTheDocument();
+    expect(screen.getByText('限时')).toBeInTheDocument();
+    expect(screen.getByText('404 已删')).toBeInTheDocument();
+    expect(screen.getByText('羊毛福利')).toBeInTheDocument();
+    expect(screen.getByText('官方活动页')).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText('查看离线快照'));
+    expect(onOpenSnapshot).toHaveBeenCalledWith('200102:14');
+
+    await user.click(screen.getByLabelText('加星标'));
+    expect(onToggleStar).toHaveBeenCalledWith(sampleBookmark);
+
+    await user.click(screen.getByLabelText('标记为已读'));
+    expect(onToggleRead).toHaveBeenCalledWith(sampleBookmark);
+
+    await user.click(screen.getByLabelText('重新 AI 分类'));
+    expect(onReclassify).toHaveBeenCalledWith('200102:14');
+
+    await user.click(screen.getByText('#GPU'));
+    expect(onTagClick).toHaveBeenCalledWith('GPU');
+
+    await user.click(screen.getByLabelText('删除收藏'));
+    expect(onDelete).toHaveBeenCalledWith('200102:14');
+  });
+});

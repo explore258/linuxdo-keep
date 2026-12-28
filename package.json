@@ -1,0 +1,82 @@
+{
+  "name": "linuxdo-keep",
+  "version": "0.6.1",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.4.1",
+  "license": "MIT",
+  "author": "explore258",
+  "description": "DoKeep — 面向 Linux.do 的本地优先离线留档与 AI 约束式分类浏览器扩展",
+  "homepage": "https://github.com/explore258/linuxdo-keep#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/explore258/linuxdo-keep.git"
+  },
+  "bugs": {
+    "url": "https://github.com/explore258/linuxdo-keep/issues"
+  },
+  "keywords": [
+    "linuxdo",
+    "discourse",
+    "browser-extension",
+    "chrome-extension",
+    "firefox-extension",
+    "bookmarks",
+    "offline-snapshot",
+    "ai",
+    "wxt"
+  ],
+  "scripts": {
+    "dev": "wxt",
+    "dev:firefox": "wxt -b firefox",
+    "build": "wxt build",
+    "build:firefox": "wxt build -b firefox",
+    "zip": "wxt zip",
+    "zip:firefox": "wxt zip -b firefox",
+    "postinstall": "wxt prepare",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check src tests",
+    "lint:fix": "biome check --write src tests",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:e2e": "wxt build && playwright test",
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm test:e2e"
+  },
+  "dependencies": {
+    "@tanstack/react-virtual": "^3.15.4",
+    "@webext-core/messaging": "^4.0.2",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
+    "dexie": "^4.4.7",
+    "dexie-react-hooks": "^4.4.0",
+    "lucide-react": "^1.96.0",
+    "minisearch": "^7.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@playwright/test": "^1.66.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "@wxt-dev/module-react": "^1.2.2",
+    "fake-indexeddb": "^6.2.9",
+    "happy-dom": "^21.0.4",
+    "msw": "^3.0.13",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wxt": "^0.21.5"
+  }
+}
