@@ -340,17 +340,17 @@ export function BulkActionBar({
         </div>
       )}
 
-      {/* 吸底主操作按钮行 */}
-      <div className="flex items-center justify-between gap-1 px-2.5 py-2">
+      {/* 吸底主操作按钮行（等宽网格布局，确保 320~370px 窄栏下比例协调、文案完整） */}
+      <div className="px-2.5 py-2">
         {mode === 'trash' ? (
-          <>
+          <div className="grid grid-cols-2 gap-2">
             <Button
               data-testid="bulk-restore-btn"
               variant="primary"
               size="sm"
               disabled={busy}
               onClick={() => void onRestore()}
-              className="flex-1"
+              className="w-full"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               恢复所选 ({count})
@@ -361,67 +361,69 @@ export function BulkActionBar({
               size="sm"
               disabled={busy}
               onClick={() => togglePanel('confirmPermDelete')}
-              className="flex-1"
+              className="w-full"
             >
               <Trash2 className="h-3.5 w-3.5" />
               永久删除 ({count})
             </Button>
-          </>
+          </div>
         ) : (
-          <>
+          <div className="grid grid-cols-5 gap-1.5">
             <Button
               data-testid="bulk-move-btn"
               variant={panel === 'folder' ? 'primary' : 'outline'}
-              size="xs"
+              size="sm"
               disabled={busy}
               onClick={() => togglePanel('folder')}
               title="批量移动到指定分类"
-              className="flex-1"
+              className="w-full gap-1 px-1 text-[11px] whitespace-nowrap"
             >
-              <FolderInput className="h-3 w-3" />
-              移分类
+              <FolderInput className="h-3 w-3 shrink-0" />
+              分类
             </Button>
             <Button
               data-testid="bulk-tags-btn"
               variant={panel === 'tags' ? 'primary' : 'outline'}
-              size="xs"
+              size="sm"
               disabled={busy}
               onClick={() => togglePanel('tags')}
               title="批量加标签或移除标签"
-              className="flex-1"
+              className="w-full gap-1 px-1 text-[11px] whitespace-nowrap"
             >
-              <Tag className="h-3 w-3" />
+              <Tag className="h-3 w-3 shrink-0" />
               标签
             </Button>
             <Button
               data-testid="bulk-ai-btn"
               variant="outline"
-              size="xs"
+              size="sm"
               disabled={busy}
               onClick={() => {
                 setPanel('none');
                 void onAiClassify();
               }}
               title="将所选帖子加入 AI 审核队列"
+              className="w-full gap-1 px-1 text-[11px] whitespace-nowrap"
             >
-              <Sparkles className="h-3 w-3 text-teal-600 dark:text-teal-400" />
+              <Sparkles className="h-3 w-3 shrink-0 text-teal-600 dark:text-teal-400" />
               AI
             </Button>
             <Button
               data-testid="bulk-more-btn"
               variant={panel === 'more' ? 'primary' : 'outline'}
-              size="xs"
+              size="sm"
               disabled={busy}
               onClick={() => togglePanel('more')}
               title="批量已读/星标与导出 Markdown"
+              className="w-full gap-1 px-1 text-[11px] whitespace-nowrap"
             >
-              <MoreHorizontal className="h-3.5 w-3.5" />
+              <MoreHorizontal className="h-3 w-3 shrink-0" />
               更多
             </Button>
             <Button
               data-testid="bulk-delete-btn"
-              variant="danger"
-              size="xs"
+              variant="outline"
+              size="sm"
               disabled={busy}
               aria-label="批量移入回收站"
               title={`将所选 ${count} 篇移入回收站`}
@@ -429,10 +431,12 @@ export function BulkActionBar({
                 setPanel('none');
                 void onSoftDelete();
               }}
+              className="w-full gap-1 border-rose-200 bg-rose-50/90 px-1 text-[11px] whitespace-nowrap text-rose-600 hover:border-rose-500 hover:bg-rose-600 hover:text-white dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-400 dark:hover:border-rose-500 dark:hover:bg-rose-500 dark:hover:text-white"
             >
-              <Trash2 className="h-3 w-3" />删
+              <Trash2 className="h-3 w-3 shrink-0" />
+              删除
             </Button>
-          </>
+          </div>
         )}
       </div>
     </div>

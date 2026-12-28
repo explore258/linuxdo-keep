@@ -501,6 +501,12 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('vault-item-checkbox')).toHaveCount(2);
     await vaultPage.getByTestId('vault-bulk-select-all').click();
     await expect(vaultPage.getByTestId('bulk-action-bar')).toBeVisible();
+    await expect(vaultPage.getByTestId('bulk-delete-btn')).toHaveText('删除');
+    const moveBox = await vaultPage.getByTestId('bulk-move-btn').boundingBox();
+    const deleteBox = await vaultPage.getByTestId('bulk-delete-btn').boundingBox();
+    expect(moveBox).not.toBeNull();
+    expect(deleteBox).not.toBeNull();
+    expect(Math.abs(moveBox!.width - deleteBox!.width)).toBeLessThan(2);
 
     // 3. 批量加标签 + 批量移标签
     await vaultPage.getByTestId('bulk-tags-btn').click();
