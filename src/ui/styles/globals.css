@@ -52,3 +52,13 @@ body {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* 原地撤销卡片 3 秒倒计时进度条（纯 GPU transform，零布局回流） */
+@keyframes dokeep-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}

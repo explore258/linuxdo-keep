@@ -405,7 +405,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     expect(overlaps).toBe(false);
     await viewer.getByLabel('关闭快照阅读器').click();
 
-    // 3. 大屏中间列表卡片右上角点击删除按钮 → 移入回收站 → 点击顶部「撤销」瞬间恢复
+    // 3. 大屏中间列表卡片右上角点击删除 → 原卡片原地变成 3 秒进度条撤销卡片 → 点「撤销」原地恢复
     const vaultPage = await context.newPage();
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
@@ -416,25 +416,31 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
       .first()
       .getByTestId('vault-item-delete-btn')
       .click();
-    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
-    await expect(vaultPage.getByTestId('nav-trash')).toContainText('1');
-    await expect(vaultPage.getByTestId('vault-undo-delete')).toBeVisible();
-
-    await vaultPage.getByTestId('vault-undo-delete').click();
-    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    await expect(vaultPage.getByTestId('pending-delete-card')).toHaveCount(1);
+    await expect(vaultPage.getByTestId('pending-delete-progress')).toBeVisible();
+    // 撤销前尚未真正落入回收站，卡片留在原位不抖动
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
 
-    // 4. 连续将两篇移入回收站，在回收站视图设置自动清除时间、单条恢复、再一键清空
+    await vaultPage.getByTestId('inline-undo-delete-btn').click();
+    await expect(vaultPage.getByTestId('pending-delete-card')).toHaveCount(0);
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+
+    // 4. 第 1 张卡片等待 3 秒倒计时自动移入回收站；第 2 张卡片点「立即移入」快速进回收站
     await vaultPage
       .getByTestId('vault-list-item')
       .first()
       .getByTestId('vault-item-delete-btn')
       .click();
+    await expect(vaultPage.getByTestId('pending-delete-card')).toHaveCount(1);
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('1', { timeout: 6_000 });
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+
     await vaultPage
       .getByTestId('vault-list-item')
       .first()
       .getByTestId('vault-item-delete-btn')
       .click();
+    await vaultPage.getByTestId('inline-commit-delete-btn').click();
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(0);
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('2');
 

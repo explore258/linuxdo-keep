@@ -2,16 +2,21 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useRef } from 'react';
 import type { BookmarkRecord, FolderRecord } from '@/types';
 import { BookmarkCard, EmptyBookmarksState } from './BookmarkCard';
+import { PendingDeleteCard } from './PendingDeleteCard';
 
 export interface VirtualBookmarkListProps {
   bookmarks: BookmarkRecord[];
   foldersMap: Map<string, FolderRecord>;
+  pendingDeleteIds?: Set<string>;
+  deleteDelayMs?: number;
   onOpenSnapshot: (bookmarkId: string) => void;
   onToggleRead: (bookmark: BookmarkRecord) => void;
   onToggleStar: (bookmark: BookmarkRecord) => void;
   onOpenExternal?: (bookmark: BookmarkRecord) => void;
   onReclassify: (bookmarkId: string) => void;
   onDelete: (bookmarkId: string) => void;
+  onUndoDelete?: (bookmarkId: string) => void;
+  onCommitDeleteNow?: (bookmarkId: string) => void;
   onTagClick: (tag: string) => void;
   onOpenOptions: () => void;
 }
@@ -19,12 +24,16 @@ export interface VirtualBookmarkListProps {
 export function VirtualBookmarkList({
   bookmarks,
   foldersMap,
+  pendingDeleteIds,
+  deleteDelayMs = 3000,
   onOpenSnapshot,
   onToggleRead,
   onToggleStar,
   onOpenExternal,
   onReclassify,
   onDelete,
+  onUndoDelete,
+  onCommitDeleteNow,
   onTagClick,
   onOpenOptions,
 }: VirtualBookmarkListProps) {
@@ -61,6 +70,7 @@ export function VirtualBookmarkList({
         {virtualizer.getVirtualItems().map((virtualRow) => {
           const item = bookmarks[virtualRow.index];
           if (!item) return null;
+          const isPendingDelete = Boolean(pendingDeleteIds?.has(item.id));
           return (
             <div
               key={item.id}
@@ -75,17 +85,26 @@ export function VirtualBookmarkList({
               }}
               className="pb-2.5"
             >
-              <BookmarkCard
-                bookmark={item}
-                folder={foldersMap.get(item.folderId)}
-                onOpenSnapshot={onOpenSnapshot}
-                onToggleRead={onToggleRead}
-                onToggleStar={onToggleStar}
-                onOpenExternal={onOpenExternal}
-                onReclassify={onReclassify}
-                onDelete={onDelete}
-                onTagClick={onTagClick}
-              />
+              {isPendingDelete ? (
+                <PendingDeleteCard
+                  title={item.title}
+                  durationMs={deleteDelayMs}
+                  onUndo={() => onUndoDelete?.(item.id)}
+                  onCommitNow={() => onCommitDeleteNow?.(item.id)}
+                />
+              ) : (
+                <BookmarkCard
+                  bookmark={item}
+                  folder={foldersMap.get(item.folderId)}
+                  onOpenSnapshot={onOpenSnapshot}
+                  onToggleRead={onToggleRead}
+                  onToggleStar={onToggleStar}
+                  onOpenExternal={onOpenExternal}
+                  onReclassify={onReclassify}
+                  onDelete={onDelete}
+                  onTagClick={onTagClick}
+                />
+              )}
             </div>
           );
         })}

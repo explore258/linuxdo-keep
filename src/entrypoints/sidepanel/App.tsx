@@ -4,7 +4,6 @@ import {
   FolderPlus,
   Maximize2,
   Moon,
-  RotateCcw,
   Search,
   Settings,
   Sparkles,
@@ -19,7 +18,6 @@ import {
   createFolder,
   getSnapshotMarkdown,
   purgeExpiredTrash,
-  restoreBookmark,
   softDeleteBookmark,
   toggleBookmarkStar,
   updateBookmarkReadStatus,
@@ -33,6 +31,7 @@ import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { VirtualBookmarkList } from '@/ui/components/VirtualBookmarkList';
+import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
 import {
   useAppSettings,
   useVaultBookmarks,
@@ -73,10 +72,20 @@ export function SidePanelApp() {
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [snapshotsTextMap, setSnapshotsTextMap] = useState<Map<string, string> | undefined>();
-  const [statusBanner, setStatusBanner] = useState<{
-    text: string;
-    undoBookmarkId?: string;
-  } | null>(null);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  const {
+    pendingIds: pendingDeleteIds,
+    delayMs: deleteDelayMs,
+    scheduleDelete,
+    cancelDelete,
+    commitDelete,
+  } = usePendingDeletes({
+    delayMs: 3000,
+    onCommit: async (bookmarkId) => {
+      await softDeleteBookmark(bookmarkId);
+    },
+  });
 
   // 打开侧边栏时按配置天数静默清理过期回收站
   useEffect(() => {
@@ -187,25 +196,15 @@ export function SidePanelApp() {
 
   const handleReclassify = async (bookmarkId: string) => {
     await sendMessage('enqueueAiClassify', { bookmarkIds: [bookmarkId], mode: 'auto' });
-    setStatusBanner({ text: '已加入 AI 分类队列' });
+    setStatusBanner('已加入 AI 分类队列');
     setTimeout(() => setStatusBanner(null), 2200);
   };
 
-  const handleDelete = async (bookmarkId: string) => {
-    await softDeleteBookmark(bookmarkId);
+  const handleDelete = (bookmarkId: string) => {
     if (activeSnapshotBookmarkId === bookmarkId) {
       setActiveSnapshotBookmarkId(null);
     }
-    setStatusBanner({ text: '已移入回收站', undoBookmarkId: bookmarkId });
-    setTimeout(() => {
-      setStatusBanner((curr) => (curr?.undoBookmarkId === bookmarkId ? null : curr));
-    }, 4500);
-  };
-
-  const handleUndoDelete = async (bookmarkId: string) => {
-    await restoreBookmark(bookmarkId);
-    setStatusBanner({ text: '已从回收站恢复' });
-    setTimeout(() => setStatusBanner(null), 2000);
+    scheduleDelete(bookmarkId);
   };
 
   const handleCreateFolder = async () => {
@@ -226,7 +225,7 @@ export function SidePanelApp() {
       )
       .toArray();
     if (targets.length === 0) {
-      setStatusBanner({ text: '当前没有需要分类的待整理收藏' });
+      setStatusBanner('当前没有需要分类的待整理收藏');
       setTimeout(() => setStatusBanner(null), 2200);
       return;
     }
@@ -234,7 +233,7 @@ export function SidePanelApp() {
       bookmarkIds: targets.map((t) => t.id),
       mode: 'review',
     });
-    setStatusBanner({ text: `已排队 ${targets.length} 条进入 AI 分类（可在审核台查看）` });
+    setStatusBanner(`已排队 ${targets.length} 条进入 AI 分类（可在审核台查看）`);
     setTimeout(() => setStatusBanner(null), 3000);
   };
 
@@ -476,24 +475,13 @@ export function SidePanelApp() {
         </div>
       </div>
 
-      {/* 临时状态条（支持软删除一键撤销） */}
+      {/* 临时状态条 */}
       {statusBanner && (
         <div
           data-testid="sidepanel-status-banner"
-          className="flex items-center justify-between gap-2 border-b border-teal-500/20 bg-teal-50 px-3 py-1.5 text-[11px] text-teal-800 dark:bg-teal-500/15 dark:text-teal-200"
+          className="border-b border-teal-500/20 bg-teal-50 px-3 py-1.5 text-[11px] text-teal-800 dark:bg-teal-500/15 dark:text-teal-200"
         >
-          <span>{statusBanner.text}</span>
-          {statusBanner.undoBookmarkId && (
-            <button
-              type="button"
-              data-testid="sidepanel-undo-delete"
-              onClick={() => void handleUndoDelete(statusBanner.undoBookmarkId!)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold text-teal-700 hover:bg-teal-100 dark:text-teal-300 dark:hover:bg-teal-500/20 cursor-pointer"
-            >
-              <RotateCcw className="h-3 w-3" />
-              撤销
-            </button>
-          )}
+          {statusBanner}
         </div>
       )}
 
@@ -502,12 +490,16 @@ export function SidePanelApp() {
         <VirtualBookmarkList
           bookmarks={filteredBookmarks}
           foldersMap={foldersMap}
+          pendingDeleteIds={pendingDeleteIds}
+          deleteDelayMs={deleteDelayMs}
           onOpenSnapshot={(id) => setActiveSnapshotBookmarkId(id)}
           onToggleRead={(b) => void handleToggleRead(b)}
           onToggleStar={(b) => void handleToggleStar(b)}
           onOpenExternal={handleOpenExternal}
           onReclassify={(id) => void handleReclassify(id)}
-          onDelete={(id) => void handleDelete(id)}
+          onDelete={(id) => handleDelete(id)}
+          onUndoDelete={(id) => cancelDelete(id)}
+          onCommitDeleteNow={(id) => commitDelete(id)}
           onTagClick={(tag) => setSelectedTag(selectedTag === tag ? null : tag)}
           onOpenOptions={openFullPageSettings}
         />
@@ -529,7 +521,7 @@ export function SidePanelApp() {
         bookmark={activeSnapshotBookmark}
         hideImages={!settings.showSnapshotImages}
         onOpenExternal={handleOpenExternal}
-        onDelete={(id) => void handleDelete(id)}
+        onDelete={(id) => handleDelete(id)}
         onClose={() => setActiveSnapshotBookmarkId(null)}
       />
 
