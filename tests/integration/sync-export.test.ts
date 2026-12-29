@@ -57,6 +57,47 @@ describe('脱敏导出、冲突合并与 WebDAV/Gist 云同步 (sync-export)', (
   let dbA: VaultDatabase;
   let dbB: VaultDatabase;
 
+  it('旧库对象标签兼容单条、批量、导出与恢复，读取不会重写记录', async () => {
+    const { bookmark } = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 512,
+        postNumber: 2,
+        author: 'tester',
+        title: '旧数据',
+        url: 'https://linux.do/t/topic/512/2',
+        discourseCategory: '开发',
+        discourseTags: [],
+        snapshotMarkdown: '原正文',
+        note: '我的批注',
+        starred: true,
+      },
+      dbA,
+    );
+    const raw = JSON.parse(
+      JSON.stringify({
+        ...bookmark,
+        discourseTags: [
+          { id: 1, name: '  docker ' },
+          null,
+          { slug: 'linux' },
+          false,
+          {},
+          '原生标签',
+        ],
+      }),
+    );
+    await dbA.bookmarks.put(raw);
+    const clean = { ...bookmark, discourseTags: ['docker', 'linux', '原生标签'] };
+    expect(await dbA.bookmarks.get(bookmark.id)).toEqual(clean);
+    expect(await dbA.bookmarks.bulkGet(['missing', bookmark.id])).toEqual([undefined, clean]);
+    const payload = await buildSanitizedBackupPayload({ db: dbA, includeSnapshots: true });
+    expect(payload.bookmarks).toEqual([clean]);
+    expect(await dbA.bookmarks.toCollection().raw().first()).toEqual(raw);
+    await mergeBackupPayload({ ...payload, bookmarks: [raw] }, dbB);
+    expect(await dbB.bookmarks.toCollection().raw().first()).toEqual(clean);
+    expect(await getSnapshotMarkdown(bookmark.id, dbB)).toBe('原正文');
+  });
+
   it('仅同步元数据时按本机快照修正标记，完整恢复不受书签更新时间限制', async () => {
     const { bookmark } = await upsertBookmarkWithSnapshot(
       {

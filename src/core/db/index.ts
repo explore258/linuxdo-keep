@@ -1,5 +1,6 @@
 import Dexie, { type EntityTable } from 'dexie';
 import type { NativeDiscourseBookmark } from '@/core/discourse/api';
+import { withTagNames } from '@/core/tags/normalize';
 import {
   type AiQueueRecord,
   type BookmarkRecord,
@@ -70,6 +71,8 @@ export class VaultDatabase extends Dexie {
       nativePages: 'id, task',
       nativeIgnored: 'id',
     });
+    // 读取历史记录时兼容对象标签，不升级库版本、不批量改写用户收藏。
+    this.bookmarks.hook('reading', (record) => (record ? withTagNames(record) : record));
   }
 }
 

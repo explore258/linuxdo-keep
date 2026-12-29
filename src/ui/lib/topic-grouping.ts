@@ -38,8 +38,9 @@ function mergeUniqueStrings(lists: string[][]): string[] {
   const result: string[] = [];
   for (const list of lists) {
     for (const raw of list) {
+      if (typeof raw !== 'string' || !raw) continue;
       const key = raw.toLowerCase();
-      if (!raw || seen.has(key)) continue;
+      if (seen.has(key)) continue;
       seen.add(key);
       result.push(raw);
     }

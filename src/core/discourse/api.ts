@@ -1,3 +1,4 @@
+import { readTagNames } from '@/core/tags/normalize';
 import type { AliveStatus } from '@/types';
 import {
   AbortOperationError,
@@ -40,7 +41,7 @@ interface RawBookmarkItem {
   name?: string | null;
   category_id?: number;
   category_name?: string;
-  tags?: string[];
+  tags?: unknown;
   excerpt?: string;
   pinned?: boolean;
   archetype?: string;
@@ -74,7 +75,7 @@ interface RawTopicJson {
   id?: number;
   created_at?: string;
   category_id?: number;
-  tags?: string[];
+  tags?: unknown;
   post_stream?: {
     posts?: RawPostJson[];
   };
@@ -377,7 +378,7 @@ export async function fetchNativeBookmarksPaged(params: {
         author: item.user?.username || '未知作者',
         categoryId: item.category_id,
         discourseCategory: resolvedCategory,
-        discourseTags: Array.isArray(item.tags) ? item.tags : [],
+        discourseTags: readTagNames(item.tags),
         excerpt: cleanBookmarkExcerpt(item.excerpt),
         note: item.name?.trim() || undefined,
         pinned: Boolean(item.pinned),
@@ -532,7 +533,7 @@ export async function fetchPostCookedHtml(params: {
       exactPost.created_at ?? (params.postNumber === 1 ? topic.created_at : undefined),
     ),
     categoryId: topic.category_id,
-    tags: Array.isArray(topic.tags) ? topic.tags : undefined,
+    tags: Array.isArray(topic.tags) ? readTagNames(topic.tags) : undefined,
   };
 }
 

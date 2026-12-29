@@ -1,5 +1,32 @@
 import type { BookmarkRecord } from '@/types';
 
+/** 论坛标签可能是名称字符串或 {name, slug}。不截断原站标签，也不把对象转成 "[object Object]"。 */
+export function readTagNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  if (value.every((t) => typeof t === 'string' && t.length > 0 && t.trim() === t)) return value;
+  const result: string[] = [];
+  for (const tag of value) {
+    const name =
+      typeof tag === 'string'
+        ? tag.trim()
+        : (typeof tag?.name === 'string' ? tag.name.trim() : '') ||
+          (typeof tag?.slug === 'string' ? tag.slug.trim() : '');
+    if (name) result.push(name);
+  }
+  return result;
+}
+
+/** 兼容旧版数据库与外部备份。只修正读出的异常字段，保留其余属性和修改时间。 */
+export function withTagNames<T extends Pick<BookmarkRecord, 'tags' | 'discourseTags'>>(
+  record: T,
+): T {
+  const tags = readTagNames(record.tags);
+  const discourseTags = readTagNames(record.discourseTags);
+  return tags === record.tags && discourseTags === record.discourseTags
+    ? record
+    : { ...record, tags, discourseTags };
+}
+
 export interface TagStat {
   tag: string;
   count: number;

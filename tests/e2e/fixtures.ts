@@ -34,7 +34,7 @@ export interface MockMobileBookmark {
   slug?: string;
   name?: string;
   category_id?: number;
-  tags?: string[];
+  tags?: unknown[];
   excerpt?: string;
   pinned?: boolean;
   user?: { username?: string };
@@ -46,12 +46,14 @@ export interface MockServerHandle {
   llmRequests: Array<{ body: string; auth: string | undefined }>;
   account: { status: number; challenge: boolean; requests: number };
   mobileBookmarks: MockMobileBookmark[];
+  pagination: { pageSize: number };
   close: () => Promise<void>;
 }
 
 async function startMockServer(): Promise<MockServerHandle> {
   const llmRequests: Array<{ body: string; auth: string | undefined }> = [];
   const account = { status: 200, challenge: false, requests: 0 };
+  const pagination = { pageSize: 100 };
   const mobileBookmarks: MockMobileBookmark[] = [
     {
       id: 7001,
@@ -160,14 +162,15 @@ async function startMockServer(): Promise<MockServerHandle> {
 
     if (reqUrl.pathname === '/u/mobile_user/bookmarks.json') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      const start = Number(reqUrl.searchParams.get('page') ?? 0) * 100;
+      const { pageSize } = pagination;
+      const start = Number(reqUrl.searchParams.get('page') ?? 0) * pageSize;
       res.end(
         JSON.stringify({
           user_bookmark_list: {
-            bookmarks: mobileBookmarks.slice(start, start + 100),
+            bookmarks: mobileBookmarks.slice(start, start + pageSize),
             more_bookmarks_url:
-              start + 100 < mobileBookmarks.length
-                ? `/u/mobile_user/bookmarks?page=${(start + 100) / 100}`
+              start + pageSize < mobileBookmarks.length
+                ? `/u/mobile_user/bookmarks?page=${(start + pageSize) / pageSize}`
                 : undefined,
           },
         }),
@@ -260,6 +263,7 @@ async function startMockServer(): Promise<MockServerHandle> {
     llmRequests,
     account,
     mobileBookmarks,
+    pagination,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections();

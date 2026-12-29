@@ -126,6 +126,24 @@ it('忽略记录超过 2000 条仍保留首尾记录', async () => {
   expect(ids).toContain('2001:1');
 });
 
+it('升级前暂存的对象标签在确认导入时转换为名称', async () => {
+  const { opts } = source([[10]]);
+  opts.mode = 'full';
+  await migrate(opts);
+  const page = await db.nativePages.get(`${key}:1`);
+  if (!page?.items[0]) throw Error('未生成扫描缓存');
+  await db.nativePages.put({
+    ...page,
+    items: [
+      { ...page.items[0], discourseTags: JSON.parse('[{"name":"Docker"},{"slug":"linux"},null]') },
+    ],
+  });
+  await migrate({ ...opts, action: 'confirm' });
+  expect((await db.bookmarks.toCollection().raw().first())?.discourseTags).toEqual([
+    'Docker',
+    'linux',
+  ]);
+});
 it('旧版数据库升级后保留批注、星标、快照和待执行 AI 任务', async () => {
   const name = 'native-migration-v2-test';
   const previous = new Dexie(name);
@@ -136,7 +154,12 @@ it('旧版数据库升级后保留批注、星标、快照和待执行 AI 任务
     folders: 'id, &name, order',
     aiQueue: '++id, &bookmarkId, status, updatedAt',
   });
-  const bookmark = { id: '101:2', note: '不要覆盖我', folderId: 'keep', starred: true };
+  const bookmark = {
+    id: '101:2',
+    note: '不要覆盖我',
+    folderId: 'keep',
+    starred: true,
+  };
   await previous.table('bookmarks').put(bookmark);
   await previous.table('folders').put({ id: 'keep', name: '保留' });
   await previous
@@ -146,7 +169,12 @@ it('旧版数据库升级后保留批注、星标、快照和待执行 AI 任务
   previous.close();
   const upgraded = createVaultDb(name);
   try {
-    expect(await upgraded.bookmarks.get(bookmark.id)).toEqual(bookmark);
+    expect(await upgraded.bookmarks.get(bookmark.id)).toEqual({
+      ...bookmark,
+      tags: [],
+      discourseTags: [],
+    });
+    expect(await upgraded.bookmarks.toCollection().raw().first()).toEqual(bookmark);
     expect((await upgraded.folders.get('keep'))?.name).toBe('保留');
     expect((await upgraded.snapshots.get(bookmark.id))?.compressed).toEqual(
       new Uint8Array([1, 2, 3]),

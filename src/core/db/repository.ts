@@ -1,4 +1,10 @@
-import { cleanTagText, computeTagStats, normalizeTags, type TagStat } from '@/core/tags/normalize';
+import {
+  cleanTagText,
+  computeTagStats,
+  normalizeTags,
+  readTagNames,
+  type TagStat,
+} from '@/core/tags/normalize';
 import type {
   AiStatus,
   AiSuggestion,
@@ -52,6 +58,7 @@ export async function upsertBookmarkWithSnapshot(
   await ensureDefaultFolders(db);
 
   const id = makeBookmarkId(input.topicId, input.postNumber);
+  const discourseTags = readTagNames(input.discourseTags);
   const now = Date.now();
   let compressedSnapshot: Uint8Array | null = null;
   let rawCharCount = 0;
@@ -84,8 +91,7 @@ export async function upsertBookmarkWithSnapshot(
           author: input.author || existing.author,
           discourseCategory: input.discourseCategory || existing.discourseCategory,
           isPrivateMessage: existing.isPrivateMessage || input.isPrivateMessage,
-          discourseTags:
-            input.discourseTags.length > 0 ? input.discourseTags : existing.discourseTags,
+          discourseTags: discourseTags.length > 0 ? discourseTags : existing.discourseTags,
           folderId:
             input.folderId ??
             (wasTrashed && existing.folderId === 'inbox' && inheritedFolderId
@@ -105,7 +111,7 @@ export async function upsertBookmarkWithSnapshot(
           title: input.title,
           author: input.author,
           discourseCategory: input.discourseCategory,
-          discourseTags: input.discourseTags,
+          discourseTags,
           folderId: input.folderId ?? inheritedFolderId ?? 'inbox',
           tags: input.tags ?? [],
           summary: input.summary ?? '',
@@ -169,6 +175,7 @@ export async function importNativeBookmarkRecord(
 ): Promise<{ status: 'imported' | 'existing' | 'ignored'; bookmark?: BookmarkRecord }> {
   await ensureDefaultFolders(db);
   const id = makeBookmarkId(input.topicId, input.postNumber);
+  const discourseTags = readTagNames(input.discourseTags);
 
   if (input.ignoredIds?.has(id)) {
     return { status: 'ignored' };
@@ -186,8 +193,8 @@ export async function importNativeBookmarkRecord(
       if (!existing.discourseCategory && input.discourseCategory) {
         patch.discourseCategory = input.discourseCategory;
       }
-      if (existing.discourseTags.length === 0 && input.discourseTags.length > 0) {
-        patch.discourseTags = input.discourseTags;
+      if (existing.discourseTags.length === 0 && discourseTags.length > 0) {
+        patch.discourseTags = discourseTags;
       }
       if (!existing.note && input.note?.trim()) {
         patch.note = input.note.trim();
@@ -213,7 +220,7 @@ export async function importNativeBookmarkRecord(
       title: input.title,
       author: input.author,
       discourseCategory: input.discourseCategory,
-      discourseTags: input.discourseTags,
+      discourseTags,
       folderId: inheritedFolderId ?? 'inbox',
       tags: [],
       summary: input.excerpt?.trim() || '',
@@ -279,7 +286,7 @@ export async function saveBackfilledSnapshot(
       discourseTags:
         existing.discourseTags.length > 0
           ? existing.discourseTags
-          : (extra?.discourseTags ?? existing.discourseTags),
+          : readTagNames(extra?.discourseTags),
       updatedAt: now,
     });
 

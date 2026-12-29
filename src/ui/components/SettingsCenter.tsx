@@ -54,7 +54,6 @@ import type {
   FolderIconKey,
   LocalRule,
   NativeBookmarkSyncConfig,
-  NativeImportProgress,
 } from '@/types';
 import { AiReviewTable } from '@/ui/components/AiReviewTable';
 import { FolderManagerPanel } from '@/ui/components/FolderManagerPanel';
@@ -62,6 +61,7 @@ import { HelpCenterPanel } from '@/ui/components/HelpCenterPanel';
 import { TagManagerPanel } from '@/ui/components/TagManagerPanel';
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
+import { useNativeProgress } from '@/ui/hooks/useNativeProgress';
 import { useAppSettings, useVaultFolders, useVaultLibrary } from '@/ui/hooks/useVaultData';
 import { cn, formatBytes, TRASH_RETENTION_OPTIONS } from '@/ui/lib/utils';
 
@@ -139,7 +139,7 @@ export function SettingsCenter({
   const [detectingUser, setDetectingUser] = useState(false);
   const [importing, setImporting] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
-  const [nativeProgress, setNativeProgress] = useState<NativeImportProgress | null>(null);
+  const nativeProgress = useNativeProgress();
 
   // 将持久化保存的原生书签站点与用户名同步到输入框（仅初始化一次，避免覆盖用户正在键入的内容）
   useEffect(() => {
@@ -153,26 +153,6 @@ export function SettingsCenter({
     settings.nativeSync.baseOrigin,
     settings.nativeSync.username,
   ]);
-
-  // 订阅后台原生书签同步/补抓实时进度（弹窗关闭重开也能恢复实时进度）
-  useEffect(() => {
-    const PROGRESS_KEY = 'dokeep_native_import_progress_v1';
-    void sendMessage('getNativeSyncProgress', undefined)
-      .then((p) => {
-        if (p) setNativeProgress(p);
-      })
-      .catch(() => undefined);
-
-    const onChanged = (changes: Record<string, { newValue?: unknown }>, areaName: string) => {
-      if (areaName !== 'local' || !changes[PROGRESS_KEY]) return;
-      const next = changes[PROGRESS_KEY]?.newValue as NativeImportProgress | undefined;
-      if (next) setNativeProgress(next);
-    };
-    browser.storage?.onChanged?.addListener(onChanged);
-    return () => {
-      browser.storage?.onChanged?.removeListener(onChanged);
-    };
-  }, []);
 
   const taskKey = nativeKey(
     importOrigin.trim() || 'https://linux.do',

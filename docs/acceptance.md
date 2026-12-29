@@ -12,7 +12,7 @@ try {
   $env:DOKEEP_BENCH = '1'
   pnpm exec vitest run tests/integration/native-migration.test.ts tests/unit/topic-grouping.test.ts tests/integration/ai-stress.test.ts
   if ($LASTEXITCODE -ne 0) { throw '聚合或队列测试失败' }
-  pnpm exec playwright test tests/e2e/migration.spec.ts tests/e2e/piggyback.spec.ts tests/e2e/acceptance.spec.ts --output=.output/acceptance
+  pnpm exec playwright test tests/e2e/import-render.spec.ts tests/e2e/migration.spec.ts tests/e2e/piggyback.spec.ts tests/e2e/acceptance.spec.ts --output=.output/acceptance
   if ($LASTEXITCODE -ne 0) { throw '浏览器验收失败' }
 } finally {
   $env:DOKEEP_BENCH = $previous

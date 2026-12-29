@@ -1,6 +1,7 @@
 import { ensureDefaultFolders, type VaultDatabase, vaultDb } from '@/core/db';
 import { getSnapshotMarkdown } from '@/core/db/repository';
 import { sanitizeSettingsForExport } from '@/core/settings/store';
+import { withTagNames } from '@/core/tags/normalize';
 import type { AppSettings, BookmarkRecord, FolderRecord } from '@/types';
 
 export interface VaultBackupPayload {
@@ -132,7 +133,7 @@ export async function mergeBackupPayload(
         folderId !== winner.folderId ||
         isPrivateMessage !== winner.isPrivateMessage
       ) {
-        await db.bookmarks.put({ ...winner, folderId, isPrivateMessage });
+        await db.bookmarks.put(withTagNames({ ...winner, folderId, isPrivateMessage }));
         importedBookmarks++;
       }
     }
