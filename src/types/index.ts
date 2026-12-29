@@ -54,6 +54,10 @@ export interface BookmarkRecord {
   starredAt?: number;
   deletedAt?: number; // 非空表示位于回收站（软删除时间戳）
   remindAt?: number;
+  discoursePostId?: number; // Discourse 原生 post_id，供楼层精准补抓正文快照
+  source?: 'inpage' | 'native-import' | 'native-sync';
+  snapshotBackfillFailed?: boolean; // 404/403 不可补抓时标记，避免重复请求
+  isPrivateMessage?: boolean; // 站内私信类书签，强制套用隐私防线
   hasSnapshot: boolean;
   snapshotSizeBytes: number;
   createdAt: number;
@@ -167,10 +171,50 @@ export interface SyncConfig {
   lastSyncedAt?: number;
 }
 
+export interface NativeBookmarkSyncConfig {
+  baseOrigin: string;
+  username: string;
+  autoSyncEnabled: boolean; // 访问 Linux.do 时低频顺风车单向增量同步
+  cooldownHours: number; // 冷却间隔小时数（6 / 12 / 24，默认 24）
+  fetchFullSnapshots: boolean; // 同步/导入时同时慢速补抓完整离线正文快照
+  maxSnapshotsPerRun: number; // 单次安全补抓正文上限（默认 25）
+  importAsRead: boolean; // 首次全量导入的历史书签默认标为已读（增量新增仍为未读）
+  triggerAiOnSync: boolean; // 新增书签自动排队进 AI 审核台（仅已配模型时生效）
+  lastSyncedAt?: number;
+  lastSyncSummary?: string;
+  ignoredBookmarkIds: string[]; // 永久删除过的源自原生书签的 ID，防止增量同步复活
+}
+
+export interface NativeImportProgress {
+  running: boolean;
+  mode: 'full' | 'incremental' | 'backfill';
+  phase:
+    | 'idle'
+    | 'detecting'
+    | 'categories'
+    | 'listing'
+    | 'snapshots'
+    | 'done'
+    | 'paused'
+    | 'error';
+  message: string;
+  pagesFetched: number;
+  discoveredCount: number;
+  importedCount: number;
+  skippedCount: number;
+  skippedNonPostCount: number;
+  snapshotDone: number;
+  snapshotTotal: number;
+  snapshotFailedCount: number;
+  queuedAiCount: number;
+  updatedAt: number;
+}
+
 export interface AppSettings {
   llm: LlmConfig;
   privacy: PrivacyConfig;
   sync: SyncConfig;
+  nativeSync: NativeBookmarkSyncConfig;
   rules: LocalRule[];
   theme: 'system' | 'light' | 'dark';
   autoClassifyOnSave: boolean;
@@ -295,6 +339,17 @@ export const DEFAULT_SETTINGS: AppSettings = {
     webdavPath: '/dokeep/backup.json',
     gistToken: '',
     gistId: '',
+  },
+  nativeSync: {
+    baseOrigin: 'https://linux.do',
+    username: '',
+    autoSyncEnabled: false,
+    cooldownHours: 24,
+    fetchFullSnapshots: true,
+    maxSnapshotsPerRun: 25,
+    importAsRead: true,
+    triggerAiOnSync: true,
+    ignoredBookmarkIds: [],
   },
   rules: [],
   theme: 'system',

@@ -7,7 +7,7 @@ import {
   updateBookmarkAliveStatus,
   upsertBookmarkWithSnapshot,
 } from '@/core/db/repository';
-import { checkBookmarkAlive, fetchAllNativeBookmarks } from '@/core/discourse/api';
+import { checkBookmarkAlive } from '@/core/discourse/api';
 import { htmlToCleanMarkdown } from '@/core/discourse/markdown';
 import { DiscourseRateLimiter } from '@/core/discourse/rate-limiter';
 import { onMessage } from '@/core/messaging/protocol';
@@ -20,6 +20,14 @@ import {
 } from '@/core/sync/exporter';
 import type { AliveStatus } from '@/types';
 import { defaultAiWorker } from './ai-worker';
+import {
+  getActiveNativeSyncProgress,
+  handleDetectDiscourseUser,
+  handleIngestPiggybackBookmarks,
+  runNativeBookmarkImport,
+  runSnapshotBackfillJob,
+  stopActiveNativeSync,
+} from './native-sync';
 
 export function registerBackgroundHandlers(): void {
   onMessage('saveBookmark', async ({ data }) => {
@@ -92,57 +100,36 @@ export function registerBackgroundHandlers(): void {
   });
 
   onMessage('importNativeBookmarks', async ({ data }) => {
-    const errors: string[] = [];
-    let imported = 0;
-    let skipped = 0;
-    const toQueue: string[] = [];
+    return runNativeBookmarkImport(data);
+  });
 
-    try {
-      const limiter = new DiscourseRateLimiter({ minIntervalMs: 900 });
-      const nativeItems = await fetchAllNativeBookmarks({
-        baseOrigin: data.baseOrigin,
-        username: data.username,
-        limiter,
-      });
+  onMessage('detectDiscourseUser', async ({ data }) => {
+    return handleDetectDiscourseUser(data.baseOrigin);
+  });
 
-      for (const item of nativeItems) {
-        const res = await upsertBookmarkWithSnapshot({
-          topicId: item.topicId,
-          postNumber: item.postNumber,
-          url: item.url,
-          title: item.title,
-          author: item.author,
-          discourseCategory: item.discourseCategory,
-          discourseTags: item.discourseTags,
-          snapshotMarkdown: item.excerpt || undefined,
-          aiStatus: data.triggerAi ? 'pending' : 'skipped',
-          createdAt: item.createdAt,
-        });
+  onMessage('backfillMissingSnapshots', async ({ data }) => {
+    return runSnapshotBackfillJob(data);
+  });
 
-        if (res.duplicated) {
-          skipped++;
-        } else {
-          imported++;
-          if (data.triggerAi) {
-            toQueue.push(res.bookmark.id);
-          }
-        }
-      }
+  onMessage('stopNativeBookmarkSync', () => {
+    return { stopped: stopActiveNativeSync() };
+  });
 
-      if (toQueue.length > 0) {
-        await defaultAiWorker.enqueue(toQueue, 'review');
-        void defaultAiWorker.processAll();
-      }
-    } catch (err) {
-      errors.push((err as Error).message || '导入失败');
-    }
+  onMessage('getNativeSyncProgress', () => {
+    return getActiveNativeSyncProgress();
+  });
 
-    return {
-      imported,
-      skipped,
-      queuedForAi: toQueue.length,
-      errors,
-    };
+  onMessage('getKnownBookmarkIds', async () => {
+    const [{ vaultDb }, settings] = await Promise.all([import('@/core/db'), getSettings()]);
+    const existing = await vaultDb.bookmarks.toArray();
+    const merged = Array.from(
+      new Set([...existing.map((b) => b.id), ...settings.nativeSync.ignoredBookmarkIds]),
+    );
+    return { ids: merged };
+  });
+
+  onMessage('ingestPiggybackBookmarks', async ({ data }) => {
+    return handleIngestPiggybackBookmarks(data);
   });
 
   onMessage('runSync', async ({ data }) => {

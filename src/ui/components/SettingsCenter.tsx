@@ -8,14 +8,18 @@ import {
   HardDrive,
   HelpCircle,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
+  Square,
   Tag,
   Trash2,
   Upload,
+  UserCheck,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { browser } from 'wxt/browser';
 import { vaultDb } from '@/core/db';
 import {
   applyAiSuggestionsBatch,
@@ -32,7 +36,7 @@ import {
   updateFolder,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
-import { patchSettings, saveSettings } from '@/core/settings/store';
+import { appendIgnoredNativeBookmarkIds, patchSettings, saveSettings } from '@/core/settings/store';
 import {
   buildSanitizedBackupPayload,
   exportBookmarksToCsv,
@@ -40,7 +44,15 @@ import {
   mergeBackupPayload,
   type VaultBackupPayload,
 } from '@/core/sync/exporter';
-import type { AiTagMode, AppSettings, BookmarkRecord, FolderIconKey, LocalRule } from '@/types';
+import type {
+  AiTagMode,
+  AppSettings,
+  BookmarkRecord,
+  FolderIconKey,
+  LocalRule,
+  NativeBookmarkSyncConfig,
+  NativeImportProgress,
+} from '@/types';
 import { AiReviewTable } from '@/ui/components/AiReviewTable';
 import { FolderManagerPanel } from '@/ui/components/FolderManagerPanel';
 import { HelpCenterPanel } from '@/ui/components/HelpCenterPanel';
@@ -83,7 +95,7 @@ export function SettingsCenter({
   onSettingsSaved,
 }: SettingsCenterProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabKey>(initialTab);
-  const { settings, setSettings } = useAppSettings();
+  const { settings, setSettings, loaded: settingsLoaded } = useAppSettings();
   const bookmarks = useVaultBookmarks();
   const trashBookmarks = useVaultTrash();
   const folders = useVaultFolders();
@@ -98,8 +110,56 @@ export function SettingsCenter({
 
   const [importOrigin, setImportOrigin] = useState('https://linux.do');
   const [importUsername, setImportUsername] = useState('');
-  const [importWithAi, setImportWithAi] = useState(true);
+  const [nativeFormSynced, setNativeFormSynced] = useState(false);
+  const [detectingUser, setDetectingUser] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [backfilling, setBackfilling] = useState(false);
+  const [nativeProgress, setNativeProgress] = useState<NativeImportProgress | null>(null);
+
+  // 将持久化保存的原生书签站点与用户名同步到输入框（仅初始化一次，避免覆盖用户正在键入的内容）
+  useEffect(() => {
+    if (!settingsLoaded || nativeFormSynced) return;
+    setImportOrigin(settings.nativeSync.baseOrigin || 'https://linux.do');
+    setImportUsername(settings.nativeSync.username || '');
+    setNativeFormSynced(true);
+  }, [
+    settingsLoaded,
+    nativeFormSynced,
+    settings.nativeSync.baseOrigin,
+    settings.nativeSync.username,
+  ]);
+
+  // 订阅后台原生书签同步/补抓实时进度（弹窗关闭重开也能恢复实时进度）
+  useEffect(() => {
+    const PROGRESS_KEY = 'dokeep_native_import_progress_v1';
+    void sendMessage('getNativeSyncProgress', undefined)
+      .then((p) => {
+        if (p) setNativeProgress(p);
+      })
+      .catch(() => undefined);
+
+    const onChanged = (changes: Record<string, { newValue?: unknown }>, areaName: string) => {
+      if (areaName !== 'local' || !changes[PROGRESS_KEY]) return;
+      const next = changes[PROGRESS_KEY]?.newValue as NativeImportProgress | undefined;
+      if (next) setNativeProgress(next);
+    };
+    browser.storage?.onChanged?.addListener(onChanged);
+    return () => {
+      browser.storage?.onChanged?.removeListener(onChanged);
+    };
+  }, []);
+
+  const missingSnapshotCount = useMemo(
+    () =>
+      bookmarks.filter(
+        (b) =>
+          !b.hasSnapshot &&
+          !b.snapshotBackfillFailed &&
+          b.aliveStatus !== 'deleted' &&
+          b.aliveStatus !== 'forbidden',
+      ).length,
+    [bookmarks],
+  );
 
   const [checkingAlive, setCheckingAlive] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -295,28 +355,89 @@ export function SettingsCenter({
     onSettingsSaved?.(next);
   };
 
-  const handleImportNative = async () => {
-    if (!importUsername.trim()) {
-      flash('请输入你在 Linux.do 的用户名');
-      return;
+  const handlePatchNativeSync = async (patch: Partial<NativeBookmarkSyncConfig>) => {
+    const nextNativeSync: NativeBookmarkSyncConfig = {
+      ...settings.nativeSync,
+      ...patch,
+    };
+    const optimistic: AppSettings = {
+      ...settings,
+      nativeSync: nextNativeSync,
+    };
+    setSettings(optimistic);
+    onSettingsSaved?.(optimistic);
+    const saved = await patchSettings({
+      nativeSync: nextNativeSync,
+    });
+    setSettings(saved);
+    onSettingsSaved?.(saved);
+  };
+
+  const handleDetectNativeUser = async () => {
+    setDetectingUser(true);
+    try {
+      const origin = importOrigin.trim() || 'https://linux.do';
+      const res = await sendMessage('detectDiscourseUser', { baseOrigin: origin });
+      if (res.ok && res.username) {
+        setImportUsername(res.username);
+        flash(`已自动识别当前登录账号：@${res.username}`);
+      } else {
+        flash(res.error || '未能自动识别账号，请确认当前浏览器已登录 Linux.do');
+      }
+    } finally {
+      setDetectingUser(false);
     }
+  };
+
+  const handleImportNative = async (mode: 'full' | 'incremental' = 'full') => {
+    const origin = importOrigin.trim() || 'https://linux.do';
+    const username = importUsername.trim();
     setImporting(true);
     try {
       const res = await sendMessage('importNativeBookmarks', {
-        baseOrigin: importOrigin.trim(),
-        username: importUsername.trim(),
-        triggerAi: importWithAi,
+        baseOrigin: origin,
+        username: username || undefined,
+        mode,
+        fetchFullSnapshots: settings.nativeSync.fetchFullSnapshots,
+        maxSnapshots: settings.nativeSync.maxSnapshotsPerRun,
+        importAsRead: settings.nativeSync.importAsRead,
+        triggerAi: settings.nativeSync.triggerAiOnSync,
       });
+      if (res.detectedUsername && !username) {
+        setImportUsername(res.detectedUsername);
+      }
       if (res.errors.length > 0) {
-        flash(`导入部分失败：${res.errors.join('；')}`);
+        flash(`${res.summary}（提示：${res.errors.join('；')}）`);
       } else {
-        flash(
-          `导入完成：新增 ${res.imported} 条，跳过重复 ${res.skipped} 条，已入 AI 审核队列 ${res.queuedForAi} 条`,
-        );
+        flash(res.summary);
       }
     } finally {
       setImporting(false);
     }
+  };
+
+  const handleBackfillSnapshots = async () => {
+    const origin = importOrigin.trim() || settings.nativeSync.baseOrigin || 'https://linux.do';
+    setBackfilling(true);
+    try {
+      const res = await sendMessage('backfillMissingSnapshots', {
+        baseOrigin: origin,
+        maxCount: settings.nativeSync.maxSnapshotsPerRun,
+        triggerAi: settings.nativeSync.triggerAiOnSync,
+      });
+      if (res.errors.length > 0) {
+        flash(`${res.summary}（提示：${res.errors.join('；')}）`);
+      } else {
+        flash(res.summary);
+      }
+    } finally {
+      setBackfilling(false);
+    }
+  };
+
+  const handleStopNativeSync = async () => {
+    await sendMessage('stopNativeBookmarkSync', undefined);
+    flash('已请求安全停止，当前已完成条目均已落库保留');
   };
 
   const handleCheckAlive = async () => {
@@ -409,9 +530,9 @@ export function SettingsCenter({
           chrome?: { runtime?: { getManifest?: () => { version?: string } } };
         }
       ).chrome?.runtime?.getManifest?.();
-      return manifest?.version ?? '1.0.0';
+      return manifest?.version ?? '1.1.0';
     } catch {
-      return '1.0.0';
+      return '1.1.0';
     }
   })();
 
@@ -897,53 +1018,317 @@ export function SettingsCenter({
             </section>
           )}
 
-          {/* Tab 4: 原生书签导入 & 低频存活巡检 */}
+          {/* Tab 6: 原生书签导入、单向增量同步 & 低频存活巡检 */}
           {activeTab === 'import' && (
-            <section className="space-y-5">
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                <h2 className="text-sm font-semibold">导入 Linux.do 原生书签（串行限速防 429）</h2>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  复用浏览器当前登录态，按 900ms 串行节流拉取 `/u/用户名/bookmarks.json`，遇 429
-                  自动指数退避。
-                </p>
+            <section className="space-y-4">
+              {/* 1. 首次全量导入与单向增量同步 */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                      Linux.do 原生书签导入与单向同步
+                    </h2>
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">
+                      纯只读复用当前登录态（1.2~2.6s 拟人串行限速 + Cloudflare/429
+                      自动熔断），自动映射真实板块名以生效隐私防线，手机端书签备注同步转入「个人批注」。
+                    </p>
+                  </div>
+                  <Badge tone="teal">单向只读 · 零风控写操作</Badge>
+                </div>
 
-                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_1fr_auto]">
                   <Input
+                    aria-label="Linux.do 站点地址"
                     value={importOrigin}
                     onChange={(e) => setImportOrigin(e.target.value)}
                     placeholder="https://linux.do"
                   />
                   <Input
                     data-testid="import-username"
+                    aria-label="Linux.do 用户名"
                     value={importUsername}
                     onChange={(e) => setImportUsername(e.target.value)}
-                    placeholder="你的 Linux.do 用户名"
+                    placeholder="Linux.do 用户名（留空可自动识别）"
                   />
+                  <Button
+                    data-testid="detect-discourse-user-btn"
+                    variant="outline"
+                    size="md"
+                    disabled={detectingUser || importing || backfilling}
+                    onClick={() => void handleDetectNativeUser()}
+                  >
+                    <UserCheck className="h-3.5 w-3.5" />
+                    {detectingUser ? '识别中…' : '自动识别账号'}
+                  </Button>
                 </div>
 
-                <label className="mt-3 inline-flex items-center gap-2 text-xs cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={importWithAi}
-                    onChange={(e) => setImportWithAi(e.target.checked)}
-                  />
-                  导入后自动排队进入 AI 批量审核台
-                </label>
+                <div className="mt-3.5 space-y-2 text-xs text-[var(--text-secondary)]">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      data-testid="native-fetch-snapshots-toggle"
+                      type="checkbox"
+                      checked={settings.nativeSync.fetchFullSnapshots}
+                      onChange={(e) =>
+                        void handlePatchNativeSync({ fetchFullSnapshots: e.target.checked })
+                      }
+                    />
+                    <span>
+                      同时慢速补抓完整离线正文快照（单次安全上限{' '}
+                      <strong>{settings.nativeSync.maxSnapshotsPerRun}</strong> 篇，404/403
+                      自动标记失效不丢记录）
+                    </span>
+                  </label>
 
-                <div className="mt-4">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      data-testid="native-import-as-read-toggle"
+                      type="checkbox"
+                      checked={settings.nativeSync.importAsRead}
+                      onChange={(e) =>
+                        void handlePatchNativeSync({ importAsRead: e.target.checked })
+                      }
+                    />
+                    <span>
+                      首次全量导入的历史书签默认标为「已读」（避免淹没未读待看；增量同步的新增手机书签始终标为未读）
+                    </span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      data-testid="native-trigger-ai-toggle"
+                      type="checkbox"
+                      checked={settings.nativeSync.triggerAiOnSync}
+                      onChange={(e) =>
+                        void handlePatchNativeSync({ triggerAiOnSync: e.target.checked })
+                      }
+                    />
+                    <span>
+                      新增书签自动排队进入 AI
+                      审核台（遵循前置规则与隐私板块脱敏，绝不自动乱建新分类）
+                    </span>
+                  </label>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center gap-2">
                   <Button
+                    data-testid="sync-native-incremental-btn"
                     variant="primary"
-                    disabled={importing}
-                    onClick={() => void handleImportNative()}
+                    size="md"
+                    disabled={importing || backfilling || Boolean(nativeProgress?.running)}
+                    onClick={() => void handleImportNative('incremental')}
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5', importing && 'animate-spin')} />
+                    {importing ? '同步中…' : '增量同步新增'}
+                  </Button>
+
+                  <Button
+                    data-testid="import-native-full-btn"
+                    variant="outline"
+                    size="md"
+                    disabled={importing || backfilling || Boolean(nativeProgress?.running)}
+                    onClick={() => void handleImportNative('full')}
                   >
                     {importing ? '限速导入中…' : '开始导入原生书签'}
                   </Button>
+
+                  {(importing || backfilling || nativeProgress?.running) && (
+                    <Button
+                      data-testid="stop-native-sync-btn"
+                      variant="danger"
+                      size="md"
+                      onClick={() => void handleStopNativeSync()}
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                      安全停止
+                    </Button>
+                  )}
+                </div>
+
+                {/* 实时进度与统计反馈卡片 */}
+                {nativeProgress && nativeProgress.phase !== 'idle' && (
+                  <div
+                    data-testid="native-import-progress"
+                    className={cn(
+                      'mt-4 rounded-xl border p-3 text-xs',
+                      nativeProgress.phase === 'error'
+                        ? 'border-rose-300/70 bg-rose-50/70 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'
+                        : nativeProgress.phase === 'paused'
+                          ? 'border-amber-300/70 bg-amber-50/70 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]',
+                    )}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {nativeProgress.message}
+                      </span>
+                      <Badge
+                        tone={
+                          nativeProgress.running
+                            ? 'teal'
+                            : nativeProgress.phase === 'done'
+                              ? 'emerald'
+                              : nativeProgress.phase === 'paused'
+                                ? 'amber'
+                                : 'rose'
+                        }
+                      >
+                        {nativeProgress.running
+                          ? '进行中'
+                          : nativeProgress.phase === 'done'
+                            ? '已完成'
+                            : nativeProgress.phase === 'paused'
+                              ? '已安全暂停'
+                              : '异常'}
+                      </Badge>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] opacity-80">
+                      {nativeProgress.pagesFetched > 0 && (
+                        <span>已翻 {nativeProgress.pagesFetched} 页</span>
+                      )}
+                      {nativeProgress.mode !== 'backfill' && (
+                        <>
+                          <span>新增 {nativeProgress.importedCount} 篇</span>
+                          <span>跳过已有 {nativeProgress.skippedCount} 篇</span>
+                        </>
+                      )}
+                      {nativeProgress.skippedNonPostCount > 0 && (
+                        <span>跳过非帖子 {nativeProgress.skippedNonPostCount} 条</span>
+                      )}
+                      {nativeProgress.snapshotTotal > 0 && (
+                        <span>
+                          快照进度{' '}
+                          {nativeProgress.snapshotDone + nativeProgress.snapshotFailedCount} /{' '}
+                          {nativeProgress.snapshotTotal}
+                        </span>
+                      )}
+                      {nativeProgress.snapshotFailedCount > 0 && (
+                        <span>失效/无权限 {nativeProgress.snapshotFailedCount} 篇</span>
+                      )}
+                    </div>
+                    {nativeProgress.snapshotTotal > 0 && (
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round(
+                                ((nativeProgress.snapshotDone +
+                                  nativeProgress.snapshotFailedCount) /
+                                  nativeProgress.snapshotTotal) *
+                                  100,
+                              ),
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 缺失完整离线快照分批安全补抓提示条 */}
+                {missingSnapshotCount > 0 && (
+                  <div
+                    data-testid="backfill-snapshots-card"
+                    className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 text-[var(--text-secondary)]">
+                      当前有{' '}
+                      <strong className="text-[var(--text-primary)]">{missingSnapshotCount}</strong>{' '}
+                      篇有效收藏仅有摘要，尚未抓取完整正文快照（404/无权限帖子已自动跳过）。
+                    </div>
+                    <Button
+                      data-testid="backfill-snapshots-btn"
+                      variant="outline"
+                      size="xs"
+                      disabled={backfilling || importing || Boolean(nativeProgress?.running)}
+                      onClick={() => void handleBackfillSnapshots()}
+                    >
+                      <RefreshCw className={cn('h-3 w-3', backfilling && 'animate-spin')} />
+                      {backfilling
+                        ? '正在慢速补抓…'
+                        : `慢速补抓下一批（最多 ${settings.nativeSync.maxSnapshotsPerRun} 篇）`}
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. 手机端单向「顺风车自动增量同步」配置 */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                      手机端单向「顺风车自动同步」
+                    </h2>
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">
+                      不做后台定时轮询；仅当你电脑打开 Linux.do
+                      页面且超过冷却周期时，借当前已过盾会话静默检查第 1 页新增（连续命中 3
+                      条老书签立即早停，绝不复活回收站或已永久删除的条目）。
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <label className="inline-flex items-center gap-2 font-medium text-[var(--text-primary)] cursor-pointer">
+                    <input
+                      data-testid="native-autosync-toggle"
+                      type="checkbox"
+                      checked={settings.nativeSync.autoSyncEnabled}
+                      onChange={(e) =>
+                        void handlePatchNativeSync({ autoSyncEnabled: e.target.checked })
+                      }
+                    />
+                    <span>开启访问 Linux.do 时自动静默增量同步</span>
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-[var(--text-muted)]">冷却周期</span>
+                    <select
+                      data-testid="native-sync-cooldown-select"
+                      aria-label="顺风车自动同步冷却周期"
+                      value={settings.nativeSync.cooldownHours}
+                      disabled={!settings.nativeSync.autoSyncEnabled}
+                      onChange={(e) =>
+                        void handlePatchNativeSync({ cooldownHours: Number(e.target.value) })
+                      }
+                      className="h-7 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)] disabled:opacity-50"
+                    >
+                      <option value={24}>每 24 小时一次（推荐低频）</option>
+                      <option value={12}>每 12 小时一次</option>
+                      <option value={6}>每 6 小时一次</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3 text-[11px] text-[var(--text-muted)]">
+                  <span>
+                    {settings.nativeSync.lastSyncedAt
+                      ? `最近同步：${new Date(settings.nativeSync.lastSyncedAt).toLocaleString('zh-CN')}${settings.nativeSync.lastSyncSummary ? ` · ${settings.nativeSync.lastSyncSummary}` : ''}`
+                      : '尚未执行过原生书签同步'}
+                  </span>
+
+                  {settings.nativeSync.ignoredBookmarkIds.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="reset-ignored-native-btn"
+                      onClick={async () => {
+                        await handlePatchNativeSync({ ignoredBookmarkIds: [] });
+                        flash('已重置防复活忽略名单，下次同步将允许重新导入此前永久删除的原生书签');
+                      }}
+                      className="text-[var(--accent-text)] hover:underline cursor-pointer"
+                    >
+                      已忽略 {settings.nativeSync.ignoredBookmarkIds.length} 条已删书签 · 重置
+                    </button>
+                  )}
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                <h2 className="text-sm font-semibold">低频失效帖子巡检</h2>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {/* 3. 低频失效帖子巡检 */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  低频失效帖子巡检
+                </h2>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
                   每次最多低频巡检最近 20 条收藏，自动标记 404 已删与 403
                   无权限状态，保护离线快照价值。
                 </p>
@@ -1054,6 +1439,9 @@ export function SettingsCenter({
                       size="xs"
                       onClick={async () => {
                         const res = await emptyTrash();
+                        if (res.deletedNativeIds && res.deletedNativeIds.length > 0) {
+                          await appendIgnoredNativeBookmarkIds(res.deletedNativeIds);
+                        }
                         flash(
                           `已一键清空回收站：永久删除 ${res.deletedCount} 篇收藏，释放快照 ${formatBytes(res.freedSnapshotBytes)}`,
                         );

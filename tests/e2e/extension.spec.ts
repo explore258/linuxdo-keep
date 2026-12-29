@@ -131,7 +131,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await originInput.fill(mockServer.origin);
     await optionsPage.getByTestId('import-username').fill('tester');
     await optionsPage.getByRole('button', { name: '开始导入原生书签' }).click();
-    await expect(optionsPage.getByTestId('options-notice')).toContainText('新增 3 条');
+    await expect(optionsPage.getByTestId('options-notice')).toContainText('新增 3 篇');
 
     // 3.3 切到 AI 审核台等待全部 3 条导入书签完成 Mock LLM 分类后一键全部通过
     await optionsPage.getByTestId('tab-review').click();
@@ -768,5 +768,157 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(helpPanel).toContainText('Alt + Shift + V');
     await helpPanel.getByRole('button', { name: /去管理分类与图标/ }).click();
     await expect(vaultPage.getByTestId('folder-manager-panel')).toBeVisible();
+  });
+
+  test('v1.1.0 原生书签导入与单向增量同步闭环：自动识别账号、板块映射、分批补抓正文、404 兜底、删后防复活与顺风车自动同步', async ({
+    context,
+    extensionId,
+    mockServer,
+  }) => {
+    const vaultPage = await context.newPage();
+    await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
+    await vaultPage.getByTestId('vault-open-settings-btn').click();
+    await vaultPage.getByTestId('tab-import').click();
+
+    // 1. 填入本地 mockServer 地址并点击「自动识别账号」
+    await vaultPage.getByLabel('Linux.do 站点地址').fill(mockServer.origin);
+    await vaultPage.getByTestId('detect-discourse-user-btn').click();
+    await expect(vaultPage.getByTestId('import-username')).toHaveValue('tester');
+
+    // 2. 切换为 mobile_user，先关闭自动补抓验证「快速元数据导入 + 后续分批补抓完整快照」
+    await vaultPage.getByTestId('import-username').fill('mobile_user');
+    await vaultPage.getByTestId('native-fetch-snapshots-toggle').uncheck();
+    await vaultPage.getByTestId('import-native-full-btn').click();
+
+    await expect(vaultPage.getByTestId('native-import-progress')).toContainText('新增 2 篇');
+    await expect(vaultPage.getByTestId('native-import-progress')).toContainText('跳过非帖子 1 条');
+    await expect(vaultPage.getByTestId('backfill-snapshots-card')).toContainText('2 篇有效收藏');
+
+    // 3. 点击「慢速补抓下一批」：存活帖抓回完整正文快照，404 帖保留元数据并标记失效不丢记录
+    await vaultPage.getByTestId('backfill-snapshots-btn').click();
+    await expect(vaultPage.getByTestId('native-import-progress')).toContainText('成功 1 份');
+    await expect(vaultPage.getByTestId('native-import-progress')).toContainText('失效/无权限 1 篇');
+    await expect(vaultPage.getByTestId('backfill-snapshots-card')).toBeHidden();
+
+    // 4. 关闭弹窗检查导入完整性：真实板块名「开发调优」、手机备注转「个人批注」、历史全量导入默认已读、完整正文快照
+    await vaultPage.keyboard.press('Escape');
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    await expect(vaultPage.getByTestId('nav-unread')).toContainText('0');
+    await expect(vaultPage.getByTestId('nav-broken')).toContainText('1');
+
+    const reader = vaultPage.getByTestId('vault-reader-pane');
+    await expect(reader).toContainText('原板块：开发调优');
+    await expect(reader).toContainText('补抓完整离线正文 #910001');
+    await expect(vaultPage.getByTestId('reader-note-input')).toHaveValue('回家电脑照着改端口');
+
+    // 5. 将已失效帖移入回收站并永久删除（进入防复活忽略名单）
+    await vaultPage.getByTestId('nav-broken').click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+    await vaultPage
+      .getByTestId('vault-list-item')
+      .first()
+      .getByTestId('vault-item-delete-btn')
+      .click();
+    await vaultPage.getByTestId('inline-commit-delete-btn').click();
+    await vaultPage.getByTestId('nav-trash').click();
+    await vaultPage
+      .getByTestId('vault-list-item')
+      .first()
+      .getByTestId('vault-item-perm-delete-btn')
+      .click();
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+
+    // 6. 模拟手机端新收藏 1 篇帖子，回大屏开启正文补抓并点「同步原站」：新增贴进「未读待看」且已删帖绝不复活
+    mockServer.mobileBookmarks.unshift({
+      id: 7004,
+      topic_id: 901003,
+      bookmarkable_type: 'Post',
+      bookmarkable_id: 910003,
+      linked_post_number: 1,
+      title: '手机端刚收藏的 Docker 网络调优',
+      slug: 'mobile-new-docker',
+      name: '周末实操',
+      category_id: 4,
+      tags: ['docker'],
+      excerpt: '手机新书签摘要',
+      user: { username: 'mobile_fan' },
+      created_at: '2026-12-29T10:00:00.000Z',
+    });
+
+    await vaultPage.getByTestId('vault-open-settings-btn').click();
+    await vaultPage.getByTestId('tab-import').click();
+    await vaultPage.getByTestId('native-fetch-snapshots-toggle').check();
+    await expect(vaultPage.getByTestId('reset-ignored-native-btn')).toContainText('已忽略 1 条');
+    await vaultPage.getByTestId('sync-native-incremental-btn').click();
+    await expect(vaultPage.getByTestId('native-import-progress')).toContainText('新增 1 篇');
+    await expect(vaultPage.getByTestId('native-import-progress')).toContainText(
+      '补抓完整快照 1 份',
+    );
+
+    // 开启顺风车自动同步并将 lastSyncedAt 回调到 25 小时前，准备验收页面访问自动静默同步
+    await vaultPage.getByTestId('native-autosync-toggle').check();
+    await vaultPage.keyboard.press('Escape');
+
+    await vaultPage.getByTestId('nav-all').click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    await expect(vaultPage.getByTestId('nav-unread')).toContainText('1');
+
+    // 7. 模拟手机端再次新收藏 1 篇帖子 + 冷却到期 → 仅打开一下帖子页，顺风车静默自动拉取入库！
+    mockServer.mobileBookmarks.unshift({
+      id: 7005,
+      topic_id: 901004,
+      bookmarkable_type: 'Post',
+      bookmarkable_id: 910004,
+      linked_post_number: 1,
+      title: '顺风车静默自动同步的新书签',
+      slug: 'piggyback-auto-post',
+      category_id: 4,
+      tags: ['auto'],
+      excerpt: '顺风车摘要',
+      user: { username: 'mobile_fan' },
+      created_at: '2026-12-29T11:00:00.000Z',
+    });
+
+    await vaultPage.evaluate(async () => {
+      const chromeStorage = (
+        globalThis as unknown as {
+          chrome: {
+            storage: {
+              local: {
+                get: (
+                  key: string,
+                  cb: (res: Record<string, Record<string, unknown>>) => void,
+                ) => void;
+                set: (items: Record<string, unknown>, cb: () => void) => void;
+              };
+            };
+          };
+        }
+      ).chrome.storage.local;
+      await new Promise<void>((resolve) => {
+        chromeStorage.get('dokeep_settings_v1', (res) => {
+          const cur = res.dokeep_settings_v1 || {};
+          const prevNative = (cur.nativeSync as Record<string, unknown> | undefined) || {};
+          chromeStorage.set(
+            {
+              dokeep_settings_v1: {
+                ...cur,
+                nativeSync: {
+                  ...prevNative,
+                  lastSyncedAt: Date.now() - 25 * 3600 * 1000,
+                },
+              },
+              dokeep_piggyback_lock_v1: 0,
+            },
+            () => resolve(),
+          );
+        });
+      });
+    });
+
+    const forumPage = await context.newPage();
+    await forumPage.goto(`${mockServer.origin}/t/topic/123456`);
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(3, { timeout: 10_000 });
+    await expect(vaultPage.getByTestId('nav-unread')).toContainText('2');
   });
 });

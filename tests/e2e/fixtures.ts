@@ -24,14 +24,69 @@ const LLM_FIXTURES = JSON.parse(
   fs.readFileSync(path.resolve(import.meta.dirname, '../fixtures/llm-responses.json'), 'utf-8'),
 ) as { valid: unknown; newFolderLowConfidence: unknown };
 
+export interface MockMobileBookmark {
+  id: number;
+  topic_id?: number;
+  bookmarkable_type?: string;
+  bookmarkable_id?: number;
+  linked_post_number?: number;
+  title?: string;
+  slug?: string;
+  name?: string;
+  category_id?: number;
+  tags?: string[];
+  excerpt?: string;
+  pinned?: boolean;
+  user?: { username?: string };
+  created_at?: string;
+}
+
 export interface MockServerHandle {
   origin: string;
   llmRequests: Array<{ body: string; auth: string | undefined }>;
+  mobileBookmarks: MockMobileBookmark[];
   close: () => Promise<void>;
 }
 
 async function startMockServer(): Promise<MockServerHandle> {
   const llmRequests: Array<{ body: string; auth: string | undefined }> = [];
+  const mobileBookmarks: MockMobileBookmark[] = [
+    {
+      id: 7001,
+      topic_id: 901001,
+      bookmarkable_type: 'Post',
+      bookmarkable_id: 910001,
+      linked_post_number: 1,
+      title: '手机 App 收藏的 Caddy 反代实战',
+      slug: 'caddy-mobile-guide',
+      name: '回家电脑照着改端口',
+      category_id: 4,
+      tags: ['caddy', 'nginx'],
+      excerpt: '手机端摘要：使用 Caddy 自动签发 HTTPS 证书&hellip;',
+      user: { username: 'net_pro' },
+      created_at: '2026-12-20T09:00:00.000Z',
+    },
+    {
+      id: 7002,
+      topic_id: 901002,
+      bookmarkable_type: 'Post',
+      bookmarkable_id: 910404,
+      linked_post_number: 1,
+      title: '已失效的旧活动贴（测试 404 兜底）',
+      slug: 'expired-404-post',
+      category_id: 11,
+      tags: ['羊毛'],
+      excerpt: '虽然原帖已删，但摘要依然保留。',
+      user: { username: 'old_author' },
+      created_at: '2026-12-19T08:00:00.000Z',
+    },
+    {
+      id: 7003,
+      bookmarkable_type: 'ChatMessage',
+      bookmarkable_id: 999999,
+      title: '非帖子聊天消息书签',
+    },
+  ];
 
   const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
@@ -64,11 +119,56 @@ async function startMockServer(): Promise<MockServerHandle> {
       return;
     }
 
+    if (reqUrl.pathname === '/session/current.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ current_user: { username: 'tester' } }));
+      return;
+    }
+
+    if (reqUrl.pathname === '/site.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          categories: [
+            { id: 4, name: '开发调优' },
+            { id: 11, name: '羊毛福利' },
+            { id: 99, name: '深海' },
+          ],
+        }),
+      );
+      return;
+    }
+
     if (reqUrl.pathname === '/u/tester/bookmarks.json') {
       const page = reqUrl.searchParams.get('page');
       const payload = page === '1' ? BOOKMARKS_FIXTURES.page1 : BOOKMARKS_FIXTURES.page0;
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(payload));
+      return;
+    }
+
+    if (reqUrl.pathname === '/u/mobile_user/bookmarks.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ user_bookmark_list: { bookmarks: mobileBookmarks } }));
+      return;
+    }
+
+    if (reqUrl.pathname === '/posts/910404.json') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+
+    if (/^\/posts\/\d+\.json$/.test(reqUrl.pathname)) {
+      const postId = Number(reqUrl.pathname.match(/\/posts\/(\d+)\.json/)?.[1] ?? 1);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          id: postId,
+          post_number: 1,
+          cooked: `<h2>补抓完整离线正文 #${postId}</h2><p>这是通过 /posts/${postId}.json 精准抓回的完整正文内容。</p><pre><code class="lang-bash">caddy reload --config Caddyfile</code></pre>`,
+        }),
+      );
       return;
     }
 
@@ -78,9 +178,25 @@ async function startMockServer(): Promise<MockServerHandle> {
       return;
     }
 
-    if (/^\/t\/\d+\.json$/.test(reqUrl.pathname)) {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ id: 1 }));
+    if (/^\/t\/(\d+)(?:\/(\d+))?\.json$/.test(reqUrl.pathname)) {
+      const m = reqUrl.pathname.match(/^\/t\/(\d+)(?:\/(\d+))?\.json$/);
+      const topicId = Number(m?.[1] ?? 1);
+      const postNumber = Number(m?.[2] ?? 1);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          id: topicId,
+          post_stream: {
+            posts: [
+              {
+                id: topicId * 10 + postNumber,
+                post_number: postNumber,
+                cooked: `<p>话题 #${topicId} 第 #${postNumber} 楼完整正文快照内容。</p>`,
+              },
+            ],
+          },
+        }),
+      );
       return;
     }
 
@@ -113,6 +229,7 @@ async function startMockServer(): Promise<MockServerHandle> {
   return {
     origin: `http://127.0.0.1:${address.port}`,
     llmRequests,
+    mobileBookmarks,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections();

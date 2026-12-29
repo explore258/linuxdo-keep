@@ -1,4 +1,5 @@
 import { scanAndInjectButtons } from './injector';
+import { schedulePiggybackSync } from './piggyback-sync';
 
 export default defineContentScript({
   matches: ['https://linux.do/*', 'http://127.0.0.1/*', 'http://localhost/*'],
@@ -14,8 +15,9 @@ export default defineContentScript({
       }, 150);
     };
 
-    // 初次扫描
+    // 初次扫描 + 若开启低频顺风车单向同步，在页面空闲后静默检查手机端新增书签
     scheduleScan();
+    schedulePiggybackSync();
 
     // 监听 Discourse Ember/Glimmer SPA 路由变更与无限滚动新楼层加载
     const observer = new MutationObserver(() => {

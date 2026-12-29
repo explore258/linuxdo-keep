@@ -28,6 +28,11 @@ export interface UpsertBookmarkInput {
   folderId?: string;
   tags?: string[];
   summary?: string;
+  note?: string;
+  readStatus?: ReadStatus;
+  discoursePostId?: number;
+  source?: 'inpage' | 'native-import' | 'native-sync';
+  isPrivateMessage?: boolean;
   aiStatus?: AiStatus;
   starred?: boolean;
   createdAt?: number;
@@ -90,14 +95,18 @@ export async function upsertBookmarkWithSnapshot(
           folderId: input.folderId ?? 'inbox',
           tags: input.tags ?? [],
           summary: input.summary ?? '',
+          note: input.note?.trim() || undefined,
           contentType: 'other',
           timeliness: 'evergreen',
           extractedLinks: [],
           aiStatus: input.aiStatus ?? 'pending',
-          readStatus: 'unread',
+          readStatus: input.readStatus ?? 'unread',
           aliveStatus: 'alive',
           starred: input.starred ?? false,
           starredAt: input.starred ? now : undefined,
+          discoursePostId: input.discoursePostId,
+          source: input.source ?? 'inpage',
+          isPrivateMessage: input.isPrivateMessage,
           hasSnapshot: Boolean(compressedSnapshot),
           snapshotSizeBytes: snapshotBytes,
           createdAt: input.createdAt ?? now,
@@ -120,15 +129,178 @@ export async function upsertBookmarkWithSnapshot(
   });
 }
 
-/** 永久彻底删除单条收藏（级联删除快照与 AI 队列任务） */
+/** 原生书签导入/增量同步专用幂等写入：绝不复活回收站内条目，绝不覆盖用户已整理的目录/标签/批注 */
+export async function importNativeBookmarkRecord(
+  input: {
+    topicId: number;
+    postNumber: number;
+    postId?: number;
+    url: string;
+    title: string;
+    author: string;
+    discourseCategory: string;
+    discourseTags: string[];
+    excerpt?: string;
+    note?: string;
+    readStatus: ReadStatus;
+    source: 'native-import' | 'native-sync';
+    isPrivateMessage?: boolean;
+    aiStatus: AiStatus;
+    createdAt: number;
+    ignoredIds?: Set<string>;
+  },
+  db: VaultDatabase = vaultDb,
+): Promise<{ status: 'imported' | 'existing' | 'ignored'; bookmark?: BookmarkRecord }> {
+  await ensureDefaultFolders(db);
+  const id = makeBookmarkId(input.topicId, input.postNumber);
+
+  if (input.ignoredIds?.has(id)) {
+    return { status: 'ignored' };
+  }
+
+  const now = Date.now();
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const existing = await db.bookmarks.get(id);
+    if (existing) {
+      // 仅对缺失的元数据做无损补齐（不复活回收站、不改用户分类/标签/已读/手写批注）
+      const patch: Partial<BookmarkRecord> = {};
+      if (!existing.discoursePostId && input.postId) patch.discoursePostId = input.postId;
+      if (!existing.discourseCategory && input.discourseCategory) {
+        patch.discourseCategory = input.discourseCategory;
+      }
+      if (existing.discourseTags.length === 0 && input.discourseTags.length > 0) {
+        patch.discourseTags = input.discourseTags;
+      }
+      if (!existing.note && input.note?.trim()) {
+        patch.note = input.note.trim();
+      }
+      if (Object.keys(patch).length > 0) {
+        await db.bookmarks.update(id, patch);
+        return { status: 'existing', bookmark: { ...existing, ...patch } };
+      }
+      return { status: 'existing', bookmark: existing };
+    }
+
+    const record: BookmarkRecord = {
+      id,
+      topicId: input.topicId,
+      postNumber: input.postNumber,
+      discoursePostId: input.postId,
+      url: input.url,
+      title: input.title,
+      author: input.author,
+      discourseCategory: input.discourseCategory,
+      discourseTags: input.discourseTags,
+      folderId: 'inbox',
+      tags: [],
+      summary: input.excerpt?.trim() || '',
+      note: input.note?.trim() || undefined,
+      contentType: 'other',
+      timeliness: 'evergreen',
+      extractedLinks: [],
+      aiStatus: input.aiStatus,
+      readStatus: input.readStatus,
+      aliveStatus: 'alive',
+      starred: false,
+      source: input.source,
+      isPrivateMessage: input.isPrivateMessage,
+      hasSnapshot: false,
+      snapshotSizeBytes: 0,
+      createdAt: input.createdAt,
+      updatedAt: now,
+    };
+    await db.bookmarks.put(record);
+    return { status: 'imported', bookmark: record };
+  });
+}
+
+/** 为已导入书签保存慢速补抓回来的完整离线 Markdown 快照（冷表压缩落盘） */
+export async function saveBackfilledSnapshot(
+  bookmarkId: string,
+  snapshotMarkdown: string,
+  extra?: { discourseCategory?: string; discourseTags?: string[]; postId?: number },
+  db: VaultDatabase = vaultDb,
+): Promise<{ snapshotBytes: number } | null> {
+  const cleaned = snapshotMarkdown.trim();
+  if (!cleaned) return null;
+  const compressed = await compressText(cleaned);
+  const now = Date.now();
+
+  return db.transaction('rw', [db.bookmarks, db.snapshots], async () => {
+    const existing = await db.bookmarks.get(bookmarkId);
+    if (!existing) return null;
+
+    await db.snapshots.put({
+      bookmarkId,
+      format: 'md-gzip',
+      compressed,
+      rawCharCount: cleaned.length,
+      capturedAt: now,
+    });
+
+    await db.bookmarks.update(bookmarkId, {
+      hasSnapshot: true,
+      snapshotSizeBytes: compressed.byteLength,
+      snapshotBackfillFailed: false,
+      aliveStatus: 'alive',
+      lastCheckedAt: now,
+      discoursePostId: existing.discoursePostId ?? extra?.postId,
+      discourseCategory: existing.discourseCategory || extra?.discourseCategory || '',
+      discourseTags:
+        existing.discourseTags.length > 0
+          ? existing.discourseTags
+          : (extra?.discourseTags ?? existing.discourseTags),
+      updatedAt: now,
+    });
+
+    return { snapshotBytes: compressed.byteLength };
+  });
+}
+
+/** 补抓正文时遇到 404/403：保留元数据与摘要，标记失效并跳过后续重复请求 */
+export async function markSnapshotBackfillUnavailable(
+  bookmarkId: string,
+  aliveStatus: 'deleted' | 'forbidden',
+  db: VaultDatabase = vaultDb,
+): Promise<void> {
+  const now = Date.now();
+  await db.bookmarks.update(bookmarkId, {
+    aliveStatus,
+    snapshotBackfillFailed: true,
+    lastCheckedAt: now,
+    updatedAt: now,
+  });
+}
+
+/** 查询所有待补抓完整离线快照的活跃收藏（按收藏时间倒序，自动跳过已标记 404/403 不可抓项） */
+export async function getBookmarksNeedingSnapshotBackfill(
+  limit?: number,
+  db: VaultDatabase = vaultDb,
+): Promise<BookmarkRecord[]> {
+  const all = await db.bookmarks.orderBy('createdAt').reverse().toArray();
+  const candidates = all.filter(
+    (b) =>
+      !b.deletedAt &&
+      !b.hasSnapshot &&
+      !b.snapshotBackfillFailed &&
+      b.aliveStatus !== 'deleted' &&
+      b.aliveStatus !== 'forbidden',
+  );
+  return typeof limit === 'number' && limit > 0 ? candidates.slice(0, limit) : candidates;
+}
+
+/** 永久彻底删除单条收藏（级联删除快照与 AI 队列任务，返回是否源自原生书签供防复活记录） */
 export async function deleteBookmark(
   bookmarkId: string,
   db: VaultDatabase = vaultDb,
-): Promise<void> {
-  await db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
+): Promise<{ wasNative: boolean }> {
+  return db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
+    const existing = await db.bookmarks.get(bookmarkId);
+    const wasNative = existing?.source === 'native-import' || existing?.source === 'native-sync';
     await db.bookmarks.delete(bookmarkId);
     await db.snapshots.delete(bookmarkId);
     await db.aiQueue.where('bookmarkId').equals(bookmarkId).delete();
+    return { wasNative };
   });
 }
 
@@ -182,11 +354,14 @@ export async function permanentlyDeleteBookmarksBatch(
       return { deletedCount: 0, freedSnapshotBytes: 0 };
     }
     const ids = records.map((b) => b.id);
+    const deletedNativeIds = records
+      .filter((b) => b.source === 'native-import' || b.source === 'native-sync')
+      .map((b) => b.id);
     const freedSnapshotBytes = records.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
     await db.bookmarks.bulkDelete(ids);
     await db.snapshots.bulkDelete(ids);
     await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
-    return { deletedCount: ids.length, freedSnapshotBytes };
+    return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
   });
 }
 
@@ -340,6 +515,7 @@ export async function restoreBookmarksBatch(
 export interface TrashPurgeResult {
   deletedCount: number;
   freedSnapshotBytes: number;
+  deletedNativeIds?: string[];
 }
 
 /** 一键清空回收站（单事务彻底删除回收站内全部记录及离线快照） */
@@ -347,14 +523,17 @@ export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurg
   return db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
     const trashed = await db.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
     if (trashed.length === 0) {
-      return { deletedCount: 0, freedSnapshotBytes: 0 };
+      return { deletedCount: 0, freedSnapshotBytes: 0, deletedNativeIds: [] };
     }
     const ids = trashed.map((b) => b.id);
+    const deletedNativeIds = trashed
+      .filter((b) => b.source === 'native-import' || b.source === 'native-sync')
+      .map((b) => b.id);
     const freedSnapshotBytes = trashed.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
     await db.bookmarks.bulkDelete(ids);
     await db.snapshots.bulkDelete(ids);
     await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
-    return { deletedCount: ids.length, freedSnapshotBytes };
+    return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
   });
 }
 
@@ -365,7 +544,7 @@ export async function purgeExpiredTrash(
   now = Date.now(),
 ): Promise<TrashPurgeResult> {
   if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
-    return { deletedCount: 0, freedSnapshotBytes: 0 };
+    return { deletedCount: 0, freedSnapshotBytes: 0, deletedNativeIds: [] };
   }
   const cutoff = now - retentionDays * 86_400_000;
   return db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
@@ -373,14 +552,17 @@ export async function purgeExpiredTrash(
       .filter((b) => typeof b.deletedAt === 'number' && b.deletedAt <= cutoff)
       .toArray();
     if (expired.length === 0) {
-      return { deletedCount: 0, freedSnapshotBytes: 0 };
+      return { deletedCount: 0, freedSnapshotBytes: 0, deletedNativeIds: [] };
     }
     const ids = expired.map((b) => b.id);
+    const deletedNativeIds = expired
+      .filter((b) => b.source === 'native-import' || b.source === 'native-sync')
+      .map((b) => b.id);
     const freedSnapshotBytes = expired.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
     await db.bookmarks.bulkDelete(ids);
     await db.snapshots.bulkDelete(ids);
     await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
-    return { deletedCount: ids.length, freedSnapshotBytes };
+    return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
   });
 }
 

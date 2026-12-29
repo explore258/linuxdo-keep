@@ -11,10 +11,13 @@ import {
   deleteTagsFromAllBookmarks,
   dismissAiSuggestionsBatch,
   emptyTrash,
+  getBookmarksNeedingSnapshotBackfill,
   getSnapshotMarkdown,
   getStorageStats,
   getTopicBookmarkStatuses,
+  importNativeBookmarkRecord,
   markAllBookmarksRead,
+  markSnapshotBackfillUnavailable,
   mergeOrDeleteFolder,
   moveBookmarksFolderBatch,
   permanentlyDeleteBookmarksBatch,
@@ -23,6 +26,7 @@ import {
   reorderFolders,
   restoreBookmark,
   restoreBookmarksBatch,
+  saveBackfilledSnapshot,
   softDeleteBookmark,
   softDeleteBookmarksBatch,
   toggleBookmarkStar,
@@ -594,6 +598,112 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
     expect(cleaned.deletedIds).toEqual([fB.id]);
     expect(await db.folders.get(fB.id)).toBeUndefined();
     expect(await db.folders.get('guides')).toBeDefined();
+  });
+
+  it('原生书签幂等导入、回收站与永久删除防复活、缺失快照分批补抓与失效跳过', async () => {
+    // 1. 首次导入带手机备注与真实板块名，初始 hasSnapshot 为 false
+    const imported = await importNativeBookmarkRecord(
+      {
+        topicId: 810,
+        postNumber: 1,
+        postId: 81001,
+        url: 'https://linux.do/t/topic/810',
+        title: '手机导入测试帖',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: ['linux'],
+        excerpt: '简短预览摘要',
+        note: '手机端随手记的备注',
+        readStatus: 'read',
+        source: 'native-import',
+        aiStatus: 'skipped',
+        createdAt: 1700000000000,
+      },
+      db,
+    );
+    expect(imported.status).toBe('imported');
+    expect(imported.bookmark?.hasSnapshot).toBe(false);
+    expect(imported.bookmark?.note).toBe('手机端随手记的备注');
+    expect(imported.bookmark?.readStatus).toBe('read');
+
+    // 待补抓清单包含 810:1
+    expect((await getBookmarksNeedingSnapshotBackfill(10, db)).map((b) => b.id)).toEqual(['810:1']);
+
+    // 2. 补抓完整正文快照后 hasSnapshot 变为 true，并移出待补抓清单
+    const saved = await saveBackfilledSnapshot(
+      '810:1',
+      '## 完整离线正文\n\n含代码块与步骤。',
+      undefined,
+      db,
+    );
+    expect(saved?.snapshotBytes).toBeGreaterThan(0);
+    expect(await getSnapshotMarkdown('810:1', db)).toContain('完整离线正文');
+    expect(await getBookmarksNeedingSnapshotBackfill(10, db)).toHaveLength(0);
+
+    // 3. 移入回收站后再次增量导入：绝不复活回收站记录
+    await softDeleteBookmark('810:1', db);
+    const repeatWhileTrashed = await importNativeBookmarkRecord(
+      {
+        topicId: 810,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/810',
+        title: '手机导入测试帖',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        readStatus: 'unread',
+        source: 'native-sync',
+        aiStatus: 'skipped',
+        createdAt: 1700000000000,
+      },
+      db,
+    );
+    expect(repeatWhileTrashed.status).toBe('existing');
+    expect((await db.bookmarks.get('810:1'))?.deletedAt).toBeTypeOf('number');
+
+    // 4. 永久删除返回 wasNative=true；进入 ignoredIds 后后续增量同步彻底忽略不复活
+    const delRes = await deleteBookmark('810:1', db);
+    expect(delRes.wasNative).toBe(true);
+    const ignoredRes = await importNativeBookmarkRecord(
+      {
+        topicId: 810,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/810',
+        title: '手机导入测试帖',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        readStatus: 'unread',
+        source: 'native-sync',
+        aiStatus: 'skipped',
+        createdAt: 1700000000000,
+        ignoredIds: new Set(['810:1']),
+      },
+      db,
+    );
+    expect(ignoredRes.status).toBe('ignored');
+    expect(await db.bookmarks.get('810:1')).toBeUndefined();
+
+    // 5. 404 不可补抓项标记失效后不再出现在待补抓清单
+    await importNativeBookmarkRecord(
+      {
+        topicId: 811,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/811',
+        title: '已失效老帖',
+        author: 'bob',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        readStatus: 'read',
+        source: 'native-import',
+        aiStatus: 'skipped',
+        createdAt: 1700000001000,
+      },
+      db,
+    );
+    await markSnapshotBackfillUnavailable('811:1', 'deleted', db);
+    expect((await db.bookmarks.get('811:1'))?.aliveStatus).toBe('deleted');
+    expect(await getBookmarksNeedingSnapshotBackfill(10, db)).toHaveLength(0);
   });
 
   it('【性能压测】5,000 条热表收藏读取与中文全文检索保持毫秒级响应', async () => {

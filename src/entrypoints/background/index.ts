@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser';
 import { ensureDefaultFolders } from '@/core/db';
 import { purgeExpiredTrash } from '@/core/db/repository';
-import { getSettings } from '@/core/settings/store';
+import { appendIgnoredNativeBookmarkIds, getSettings } from '@/core/settings/store';
 import { defaultAiWorker } from './ai-worker';
 import { registerBackgroundHandlers } from './handlers';
 
@@ -10,7 +10,12 @@ export default defineBackground(() => {
 
   void ensureDefaultFolders();
   void getSettings()
-    .then((settings) => purgeExpiredTrash(settings.trashRetentionDays))
+    .then(async (settings) => {
+      const purged = await purgeExpiredTrash(settings.trashRetentionDays);
+      if (purged.deletedNativeIds && purged.deletedNativeIds.length > 0) {
+        await appendIgnoredNativeBookmarkIds(purged.deletedNativeIds);
+      }
+    })
     .catch(() => undefined);
   void defaultAiWorker.processAll();
 

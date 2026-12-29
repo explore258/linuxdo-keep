@@ -2,8 +2,20 @@
 import { HttpResponse, http } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { checkBookmarkAlive, fetchAllNativeBookmarks } from '@/core/discourse/api';
-import { DiscourseRateLimiter } from '@/core/discourse/rate-limiter';
+import {
+  checkBookmarkAlive,
+  cleanBookmarkExcerpt,
+  detectCurrentDiscourseUser,
+  fetchAllNativeBookmarks,
+  fetchCategoryMap,
+  fetchNativeBookmarksPaged,
+  fetchPostCookedHtml,
+} from '@/core/discourse/api';
+import {
+  CloudflareChallengeError,
+  DiscourseRateLimiter,
+  RateLimitPauseError,
+} from '@/core/discourse/rate-limiter';
 import bookmarksFixtures from '../fixtures/bookmarks-api.json';
 
 let page1Attempts = 0;
@@ -27,6 +39,46 @@ const server = setupServer(
   http.get('https://mock-linux.do/t/200.json', () => HttpResponse.json({ id: 200 })),
   http.get('https://mock-linux.do/t/404.json', () => new HttpResponse(null, { status: 404 })),
   http.get('https://mock-linux.do/t/403.json', () => new HttpResponse(null, { status: 403 })),
+  http.get('https://mock-linux.do/session/current.json', () =>
+    HttpResponse.json({ current_user: { username: 'edge_user' } }),
+  ),
+  http.get('https://mock-linux.do/site.json', () =>
+    HttpResponse.json({
+      categories: [
+        { id: 4, name: '开发调优' },
+        { id: 99, name: '深海' },
+      ],
+    }),
+  ),
+  http.get('https://mock-linux.do/posts/9001.json', () =>
+    HttpResponse.json({
+      id: 9001,
+      topic_id: 3001,
+      post_number: 5,
+      cooked: '<p>精准第 5 楼完整正文</p><pre><code>echo ok</code></pre>',
+    }),
+  ),
+  http.get('https://mock-linux.do/posts/9404.json', () => new HttpResponse(null, { status: 404 })),
+  http.get('https://mock-linux.do/posts/9403.json', () =>
+    HttpResponse.json({ errors: ['无权查看此话题'] }, { status: 403 }),
+  ),
+  http.get(
+    'https://mock-linux.do/posts/9503.json',
+    () =>
+      new HttpResponse('<html><title>Just a moment...</title></html>', {
+        status: 403,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+  ),
+  http.get('https://mock-linux.do/t/3002/14.json', () =>
+    HttpResponse.json({
+      id: 3002,
+      post_stream: {
+        // 故意仅包含 1 楼（模拟第 14 楼已被删），验证绝不拿主楼顶替
+        posts: [{ id: 100, post_number: 1, cooked: '<p>主楼内容</p>' }],
+      },
+    }),
+  ),
 );
 
 describe('Discourse 原生书签分页导入与存活巡检 (discourse-import)', () => {
@@ -73,5 +125,177 @@ describe('Discourse 原生书签分页导入与存活巡检 (discourse-import)',
     expect(
       await checkBookmarkAlive({ url: 'https://mock-linux.do/t/topic/403', topicId: 403, limiter }),
     ).toBe('forbidden');
+  });
+
+  it('自动识别账号、板块名映射、跳过非帖子书签、置顶安全增量早停与 HTML 摘要清洗', async () => {
+    let page1Requested = false;
+    server.use(
+      http.get('https://mock-linux.do/u/edge_user/bookmarks.json', ({ request }) => {
+        const page = new URL(request.url).searchParams.get('page');
+        if (page === '1') {
+          page1Requested = true;
+          return HttpResponse.json({ user_bookmark_list: { bookmarks: [] } });
+        }
+        return HttpResponse.json({
+          user_bookmark_list: {
+            more_bookmarks_url: '/u/edge_user/bookmarks.json?page=1',
+            bookmarks: [
+              // 置顶老书签不计入早停计数
+              {
+                id: 1,
+                topic_id: 500,
+                bookmarkable_type: 'Post',
+                bookmarkable_id: 5001,
+                linked_post_number: 1,
+                title: '置顶老帖',
+                pinned: true,
+                category_id: 4,
+              },
+              // 聊天消息书签应被跳过
+              {
+                id: 2,
+                bookmarkable_type: 'ChatMessage',
+                bookmarkable_id: 8888,
+                title: '群聊消息',
+              },
+              // 真正的新增手机书签（带备注、私信标识与 HTML 摘要）
+              {
+                id: 3,
+                topic_id: 501,
+                bookmarkable_type: 'Post',
+                bookmarkable_id: 5010,
+                linked_post_number: 3,
+                title: '手机端新增收藏',
+                name: '回去电脑配环境',
+                category_id: 99,
+                archetype: 'private_message',
+                excerpt: '<p>Hello &amp; <b>world</b>&hellip;</p>',
+                tags: ['docker'],
+                user: { username: 'alice' },
+              },
+              // 连续 3 条已存在非置顶书签 → 触发增量早停，不再拉取 page=1
+              { id: 4, topic_id: 502, linked_post_number: 1, title: '老帖 A', category_id: 4 },
+              { id: 5, topic_id: 503, linked_post_number: 1, title: '老帖 B', category_id: 4 },
+              { id: 6, topic_id: 504, linked_post_number: 1, title: '老帖 C', category_id: 4 },
+            ],
+          },
+        });
+      }),
+    );
+
+    const limiter = new DiscourseRateLimiter({ minIntervalMs: 0, sleepFn: async () => undefined });
+    const detected = await detectCurrentDiscourseUser({ baseOrigin: 'https://mock-linux.do' });
+    expect(detected.username).toBe('edge_user');
+
+    const catMap = await fetchCategoryMap({ baseOrigin: 'https://mock-linux.do', limiter });
+    expect(catMap.get(4)).toBe('开发调优');
+    expect(catMap.get(99)).toBe('深海');
+
+    const res = await fetchNativeBookmarksPaged({
+      baseOrigin: 'https://mock-linux.do',
+      username: 'edge_user',
+      mode: 'incremental',
+      categoryMap: catMap,
+      existingIds: new Set(['500:1', '502:1', '503:1', '504:1']),
+      consecutiveHitStopCount: 3,
+      limiter,
+    });
+
+    expect(res.hitEarlyStop).toBe(true);
+    expect(page1Requested).toBe(false);
+    expect(res.skippedNonPostCount).toBe(1);
+    const fresh = res.items.find((i) => i.topicId === 501);
+    expect(fresh?.postId).toBe(5010);
+    expect(fresh?.discourseCategory).toBe('深海');
+    expect(fresh?.note).toBe('回去电脑配环境');
+    expect(fresh?.isPrivateMessage).toBe(true);
+    expect(fresh?.excerpt).toBe('Hello & world…');
+    expect(cleanBookmarkExcerpt('A<br>B &lt;tag&gt;')).toBe('A B <tag>');
+  });
+
+  it('正文补抓精准区分 200 正文、404 删帖、楼层缺失、JSON 403 无权限、Cloudflare HTML 403 与连续 429 熔断', async () => {
+    const limiter = new DiscourseRateLimiter({
+      minIntervalMs: 0,
+      maxConsecutiveRateLimits: 2,
+      sleepFn: async () => undefined,
+    });
+
+    const ok = await fetchPostCookedHtml({
+      baseOrigin: 'https://mock-linux.do',
+      topicId: 3001,
+      postNumber: 5,
+      postId: 9001,
+      limiter,
+    });
+    expect(ok.status).toBe('ok');
+    if (ok.status === 'ok') {
+      expect(ok.cookedHtml).toContain('精准第 5 楼完整正文');
+    }
+
+    expect(
+      (
+        await fetchPostCookedHtml({
+          baseOrigin: 'https://mock-linux.do',
+          topicId: 3001,
+          postNumber: 1,
+          postId: 9404,
+          limiter,
+        })
+      ).status,
+    ).toBe('deleted');
+
+    // 第 14 楼已删但主楼仍在：返回 deleted，绝不拿主楼顶替
+    expect(
+      (
+        await fetchPostCookedHtml({
+          baseOrigin: 'https://mock-linux.do',
+          topicId: 3002,
+          postNumber: 14,
+          limiter,
+        })
+      ).status,
+    ).toBe('deleted');
+
+    // Discourse JSON 403：返回单帖 forbidden，不抛风控异常
+    expect(
+      (
+        await fetchPostCookedHtml({
+          baseOrigin: 'https://mock-linux.do',
+          topicId: 3001,
+          postNumber: 1,
+          postId: 9403,
+          limiter,
+        })
+      ).status,
+    ).toBe('forbidden');
+
+    // Cloudflare HTML 403：直接抛出 CloudflareChallengeError 触发硬熔断
+    await expect(
+      fetchPostCookedHtml({
+        baseOrigin: 'https://mock-linux.do',
+        topicId: 3001,
+        postNumber: 1,
+        postId: 9503,
+        limiter,
+      }),
+    ).rejects.toBeInstanceOf(CloudflareChallengeError);
+
+    // 连续 2 次 429 触发 RateLimitPauseError 安全暂停
+    server.use(
+      http.get(
+        'https://mock-linux.do/posts/9429.json',
+        () =>
+          new HttpResponse('Too Many Requests', { status: 429, headers: { 'Retry-After': '0' } }),
+      ),
+    );
+    await expect(
+      fetchPostCookedHtml({
+        baseOrigin: 'https://mock-linux.do',
+        topicId: 3001,
+        postNumber: 1,
+        postId: 9429,
+        limiter,
+      }),
+    ).rejects.toBeInstanceOf(RateLimitPauseError);
   });
 });

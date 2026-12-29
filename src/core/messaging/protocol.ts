@@ -1,5 +1,5 @@
 import { defineExtensionMessaging } from '@webext-core/messaging';
-import type { AliveStatus } from '@/types';
+import type { AliveStatus, NativeImportProgress } from '@/types';
 
 export interface SaveBookmarkPayload {
   topicId: number;
@@ -22,8 +22,41 @@ export interface SaveBookmarkResponse {
 export interface ImportNativeResponse {
   imported: number;
   skipped: number;
+  skippedNonPost: number;
+  snapshotsFetched: number;
+  snapshotsUnavailable: number;
+  remainingWithoutSnapshot: number;
   queuedForAi: number;
+  paused: boolean;
+  detectedUsername?: string;
+  summary: string;
   errors: string[];
+}
+
+export interface BackfillSnapshotsResponse {
+  fetched: number;
+  unavailable: number;
+  remaining: number;
+  paused: boolean;
+  summary: string;
+  errors: string[];
+}
+
+export interface PiggybackBookmarkPayload {
+  topicId: number;
+  postNumber: number;
+  postId?: number;
+  url: string;
+  title: string;
+  author: string;
+  discourseCategory: string;
+  discourseTags: string[];
+  excerpt: string;
+  note?: string;
+  isPrivateMessage?: boolean;
+  createdAt: number;
+  cookedHtml?: string;
+  fetchStatus?: 'ok' | 'deleted' | 'forbidden';
 }
 
 export interface SyncRunResponse {
@@ -47,9 +80,32 @@ export interface ProtocolMap {
   processAiQueue(): { processed: number };
   importNativeBookmarks(data: {
     baseOrigin: string;
-    username: string;
+    username?: string;
+    mode?: 'full' | 'incremental';
+    fetchFullSnapshots?: boolean;
+    maxSnapshots?: number;
+    importAsRead?: boolean;
     triggerAi: boolean;
   }): ImportNativeResponse;
+  detectDiscourseUser(data: { baseOrigin: string }): {
+    ok: boolean;
+    username: string | null;
+    error?: string;
+  };
+  backfillMissingSnapshots(data?: {
+    baseOrigin?: string;
+    maxCount?: number;
+    triggerAi?: boolean;
+  }): BackfillSnapshotsResponse;
+  stopNativeBookmarkSync(): { stopped: boolean };
+  getNativeSyncProgress(): NativeImportProgress | null;
+  getKnownBookmarkIds(): { ids: string[] };
+  ingestPiggybackBookmarks(data: {
+    baseOrigin: string;
+    username: string;
+    items: PiggybackBookmarkPayload[];
+    skippedNonPostCount?: number;
+  }): { imported: number; snapshotsFetched: number; queuedForAi: number };
   testLlmConnection(data: { baseUrl: string; apiKey: string; model: string; timeoutMs?: number }): {
     ok: boolean;
     latencyMs?: number;

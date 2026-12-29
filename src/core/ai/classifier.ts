@@ -64,8 +64,12 @@ export async function classifySingleBookmark(params: {
     return { status: 'done', bookmark: updated };
   }
 
-  // 2. 隐私板块防线判定
-  const privacy = resolvePrivacyDecision(bookmark.discourseCategory, params.settings);
+  // 2. 隐私板块防线判定（站内私信类书签同样强制套用隐私防线）
+  const privacy = resolvePrivacyDecision(
+    bookmark.discourseCategory,
+    params.settings,
+    Boolean(bookmark.isPrivateMessage),
+  );
   if (privacy.action === 'skip') {
     const updated: BookmarkRecord = {
       ...bookmark,

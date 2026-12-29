@@ -16,15 +16,15 @@ export function isPrivateDiscourseCategory(category: string, privateCategories: 
   });
 }
 
-/** 根据隐私板块配置决定本次 AI 分类的路由与正文脱敏策略 */
+/** 根据隐私板块配置（及私信标识）决定本次 AI 分类的路由与正文脱敏策略 */
 export function resolvePrivacyDecision(
   discourseCategory: string,
   settings: AppSettings,
+  forcePrivate = false,
 ): PrivacyDecision {
-  const isPrivate = isPrivateDiscourseCategory(
-    discourseCategory,
-    settings.privacy.privateCategories,
-  );
+  const isPrivate =
+    forcePrivate ||
+    isPrivateDiscourseCategory(discourseCategory, settings.privacy.privateCategories);
 
   if (!isPrivate) {
     return {

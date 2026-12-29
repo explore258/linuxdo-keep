@@ -70,7 +70,7 @@ import {
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
 import { BookmarkSearchEngine } from '@/core/search/engine';
-import { patchSettings } from '@/core/settings/store';
+import { appendIgnoredNativeBookmarkIds, patchSettings } from '@/core/settings/store';
 import { exportBookmarksToObsidianMarkdown } from '@/core/sync/exporter';
 import { computeTagStats, getPromotableDiscourseTags } from '@/core/tags/normalize';
 import type { BookmarkRecord, ReadStatus } from '@/types';
@@ -156,9 +156,9 @@ function getExtensionVersion(): string {
         chrome?: { runtime?: { getManifest?: () => { version?: string } } };
       }
     ).chrome?.runtime?.getManifest?.();
-    return manifest?.version ?? '1.0.0';
+    return manifest?.version ?? '1.1.0';
   } catch {
-    return '1.0.0';
+    return '1.1.0';
   }
 }
 
@@ -217,6 +217,7 @@ export function VaultFullPageApp() {
   const [bulkMode, setBulkMode] = useState(false);
   const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [nativeSyncBusy, setNativeSyncBusy] = useState(false);
   const lastClickedIdRef = useRef<string | null>(null);
 
   const {
@@ -835,6 +836,9 @@ export function VaultFullPageApp() {
     setBulkBusy(true);
     try {
       const res = await permanentlyDeleteBookmarksBatch(visibleSelectedIds);
+      if (res.deletedNativeIds && res.deletedNativeIds.length > 0) {
+        await appendIgnoredNativeBookmarkIds(res.deletedNativeIds);
+      }
       if (selectedId && visibleSelectedIds.includes(selectedId)) setSelectedId(null);
       exitBulkMode();
       const freed =
@@ -842,6 +846,28 @@ export function VaultFullPageApp() {
       flash(`已永久删除 ${res.deletedCount} 篇收藏${freed}`);
     } finally {
       setBulkBusy(false);
+    }
+  };
+
+  const handleQuickNativeSync = async () => {
+    if (nativeSyncBusy) return;
+    setNativeSyncBusy(true);
+    try {
+      const res = await sendMessage('importNativeBookmarks', {
+        baseOrigin: settings.nativeSync.baseOrigin,
+        username: settings.nativeSync.username,
+        mode: 'incremental',
+        fetchFullSnapshots: settings.nativeSync.fetchFullSnapshots,
+        maxSnapshots: settings.nativeSync.maxSnapshotsPerRun,
+        triggerAi: settings.nativeSync.triggerAiOnSync,
+      });
+      if (res.errors.length > 0 && res.imported === 0) {
+        flash(`增量同步未完成：${res.errors[0]}`);
+      } else {
+        flash(res.summary);
+      }
+    } finally {
+      setNativeSyncBusy(false);
     }
   };
 
@@ -1040,7 +1066,10 @@ export function VaultFullPageApp() {
   };
 
   const handlePermanentDeleteBookmark = async (bookmarkId: string) => {
-    await deleteBookmark(bookmarkId);
+    const res = await deleteBookmark(bookmarkId);
+    if (res.wasNative) {
+      await appendIgnoredNativeBookmarkIds([bookmarkId]);
+    }
     if (selectedId === bookmarkId) setSelectedId(null);
     flash('已永久彻底删除收藏与离线快照');
   };
@@ -1062,6 +1091,9 @@ export function VaultFullPageApp() {
     setTrashBusy(true);
     try {
       const res = await emptyTrash();
+      if (res.deletedNativeIds && res.deletedNativeIds.length > 0) {
+        await appendIgnoredNativeBookmarkIds(res.deletedNativeIds);
+      }
       setSelectedId(null);
       setConfirmEmptyTrash(false);
       const freedText =
@@ -1355,8 +1387,21 @@ export function VaultFullPageApp() {
           <div className="flex-1 space-y-5 overflow-y-auto px-2.5 py-3 text-xs">
             {/* 智能视图 */}
             <div className="space-y-0.5">
-              <div className="px-2 pb-1 text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
-                视图
+              <div className="flex items-center justify-between px-2 pb-1">
+                <span className="text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
+                  视图
+                </span>
+                <button
+                  type="button"
+                  data-testid="vault-quick-native-sync-btn"
+                  disabled={nativeSyncBusy}
+                  title="单向增量同步 Linux.do 原生书签（手机端新增）"
+                  onClick={() => void handleQuickNativeSync()}
+                  className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors duration-120 hover:bg-slate-200/60 hover:text-[var(--accent-text)] disabled:opacity-50 dark:hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <RefreshCw className={cn('h-3 w-3', nativeSyncBusy && 'animate-spin')} />
+                  <span>{nativeSyncBusy ? '同步中' : '同步原站'}</span>
+                </button>
               </div>
               {[
                 { key: 'all' as const, label: '全部收藏', count: bookmarks.length, icon: Inbox },
