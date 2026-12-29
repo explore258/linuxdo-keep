@@ -1,4 +1,6 @@
 import { browser } from 'wxt/browser';
+import { onMessage } from '@/core/messaging/protocol';
+import { readForumAccount } from './forum-account';
 import { scanAndInjectButtons } from './injector';
 import { schedulePiggybackSync } from './piggyback-sync';
 import { syncSidebarNavEntry } from './sidebar-nav';
@@ -9,6 +11,9 @@ export default defineContentScript({
   matches: ['https://linux.do/*', 'http://127.0.0.1/*', 'http://localhost/*'],
   runAt: 'document_idle',
   main() {
+    onMessage('readForumAccount', ({ data }) =>
+      data.origin === location.origin ? readForumAccount(document) : { state: 'unknown' },
+    );
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let lastHref = window.location.href;
     let showSidebarNavEntry = true;

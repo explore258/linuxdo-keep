@@ -3,6 +3,7 @@ import {
   AbortOperationError,
   CloudflareChallengeError,
   DiscourseRateLimiter,
+  ForumAccessError,
   parseRetryAfterMs,
   RateLimitPauseError,
   type RetryableHttpError,
@@ -96,35 +97,32 @@ function makeHttpError(
   return err;
 }
 
-/** 精准区分 Cloudflare HTML 挑战页与 Discourse 正常 JSON 403（如单帖权限不足） */
-export async function inspectResponseForCloudflareOrAuth(res: Response): Promise<string | null> {
-  const cfMitigated = res.headers.get('cf-mitigated');
-  if (cfMitigated?.toLowerCase().includes('challenge')) {
-    throw new CloudflareChallengeError();
-  }
-
-  if (res.status === 401) {
-    throw new UnauthorizedDiscourseError();
-  }
-
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  if (contentType.includes('text/html')) {
+// 只有明确的验证标记才提示人机验证。HTML 错误页不能当成楼层永久失效。
+export async function inspectResponseForCloudflareOrAuth(res: Response, stage = '论坛') {
+  const label = `${stage}（HTTP ${res.status}）`;
+  const html = res.headers.get('content-type')?.toLowerCase().includes('text/html');
+  const challenge = res.headers.get('cf-mitigated')?.toLowerCase().includes('challenge');
+  if (challenge)
+    throw new CloudflareChallengeError(`${label}：站点要求验证，请先在论坛完成验证，任务已停止。`);
+  if (res.status === 401)
+    throw new UnauthorizedDiscourseError(`${label}：登录已失效，请在当前浏览器登录 Linux.do。`);
+  if (html) {
     const text = await res.text().catch(() => '');
-    const lower = text.toLowerCase();
     if (
-      res.status === 403 ||
-      res.status === 503 ||
-      lower.includes('just a moment') ||
-      lower.includes('cf-challenge') ||
-      lower.includes('_cf_chl_opt') ||
-      lower.includes('attention required! | cloudflare')
+      /<title[^>]*>\s*just a moment|cf-challenge|_cf_chl_opt|id=["']challenge-(?:form|stage|running)["']/i.test(
+        text,
+      )
     ) {
-      throw new CloudflareChallengeError();
+      throw new CloudflareChallengeError(
+        `${label}：站点要求验证，请先在论坛完成验证，任务已停止。`,
+      );
     }
-    return text;
+    if (res.status === 403 || /attention required! \| cloudflare/i.test(text)) {
+      throw new ForumAccessError(`${label}：论坛拒绝访问，已停止请求。请稍后再试。`);
+    }
+    if (res.ok)
+      throw new ForumAccessError(`${label}：返回了网页，未获得接口数据。请确认论坛登录状态。`);
   }
-
-  return null;
 }
 
 /** 将 Discourse bookmarks.json 返回的含 HTML 标签/实体的 excerpt 清洗为干净纯文本摘要 */
@@ -164,21 +162,21 @@ export async function detectCurrentDiscourseUser(params: {
     },
   });
 
-  if (res.status === 404) {
-    return { username: null };
-  }
-  await inspectResponseForCloudflareOrAuth(res);
-
-  if (!res.ok) {
-    if (res.status === 403) return { username: null };
-    throw makeHttpError(`检测登录账号失败 (HTTP ${res.status})`, res.status);
-  }
-
+  await inspectResponseForCloudflareOrAuth(res, '账号识别');
+  if (res.status === 403)
+    throw new ForumAccessError('账号识别（HTTP 403）：论坛拒绝访问，已停止请求。');
+  if (res.status === 429)
+    throw new RateLimitPauseError('账号识别（HTTP 429）：请求过于频繁，请稍后再试。');
+  if (res.status >= 500)
+    throw new Error(`账号识别（HTTP ${res.status}）：论坛服务暂时不可用，请稍后再试。`);
+  if (!res.ok) throw new Error(`账号识别失败（HTTP ${res.status}）`);
   const data = (await res.json().catch(() => null)) as {
-    current_user?: { username?: string };
+    current_user?: { username?: string } | null;
   } | null;
-  const username = data?.current_user?.username?.trim() || null;
-  return { username };
+  if (!data || typeof data !== 'object' || !('current_user' in data))
+    throw new Error('账号识别返回格式异常，无法确认登录状态。');
+  const raw = data.current_user?.username;
+  return { username: typeof raw === 'string' ? raw.trim() || null : null };
 }
 
 /** 拉取一次 /site.json（兜底 /categories.json）建立 category_id → 真实板块名映射 */
@@ -201,7 +199,9 @@ export async function fetchCategoryMap(params: {
         'X-Requested-With': 'XMLHttpRequest',
       },
     });
-    await inspectResponseForCloudflareOrAuth(res);
+    await inspectResponseForCloudflareOrAuth(res, '板块目录');
+    if (res.status === 403)
+      throw new ForumAccessError('板块目录（HTTP 403）：论坛拒绝访问，已停止请求。');
     if (!res.ok) {
       throw makeHttpError(
         `拉取板块目录失败 (HTTP ${res.status})`,
@@ -228,6 +228,7 @@ export async function fetchCategoryMap(params: {
   } catch (err) {
     if (
       err instanceof CloudflareChallengeError ||
+      err instanceof ForumAccessError ||
       err instanceof UnauthorizedDiscourseError ||
       err instanceof RateLimitPauseError ||
       err instanceof AbortOperationError
@@ -315,7 +316,7 @@ export async function fetchNativeBookmarksPaged(params: {
             'X-Requested-With': 'XMLHttpRequest',
           },
         });
-        await inspectResponseForCloudflareOrAuth(res);
+        await inspectResponseForCloudflareOrAuth(res, '书签列表');
         if (!res.ok) {
           throw makeHttpError(
             `拉取书签失败 (HTTP ${res.status})`,
@@ -471,7 +472,7 @@ export async function fetchPostCookedHtml(params: {
           'X-Requested-With': 'XMLHttpRequest',
         },
       });
-      await inspectResponseForCloudflareOrAuth(res);
+      await inspectResponseForCloudflareOrAuth(res, '正文补抓');
 
       if (res.status === 404 || res.status === 410) {
         return { kind: 'deleted' as const };

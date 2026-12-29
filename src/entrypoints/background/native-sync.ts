@@ -18,6 +18,7 @@ import {
   CircuitBreakerError,
   CloudflareChallengeError,
   DiscourseRateLimiter,
+  ForumAccessError,
   RateLimitPauseError,
   UnauthorizedDiscourseError,
 } from '@/core/discourse/rate-limiter';
@@ -26,6 +27,7 @@ import { getSettings, patchSettings } from '@/core/settings/store';
 import { migrate } from '@/core/sync/native-migration';
 import type { NativeImportProgress } from '@/types';
 import { defaultAiWorker } from './ai-worker';
+import { forumOrigin, resolveForumAccount } from './forum-account';
 
 export const NATIVE_IMPORT_PROGRESS_KEY = 'dokeep_native_import_progress_v1';
 
@@ -44,6 +46,7 @@ function isLocalTestOrigin(origin: string): boolean {
 function isPauseError(err: unknown): boolean {
   return (
     err instanceof CloudflareChallengeError ||
+    err instanceof ForumAccessError ||
     err instanceof UnauthorizedDiscourseError ||
     err instanceof RateLimitPauseError ||
     err instanceof CircuitBreakerError ||
@@ -81,19 +84,25 @@ export async function handleDetectDiscourseUser(baseOrigin: string): Promise<{
   ok: boolean;
   username: string | null;
   error?: string;
+  source?: 'page' | 'api';
 }> {
   try {
-    const res = await detectCurrentDiscourseUser({ baseOrigin });
+    baseOrigin = forumOrigin(baseOrigin);
+    const res = await resolveForumAccount(baseOrigin);
     if (res.username) {
       const settings = await getSettings();
       await patchSettings({
         nativeSync: {
           ...settings.nativeSync,
-          baseOrigin: baseOrigin.trim().replace(/\/+$/, '') || settings.nativeSync.baseOrigin,
+          baseOrigin,
           username: res.username,
+          ...(settings.nativeSync.username.toLowerCase() !== res.username.toLowerCase() ||
+          settings.nativeSync.baseOrigin !== baseOrigin
+            ? { lastSyncedAt: undefined, lastSyncSummary: undefined }
+            : {}),
         },
       });
-      return { ok: true, username: res.username };
+      return { ok: true, ...res };
     }
     return {
       ok: false,
@@ -104,7 +113,10 @@ export async function handleDetectDiscourseUser(baseOrigin: string): Promise<{
     return {
       ok: false,
       username: null,
-      error: (err as Error).message || '自动识别账号失败',
+      error:
+        err instanceof TypeError
+          ? '账号识别失败，请检查站点地址和网络连接。'
+          : (err as Error).message || '自动识别账号失败',
     };
   }
 }
@@ -165,9 +177,8 @@ export async function runNativeBookmarkImport(
   try {
     const settings = await getSettings();
     const cfg = settings.nativeSync;
-    const baseOrigin = (params.baseOrigin || cfg.baseOrigin).trim().replace(/\/+$/, '');
+    const baseOrigin = forumOrigin(params.baseOrigin || cfg.baseOrigin);
     const local = isLocalTestOrigin(baseOrigin);
-    if (!local && baseOrigin !== 'https://linux.do') throw new Error('请使用 https://linux.do');
     const signal = controller.signal;
     const listLimiter = new DiscourseRateLimiter({
       minIntervalMs: local ? 40 : 1200,
@@ -189,8 +200,10 @@ export async function runNativeBookmarkImport(
     await publish('正在准备书签同步…');
     const username =
       params.username?.trim() ||
-      cfg.username.trim() ||
-      (await detectCurrentDiscourseUser({ baseOrigin, signal, fetchImpl })).username;
+      (params.username === undefined && cfg.baseOrigin === baseOrigin ? cfg.username.trim() : '') ||
+      (fetchImpl
+        ? (await detectCurrentDiscourseUser({ baseOrigin, signal, fetchImpl })).username
+        : (await resolveForumAccount(baseOrigin, signal)).username);
     if (!username) throw new UnauthorizedDiscourseError('请先登录 Linux.do');
     res.detectedUsername = username;
     const full = mode === 'full';
@@ -430,9 +443,8 @@ export async function runSnapshotBackfillJob(
   let current = '';
   try {
     const cfg = (await getSettings()).nativeSync;
-    const baseOrigin = (params.baseOrigin || cfg.baseOrigin).trim().replace(/\/+$/, '');
+    const baseOrigin = forumOrigin(params.baseOrigin || cfg.baseOrigin);
     const local = isLocalTestOrigin(baseOrigin);
-    if (!local && baseOrigin !== 'https://linux.do') throw new Error('请使用 https://linux.do');
     const max = Math.max(1, Math.min(100, params.maxCount ?? cfg.maxSnapshotsPerRun));
     const ids =
       resume ??

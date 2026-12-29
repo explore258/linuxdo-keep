@@ -44,12 +44,14 @@ export interface MockMobileBookmark {
 export interface MockServerHandle {
   origin: string;
   llmRequests: Array<{ body: string; auth: string | undefined }>;
+  account: { status: number; challenge: boolean; requests: number };
   mobileBookmarks: MockMobileBookmark[];
   close: () => Promise<void>;
 }
 
 async function startMockServer(): Promise<MockServerHandle> {
   const llmRequests: Array<{ body: string; auth: string | undefined }> = [];
+  const account = { status: 200, challenge: false, requests: 0 };
   const mobileBookmarks: MockMobileBookmark[] = [
     {
       id: 7001,
@@ -120,6 +122,15 @@ async function startMockServer(): Promise<MockServerHandle> {
     }
 
     if (reqUrl.pathname === '/session/current.json') {
+      account.requests++;
+      if (account.status !== 200) {
+        res.writeHead(account.status, {
+          'Content-Type': 'text/html',
+          ...(account.challenge ? { 'cf-mitigated': 'challenge' } : {}),
+        });
+        res.end('<html>unavailable</html>');
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ current_user: { username: 'tester' } }));
       return;
@@ -247,6 +258,7 @@ async function startMockServer(): Promise<MockServerHandle> {
   return {
     origin: `http://127.0.0.1:${address.port}`,
     llmRequests,
+    account,
     mobileBookmarks,
     close: () =>
       new Promise<void>((resolve, reject) => {

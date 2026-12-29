@@ -16,10 +16,10 @@ export class CircuitBreakerError extends Error {
   }
 }
 
+export class ForumAccessError extends Error {}
+
 export class CloudflareChallengeError extends Error {
-  constructor(
-    message = '检测到 Cloudflare 人机验证或访问拦截，已安全暂停。请先在浏览器打开并刷新 linux.do 后重试。',
-  ) {
+  constructor(message = '站点要求验证，已暂停。请先在论坛完成验证。') {
     super(message);
     this.name = 'CloudflareChallengeError';
   }
@@ -153,6 +153,7 @@ export class DiscourseRateLimiter {
           // 硬熔断/停止/鉴权错误绝不重试，立即向上抛给编排器停手
           if (
             err instanceof CloudflareChallengeError ||
+            err instanceof ForumAccessError ||
             err instanceof UnauthorizedDiscourseError ||
             err instanceof RateLimitPauseError ||
             err instanceof AbortOperationError

@@ -91,7 +91,12 @@ export interface ProtocolMap {
     importAsRead?: boolean;
     triggerAi: boolean;
   }): ImportNativeResponse;
+  readForumAccount(data: { origin: string }): {
+    state: 'found' | 'unknown' | 'challenge' | 'signed-out';
+    username?: string;
+  };
   detectDiscourseUser(data: { baseOrigin: string }): {
+    source?: 'page' | 'api';
     ok: boolean;
     username: string | null;
     error?: string;

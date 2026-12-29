@@ -135,6 +135,7 @@ export function SettingsCenter({
   const [importOrigin, setImportOrigin] = useState('https://linux.do');
   const [importUsername, setImportUsername] = useState('');
   const [nativeFormSynced, setNativeFormSynced] = useState(false);
+  const [accountResult, setAccountResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [detectingUser, setDetectingUser] = useState(false);
   const [importing, setImporting] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
@@ -464,15 +465,21 @@ export function SettingsCenter({
 
   const handleDetectNativeUser = async () => {
     setDetectingUser(true);
+    setAccountResult(null);
     try {
       const origin = importOrigin.trim() || 'https://linux.do';
       const res = await sendMessage('detectDiscourseUser', { baseOrigin: origin });
       if (res.ok && res.username) {
+        setImportOrigin(new URL(origin).origin);
         setImportUsername(res.username);
-        flash(`已自动识别当前登录账号：@${res.username}`);
-      } else {
-        flash(res.error || '未能自动识别账号，请确认当前浏览器已登录 Linux.do');
-      }
+        setAccountResult({
+          ok: true,
+          message: `已从${res.source === 'page' ? '论坛页面' : '论坛接口'}识别 @${res.username}，请核对后再扫描。`,
+        });
+      } else
+        setAccountResult({ ok: false, message: res.error || '未能识别账号，请确认论坛登录状态。' });
+    } catch {
+      setAccountResult({ ok: false, message: '无法连接扩展后台，请重新打开设置页。' });
     } finally {
       setDetectingUser(false);
     }
@@ -488,7 +495,7 @@ export function SettingsCenter({
     try {
       const res = await sendMessage('importNativeBookmarks', {
         baseOrigin: origin,
-        username: username || undefined,
+        username: username || (action === 'scan' ? '' : undefined),
         mode,
         action,
         fetchFullSnapshots: settings.nativeSync.fetchFullSnapshots,
@@ -1224,21 +1231,29 @@ export function SettingsCenter({
                   <Input
                     aria-label="Linux.do 站点地址"
                     value={importOrigin}
-                    onChange={(e) => setImportOrigin(e.target.value)}
+                    disabled={detectingUser || nativeBusy}
+                    onChange={(e) => {
+                      setAccountResult(null);
+                      setImportOrigin(e.target.value);
+                    }}
                     placeholder="https://linux.do"
                   />
                   <Input
                     data-testid="import-username"
                     aria-label="Linux.do 用户名"
                     value={importUsername}
-                    onChange={(e) => setImportUsername(e.target.value)}
+                    disabled={detectingUser || nativeBusy}
+                    onChange={(e) => {
+                      setAccountResult(null);
+                      setImportUsername(e.target.value);
+                    }}
                     placeholder="Linux.do 用户名（留空可自动识别）"
                   />
                   <Button
                     data-testid="detect-discourse-user-btn"
                     variant="outline"
                     size="md"
-                    disabled={detectingUser || importing || backfilling}
+                    disabled={detectingUser || nativeBusy}
                     onClick={() => void handleDetectNativeUser()}
                   >
                     <UserCheck className="h-3.5 w-3.5" />
@@ -1246,6 +1261,38 @@ export function SettingsCenter({
                   </Button>
                 </div>
 
+                {accountResult && (
+                  <div
+                    data-testid="account-diagnostic"
+                    role="status"
+                    className={cn(
+                      'mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs',
+                      accountResult.ok
+                        ? 'bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
+                        : 'bg-amber-500/10 text-amber-800 dark:text-amber-200',
+                    )}
+                  >
+                    <span>{accountResult.message}</span>
+                    {!accountResult.ok && (
+                      <button
+                        type="button"
+                        className="underline"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(
+                              `DoKeep ${appVersion} · 账号识别 · ${accountResult.message.match(/HTTP \d{3}/)?.[0] ?? '无状态码'} · ${accountResult.message.match(/要求验证|正在验证|拒绝访问|不一致|未检测到登录账号|网络连接|登录已失效|不可用|频繁|格式异常|尚未登录/)?.[0] ?? '未完成'}`,
+                            );
+                            flash('已复制诊断信息，不含用户名和书签');
+                          } catch {
+                            flash('无法复制，请手动复制上方提示');
+                          }
+                        }}
+                      >
+                        复制诊断
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="mt-3.5 space-y-2 text-xs text-[var(--text-secondary)]">
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
@@ -1266,7 +1313,7 @@ export function SettingsCenter({
                     variant="primary"
                     size="md"
                     data-testid="import-native-full-btn"
-                    disabled={nativeBusy}
+                    disabled={nativeBusy || detectingUser}
                     onClick={() =>
                       void handleImportNative(
                         'full',
@@ -1288,7 +1335,7 @@ export function SettingsCenter({
                     <Button
                       variant="outline"
                       size="xs"
-                      disabled={nativeBusy}
+                      disabled={nativeBusy || detectingUser}
                       onClick={() => void handleImportNative('full', 'discard')}
                     >
                       取消任务，保留已写入收藏
@@ -1299,7 +1346,7 @@ export function SettingsCenter({
                       data-testid="sync-native-incremental-btn"
                       variant="outline"
                       size="md"
-                      disabled={nativeBusy}
+                      disabled={nativeBusy || detectingUser}
                       onClick={() => void handleImportNative('incremental')}
                     >
                       {delta?.phase === 'delta' ? '继续增量同步' : '增量同步新增'}
@@ -1484,7 +1531,7 @@ export function SettingsCenter({
                   <Button
                     variant="outline"
                     size="xs"
-                    disabled={nativeBusy}
+                    disabled={nativeBusy || detectingUser}
                     data-testid="backfill-all"
                     onClick={() => void handleBackfillSnapshots(true)}
                   >
@@ -1502,7 +1549,7 @@ export function SettingsCenter({
                         <Button
                           variant="outline"
                           size="xs"
-                          disabled={nativeBusy}
+                          disabled={nativeBusy || detectingUser}
                           onClick={() => void handleBackfillSnapshots(false, b.id)}
                         >
                           重试
