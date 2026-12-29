@@ -193,6 +193,48 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
     expect(reasoningPing.ok).toBe(true);
   });
 
+  it('jsonMode 仅因 response_format 返回 400 时精准剥离 response_format，绝不误撤 thinking: disabled', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    server.use(
+      http.post('https://no-json-mode.test/v1/chat/completions', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        sent.push(body);
+        if ('response_format' in body) {
+          return new HttpResponse('response_format json_object is not supported', { status: 400 });
+        }
+        return HttpResponse.json({
+          choices: [{ message: { content: '{"folder":"教程攻略"}' } }],
+          usage: { total_tokens: 20 },
+        });
+      }),
+    );
+
+    const res = await callChatCompletions({
+      config: {
+        baseUrl: 'https://no-json-mode.test/v1',
+        apiKey: 'sk-test',
+        model: 'deepseek-flash',
+        timeoutMs: 10_000,
+        temperature: 0.2,
+        disableThinking: true,
+      },
+      system: 'sys',
+      user: 'usr',
+      maxTokens: 380,
+      jsonMode: true,
+    });
+
+    expect(res.content).toBe('{"folder":"教程攻略"}');
+    expect(res.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.response_format).toEqual({ type: 'json_object' });
+    expect(sent[0]?.thinking).toEqual({ type: 'disabled' });
+    // 第二次重试仅剥离 response_format，必须保留 thinking: disabled 和 max_tokens
+    expect('response_format' in (sent[1] ?? {})).toBe(false);
+    expect(sent[1]?.thinking).toEqual({ type: 'disabled' });
+    expect(sent[1]?.max_tokens).toBe(380);
+  });
+
   it('callChatCompletions 与 testLlmConnection 正确处理成功、401 鉴权失败与 429 限流', async () => {
     const okRes = await testLlmConnection({
       baseUrl: 'https://llm.test/v1',

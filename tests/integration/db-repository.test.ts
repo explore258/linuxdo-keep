@@ -11,6 +11,7 @@ import {
   deleteTagsFromAllBookmarks,
   dismissAiSuggestionsBatch,
   emptyTrash,
+  getActiveBookmarksByTopic,
   getBookmarksNeedingSnapshotBackfill,
   getSnapshotMarkdown,
   getStorageStats,
@@ -24,12 +25,14 @@ import {
   purgeExpiredTrash,
   renameOrMergeTag,
   reorderFolders,
+  resolveTopicExistingFolderId,
   restoreBookmark,
   restoreBookmarksBatch,
   saveBackfilledSnapshot,
   softDeleteBookmark,
   softDeleteBookmarksBatch,
   toggleBookmarkStar,
+  unifyTopicBookmarksFolder,
   updateBookmarksReadStatusBatch,
   updateBookmarksStarBatch,
   updateBookmarksTagsBatch,
@@ -743,6 +746,70 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
       db,
     );
     expect((await db.bookmarks.get('812:1'))?.postCreatedAt).toBe(postTs);
+  });
+
+  it('同帖新收藏与原生导入自动继承同帖已有分类，并支持一键统一历史跨分类楼层', async () => {
+    // 1. 主楼先归入「教程攻略」
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 910,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/910',
+        title: '同帖分类继承测试',
+        author: 'op',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        folderId: 'guides',
+        snapshotMarkdown: '主楼正文',
+      },
+      db,
+    );
+
+    // 2. 新收藏同帖 #14 楼未指定 folderId → 自动直接落入 guides（绝不进 inbox）
+    const replyRes = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 910,
+        postNumber: 14,
+        url: 'https://linux.do/t/topic/910/14',
+        title: '同帖分类继承测试',
+        author: 'helper',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '14楼补充',
+      },
+      db,
+    );
+    expect(replyRes.bookmark.folderId).toBe('guides');
+    expect(await resolveTopicExistingFolderId(910, '910:99', db)).toBe('guides');
+
+    // 3. 原生书签导入同帖 #28 楼 → 同样自动继承 guides
+    const nativeRes = await importNativeBookmarkRecord(
+      {
+        topicId: 910,
+        postNumber: 28,
+        url: 'https://linux.do/t/topic/910/28',
+        title: '同帖分类继承测试',
+        author: 'helper2',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        readStatus: 'unread',
+        source: 'native-sync',
+        aiStatus: 'skipped',
+        createdAt: Date.now(),
+      },
+      db,
+    );
+    expect(nativeRes.status).toBe('imported');
+    expect(nativeRes.bookmark?.folderId).toBe('guides');
+
+    // 4. 模拟历史跨分类：把 #28 移到 tools，然后调用 unifyTopicBookmarksFolder 统一归入 ai
+    await db.bookmarks.update('910:28', { folderId: 'tools' });
+    const moved = await unifyTopicBookmarksFolder(910, 'ai', db);
+    expect(moved).toBe(3);
+
+    const activeFloors = await getActiveBookmarksByTopic(910, db);
+    expect(activeFloors.map((b) => b.postNumber)).toEqual([1, 14, 28]);
+    expect(activeFloors.every((b) => b.folderId === 'ai')).toBe(true);
   });
 
   it('【性能压测】5,000 条热表收藏读取与中文全文检索保持毫秒级响应', async () => {

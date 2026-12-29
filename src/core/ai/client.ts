@@ -3,6 +3,7 @@ import type { LlmConfig } from '@/types';
 export interface ChatCompletionResult {
   content: string;
   totalTokens?: number;
+  latencyMs: number;
 }
 
 export class LlmClientError extends Error {
@@ -127,6 +128,7 @@ export async function callChatCompletions(params: {
   system: string;
   user: string;
   maxTokens?: number;
+  jsonMode?: boolean;
   allowReasoningFallback?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<ChatCompletionResult> {
@@ -134,6 +136,7 @@ export async function callChatCompletions(params: {
   const fetchFn = params.fetchImpl ?? fetch;
   const endpoint = normalizeChatCompletionsUrl(config.baseUrl);
   const timeoutMs = Math.max(3_000, config.timeoutMs || 45_000);
+  const startTime = Date.now();
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -145,10 +148,15 @@ export async function callChatCompletions(params: {
   const wantDisableThinking =
     config.disableThinking !== false && shouldAttachDisableThinking(config.baseUrl, config.model);
 
-  const executeOnce = async (opts: {
+  interface AttemptOptions {
     includeThinkingParam: boolean;
     includeTemperature: boolean;
-  }): Promise<
+    includeJsonMode: boolean;
+  }
+
+  const executeOnce = async (
+    opts: AttemptOptions,
+  ): Promise<
     | { ok: true; result: ChatCompletionResult }
     | { ok: false; status: number; body: string; statusText: string }
   > => {
@@ -167,6 +175,9 @@ export async function callChatCompletions(params: {
     }
     if (typeof params.maxTokens === 'number' && params.maxTokens > 0) {
       payload.max_tokens = params.maxTokens;
+    }
+    if (opts.includeJsonMode) {
+      payload.response_format = { type: 'json_object' };
     }
     if (opts.includeThinkingParam) {
       payload.thinking = { type: 'disabled' };
@@ -207,6 +218,7 @@ export async function callChatCompletions(params: {
         result: {
           content,
           totalTokens: data.usage?.total_tokens,
+          latencyMs: Date.now() - startTime,
         },
       };
     } catch (err) {
@@ -229,21 +241,56 @@ export async function callChatCompletions(params: {
     }
   };
 
-  let attempt = await executeOnce({
+  let opts: AttemptOptions = {
     includeThinkingParam: wantDisableThinking,
     includeTemperature: true,
-  });
+    includeJsonMode: Boolean(params.jsonMode),
+  };
 
-  // 兼容降级：若中转站或推理模型对 `thinking` 或 `temperature` 返回 400/422，剥离可选扩展字段自动重试一次
-  if (!attempt.ok && (attempt.status === 400 || attempt.status === 422)) {
+  let attempt = await executeOnce(opts);
+
+  // 精准分步降级：遇到 400/422 仅优先剥离报错提及的可选参数，避免因 response_format/temperature 报错而误撤 thinking: disabled
+  for (
+    let retry = 0;
+    retry < 2 && !attempt.ok && (attempt.status === 400 || attempt.status === 422);
+    retry++
+  ) {
     const bodyLower = attempt.body.toLowerCase();
-    const dropTemp = bodyLower.includes('temperature');
-    if (wantDisableThinking || dropTemp) {
-      attempt = await executeOnce({
-        includeThinkingParam: false,
-        includeTemperature: !dropTemp,
-      });
+    const mentionsJson = bodyLower.includes('response_format') || bodyLower.includes('json_object');
+    const mentionsTemp = bodyLower.includes('temperature');
+    const mentionsThinking = bodyLower.includes('thinking');
+
+    const nextOpts: AttemptOptions = { ...opts };
+
+    if (mentionsJson && nextOpts.includeJsonMode) {
+      nextOpts.includeJsonMode = false;
     }
+    if (mentionsTemp && nextOpts.includeTemperature) {
+      nextOpts.includeTemperature = false;
+    }
+    if (mentionsThinking && nextOpts.includeThinkingParam) {
+      nextOpts.includeThinkingParam = false;
+    }
+
+    const changed =
+      nextOpts.includeJsonMode !== opts.includeJsonMode ||
+      nextOpts.includeTemperature !== opts.includeTemperature ||
+      nextOpts.includeThinkingParam !== opts.includeThinkingParam;
+
+    if (!changed) {
+      // 报错未明确点名时：先剥离非核心扩展项（保留 thinking: disabled 提速），仍失败才最后剥离 thinking
+      if (nextOpts.includeJsonMode || nextOpts.includeTemperature) {
+        nextOpts.includeJsonMode = false;
+        nextOpts.includeTemperature = false;
+      } else if (nextOpts.includeThinkingParam) {
+        nextOpts.includeThinkingParam = false;
+      } else {
+        break;
+      }
+    }
+
+    opts = nextOpts;
+    attempt = await executeOnce(opts);
   }
 
   if (attempt.ok) {

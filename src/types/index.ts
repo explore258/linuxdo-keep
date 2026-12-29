@@ -155,6 +155,7 @@ export interface LlmConfig {
   confidenceThreshold: number; // 低于此阈值或建议新分类时进入 review 状态
   aiTagMode: AiTagMode; // open: 优先复用允许补充；strict: 严格复用已有标签库
   disableThinking?: boolean; // 对支持思考模式的模型（如 deepseek-flash）显式关闭深度思考以提速省钱
+  concurrency?: number; // 批量 AI 整理并发路数（1~5，默认 3；同帖多楼层始终自动串行防拆散）
 }
 
 export interface PrivacyConfig {
@@ -226,6 +227,7 @@ export interface AppSettings {
   showSnapshotImages: boolean;
   autoMarkReadOnOpen: boolean;
   showSidebarNavEntry: boolean; // 在 Linux.do 左侧导航栏显示极简 DoKeep 入口
+  groupByTopic: boolean; // 列表按原帖 topicId 聚合多楼层并在阅读区连读（默认开启）
   trashRetentionDays: number; // 回收站自动清理天数（0 表示永不自动清理）
   allowedDomains: string[];
 }
@@ -325,11 +327,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
     apiKey: '',
     model: 'gpt-4o-mini',
     timeoutMs: 45_000,
-    maxInputChars: 2200,
+    maxInputChars: 1400,
     temperature: 0.2,
     confidenceThreshold: 0.7,
     aiTagMode: 'open',
     disableThinking: true,
+    concurrency: 3,
   },
   privacy: {
     privateCategories: ['深海', '搞七捻三', '内板', '私密'],
@@ -364,6 +367,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showSnapshotImages: true,
   autoMarkReadOnOpen: true,
   showSidebarNavEntry: true,
+  groupByTopic: true,
   trashRetentionDays: 30,
   allowedDomains: ['linux.do'],
 };

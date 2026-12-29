@@ -1,22 +1,30 @@
 import { ensureDefaultFolders, type VaultDatabase, vaultDb } from '@/core/db';
 import {
-  applyAiSuggestionToBookmark,
   getAllTagStats,
   getSnapshotMarkdown,
+  resolveTopicExistingFolderId,
+  withAiSuggestion,
 } from '@/core/db/repository';
 import { extractLinksFromMarkdown } from '@/core/discourse/markdown';
 import { computeTagStats, normalizeTags } from '@/core/tags/normalize';
-import type { AiSuggestion, AppSettings, BookmarkRecord } from '@/types';
+import type { AiSuggestion, AppSettings, BookmarkRecord, FolderRecord } from '@/types';
 import { callChatCompletions, isLlmConfigured } from './client';
 import { parseAiClassifyResponse } from './parser';
 import { resolvePrivacyDecision } from './privacy';
 import { buildClassifyPrompt } from './prompt';
 import { evaluateLocalRules } from './rules';
 
+/** 批量调度时可复用的只读上下文缓存，避免逐条全表扫描 IndexedDB */
+export interface SharedClassifyContext {
+  folders: FolderRecord[];
+  existingTags: string[];
+}
+
 export interface ClassifyBookmarkResult {
   status: 'done' | 'review' | 'skipped' | 'failed';
   bookmark?: BookmarkRecord;
   error?: string;
+  latencyMs?: number;
 }
 
 /** 单条收藏 AI 分类编排器：前置规则 → 隐私策略 → 约束 Prompt → Zod 校验 → 自动归类或进审核台 */
@@ -26,6 +34,7 @@ export async function classifySingleBookmark(params: {
   settings: AppSettings;
   db?: VaultDatabase;
   fetchImpl?: typeof fetch;
+  sharedContext?: SharedClassifyContext;
 }): Promise<ClassifyBookmarkResult> {
   const db = params.db ?? vaultDb;
   await ensureDefaultFolders(db);
@@ -37,6 +46,25 @@ export async function classifySingleBookmark(params: {
   if (bookmark.deletedAt) {
     return { status: 'skipped', bookmark };
   }
+
+  // 仅在短事务内重新读取并写回，模型请求不占用事务。已取消的任务不能重建收藏。
+  const writeCurrent = (
+    expected: BookmarkRecord['aiStatus'],
+    change: (current: BookmarkRecord) => BookmarkRecord,
+  ) =>
+    db.transaction('rw', db.bookmarks, async () => {
+      const current = await db.bookmarks.get(bookmark.id);
+      if (
+        !current ||
+        current.deletedAt ||
+        current.createdAt !== bookmark.createdAt ||
+        current.aiStatus !== expected
+      )
+        return undefined;
+      const updated = change(current);
+      await db.bookmarks.put(updated);
+      return updated;
+    });
 
   // 1. 本地前置规则匹配（零 Token 消耗）
   const ruleMatch = evaluateLocalRules(
@@ -51,17 +79,15 @@ export async function classifySingleBookmark(params: {
   if (ruleMatch?.skipAi) {
     const existingTags =
       ruleMatch.addTags.length > 0 ? (await getAllTagStats(db)).map((s) => s.tag) : undefined;
-    const mergedTags = normalizeTags([...bookmark.tags, ...ruleMatch.addTags], existingTags, 8);
-    const updated: BookmarkRecord = {
-      ...bookmark,
-      folderId: ruleMatch.folderId,
-      tags: mergedTags,
+    const updated = await writeCurrent(bookmark.aiStatus, (current) => ({
+      ...current,
+      folderId: current.folderId === bookmark.folderId ? ruleMatch.folderId : current.folderId,
+      tags: normalizeTags([...current.tags, ...ruleMatch.addTags], existingTags, 8),
       aiStatus: 'done',
       aiError: undefined,
       updatedAt: Date.now(),
-    };
-    await db.bookmarks.put(updated);
-    return { status: 'done', bookmark: updated };
+    }));
+    return updated ? { status: 'done', bookmark: updated } : { status: 'skipped' };
   }
 
   // 2. 隐私板块防线判定（站内私信类书签同样强制套用隐私防线）
@@ -71,44 +97,55 @@ export async function classifySingleBookmark(params: {
     Boolean(bookmark.isPrivateMessage),
   );
   if (privacy.action === 'skip') {
-    const updated: BookmarkRecord = {
-      ...bookmark,
+    const updated = await writeCurrent(bookmark.aiStatus, (current) => ({
+      ...current,
       aiStatus: 'skipped',
       aiError: undefined,
       updatedAt: Date.now(),
-    };
-    await db.bookmarks.put(updated);
+    }));
     return { status: 'skipped', bookmark: updated };
   }
 
-  // 未配置有效模型（远程端点缺少 API Key 或未填地址/模型）时直接标记待配置，避免静默向默认云端发无效请求
   if (!isLlmConfigured(privacy.effectiveLlm)) {
     const err = '尚未配置大模型 API Key（或本地模型地址与名称）';
-    await db.bookmarks.update(bookmark.id, {
+    const failed = await writeCurrent(bookmark.aiStatus, (current) => ({
+      ...current,
       aiStatus: 'failed',
       aiError: err,
       updatedAt: Date.now(),
-    });
-    return { status: 'failed', error: err };
+    }));
+    return failed ? { status: 'failed', error: err } : { status: 'skipped' };
   }
 
-  await db.bookmarks.update(bookmark.id, {
+  const processing = await writeCurrent(bookmark.aiStatus, (current) => ({
+    ...current,
     aiStatus: 'processing',
     aiError: undefined,
     updatedAt: Date.now(),
-  });
+  }));
+  if (!processing) return { status: 'skipped' };
 
   try {
-    // 3. 收集上下文：仅允许读取正文时才解压冷表快照
-    const [folders, allBookmarks, snapshotMd] = await Promise.all([
-      db.folders.orderBy('order').toArray(),
-      db.bookmarks.toArray(),
+    // 3. 收集上下文：批量场景优先复用 sharedContext 避免重复全表扫描，按需解压冷表快照
+    const [folders, existingTags, snapshotMd, inheritedFolderId] = await Promise.all([
+      params.sharedContext
+        ? Promise.resolve(params.sharedContext.folders)
+        : db.folders.orderBy('order').toArray(),
+      params.sharedContext
+        ? Promise.resolve(params.sharedContext.existingTags)
+        : db.bookmarks
+            .toArray()
+            .then((all) => computeTagStats(all.filter((b) => !b.deletedAt)).map((s) => s.tag)),
       privacy.allowBody ? getSnapshotMarkdown(bookmark.id, db) : Promise.resolve(null),
+      ruleMatch?.folderId
+        ? Promise.resolve<string | null>(null)
+        : resolveTopicExistingFolderId(bookmark.topicId, bookmark.id, db),
     ]);
 
-    const existingTags = computeTagStats(allBookmarks.filter((b) => !b.deletedAt)).map(
-      (s) => s.tag,
-    );
+    const inheritedFolder = inheritedFolderId
+      ? folders.find((f) => f.id === inheritedFolderId)
+      : undefined;
+
     const aiTagMode = params.settings.llm.aiTagMode ?? 'open';
 
     const prompt = buildClassifyPrompt({
@@ -119,13 +156,16 @@ export async function classifySingleBookmark(params: {
       maxInputChars: privacy.effectiveLlm.maxInputChars,
       allowBody: privacy.allowBody,
       aiTagMode,
+      inheritedFolderName: inheritedFolder?.name,
     });
 
-    // 4. 调用大模型并经过 Zod 强校验
+    // 4. 调用大模型并经过 Zod 强校验（非思考模式锁定小输出预算 + JSON Mode 加速响应）
     const completion = await callChatCompletions({
       config: privacy.effectiveLlm,
       system: prompt.system,
       user: prompt.user,
+      maxTokens: privacy.effectiveLlm.disableThinking === false ? undefined : 380,
+      jsonMode: true,
       fetchImpl: params.fetchImpl,
     });
 
@@ -135,9 +175,9 @@ export async function classifySingleBookmark(params: {
         ? parsed.extractedLinks
         : extractLinksFromMarkdown(snapshotMd, 5);
 
-    const matchedFolder = folders.find(
-      (f) => f.name.trim().toLowerCase() === parsed.folder.trim().toLowerCase(),
-    );
+    const matchedFolder =
+      inheritedFolder ??
+      folders.find((f) => f.name.trim().toLowerCase() === parsed.folder.trim().toLowerCase());
 
     const existingTagLowerSet = new Set(existingTags.map((t) => t.toLowerCase()));
     const filteredAiTags =
@@ -152,8 +192,8 @@ export async function classifySingleBookmark(params: {
     );
 
     const suggestion: AiSuggestion = {
-      folderName: parsed.folder,
-      isNewFolder: parsed.isNewFolderSuggestion || !matchedFolder,
+      folderName: inheritedFolder ? inheritedFolder.name : parsed.folder,
+      isNewFolder: inheritedFolder ? false : parsed.isNewFolderSuggestion || !matchedFolder,
       tags: mergedTags,
       summary: parsed.summary,
       contentType: parsed.contentType,
@@ -164,44 +204,51 @@ export async function classifySingleBookmark(params: {
     };
 
     // 5. 审核模式 / 建议新分类 / 置信度不足 → 进入人工审核台，防止标签与分类失控
+    // 注：若同帖已有归属目录且非显式审核模式，直接归入同一目录完成摘要与标签提炼，避免拆散同帖
     const needsReview =
       params.mode === 'review' ||
-      suggestion.isNewFolder ||
-      suggestion.confidence < params.settings.llm.confidenceThreshold;
+      (!inheritedFolder &&
+        (suggestion.isNewFolder ||
+          suggestion.confidence < params.settings.llm.confidenceThreshold));
 
-    if (needsReview) {
-      const reviewRecord: BookmarkRecord = {
-        ...bookmark,
-        folderId: ruleMatch?.folderId ?? bookmark.folderId,
-        aiStatus: 'review',
-        aiSuggestion: suggestion,
-        aiError: undefined,
-        updatedAt: Date.now(),
-      };
-      await db.bookmarks.put(reviewRecord);
-      return { status: 'review', bookmark: reviewRecord };
-    }
-
-    // 6. 高置信度命中现有目录 → 自动应用落库
-    const applied = await applyAiSuggestionToBookmark(
-      bookmark.id,
-      suggestion,
-      {
-        allowCreateFolder: false,
-        overrideFolderId: ruleMatch?.folderId ?? matchedFolder?.id,
-        overrideTags: mergedTags,
-      },
-      db,
-    );
-
-    return { status: 'done', bookmark: applied ?? undefined };
+    const updated = await writeCurrent('processing', (current) => {
+      // 用户手动整理优先，冲突的自动分类转为待审核。
+      const edited =
+        current.folderId !== bookmark.folderId ||
+        current.tags.length !== bookmark.tags.length ||
+        current.tags.some((tag, index) => tag !== bookmark.tags[index]);
+      const folderId = ruleMatch?.folderId ?? inheritedFolder?.id;
+      if (needsReview || edited) {
+        return {
+          ...current,
+          folderId: edited ? current.folderId : (folderId ?? current.folderId),
+          aiStatus: 'review',
+          aiSuggestion: suggestion,
+          aiError: undefined,
+          updatedAt: Date.now(),
+        };
+      }
+      return withAiSuggestion(
+        current,
+        suggestion,
+        folderId ?? matchedFolder?.id ?? current.folderId,
+        mergedTags,
+      );
+    });
+    if (!updated) return { status: 'skipped' };
+    return {
+      status: updated.aiStatus === 'review' ? 'review' : 'done',
+      bookmark: updated,
+      latencyMs: completion.latencyMs,
+    };
   } catch (err) {
     const message = (err as Error).message || 'AI 分类异常';
-    await db.bookmarks.update(bookmark.id, {
+    const failed = await writeCurrent('processing', (current) => ({
+      ...current,
       aiStatus: 'failed',
       aiError: message,
       updatedAt: Date.now(),
-    });
-    return { status: 'failed', error: message };
+    }));
+    return failed ? { status: 'failed', error: message } : { status: 'skipped' };
   }
 }

@@ -101,4 +101,44 @@ describe('AI Prompt 构建与结构化 JSON 容错解析', () => {
   it('estimateTokens 对中英混排估算合理', () => {
     expect(estimateTokens('Hello world 你好世界')).toBeGreaterThan(3);
   });
+
+  it('同帖已有归类（inheritedFolderName）走超轻 Prompt，省略全套目录树显著减少输入 Token', () => {
+    const longBody = '配置说明步骤。'.repeat(260);
+    const fullPrompt = buildClassifyPrompt({
+      bookmark: {
+        title: 'Docker 调优实战',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: ['docker'],
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/8',
+      },
+      markdownBody: longBody,
+      folders,
+      existingTags: ['Docker', 'Linux'],
+      maxInputChars: 1400,
+      allowBody: true,
+    });
+
+    const lightPrompt = buildClassifyPrompt({
+      bookmark: {
+        title: 'Docker 调优实战',
+        author: 'bob',
+        discourseCategory: '开发调优',
+        discourseTags: ['docker'],
+        postNumber: 14,
+        url: 'https://linux.do/t/topic/8/14',
+      },
+      markdownBody: longBody,
+      folders,
+      existingTags: ['Docker', 'Linux'],
+      maxInputChars: 1400,
+      allowBody: true,
+      inheritedFolderName: '教程攻略',
+    });
+
+    expect(lightPrompt.system).toContain('同帖已归属分类：教程攻略');
+    expect(lightPrompt.system).not.toContain('羊毛福利');
+    expect(lightPrompt.estimatedTokens).toBeLessThan(fullPrompt.estimatedTokens);
+  });
 });

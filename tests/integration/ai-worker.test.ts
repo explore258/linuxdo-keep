@@ -2,8 +2,15 @@
 import { HttpResponse, http } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { classifySingleBookmark } from '@/core/ai/classifier';
 import { createVaultDb, type VaultDatabase } from '@/core/db';
-import { importNativeBookmarkRecord, upsertBookmarkWithSnapshot } from '@/core/db/repository';
+import {
+  deleteBookmark,
+  importNativeBookmarkRecord,
+  restoreBookmark,
+  softDeleteBookmark,
+  upsertBookmarkWithSnapshot,
+} from '@/core/db/repository';
 import { AiQueueWorker } from '@/entrypoints/background/ai-worker';
 import { type AppSettings, DEFAULT_SETTINGS } from '@/types';
 import llmFixtures from '../fixtures/llm-responses.json';
@@ -45,6 +52,70 @@ describe('AI 异步队列、隐私脱敏防线与崩溃恢复 (ai-worker)', () =
       model: 'mock-model',
     },
   };
+
+  it.each(['review', 'auto'] as const)(
+    '等待 AI 时保留用户修改，忽略已删除记录 (%s)',
+    async (mode) => {
+      for (const [index, action] of ['edit', 'trash', 'delete', 'note', 'restore'].entries()) {
+        const { bookmark } = await upsertBookmarkWithSnapshot(
+          {
+            topicId: 900 + index,
+            postNumber: 1,
+            title: '测试',
+            url: 'https://linux.do/t/topic/900',
+            author: 'test',
+            discourseCategory: '开发',
+            discourseTags: [],
+          },
+          db,
+        );
+        const id = bookmark.id;
+        const result = await classifySingleBookmark({
+          bookmarkId: id,
+          mode,
+          db,
+          settings: baseSettings,
+          fetchImpl: async () => {
+            await db.bookmarks.update(id, {
+              note: '新批注',
+              starred: true,
+              ...(action === 'note' ? {} : { folderId: 'tools', tags: ['手动'] }),
+            });
+            if (action === 'trash' || action === 'restore') await softDeleteBookmark(id, db);
+            if (action === 'restore') await restoreBookmark(id, db);
+            if (action === 'delete') await deleteBookmark(id, db);
+            return Response.json(llmFixtures.valid);
+          },
+        });
+        const saved = await db.bookmarks.get(id);
+        if (action === 'note') {
+          expect(saved).toMatchObject({
+            note: '新批注',
+            starred: true,
+            aiStatus: mode === 'auto' ? 'done' : 'review',
+          });
+          if (mode === 'auto') expect(saved?.folderId).toBe('guides');
+          continue;
+        }
+        if (action === 'restore') {
+          expect(saved?.deletedAt).toBeUndefined();
+          expect(saved?.aiStatus).toBe('skipped');
+        }
+        if (action === 'delete') expect(saved).toBeUndefined();
+        else {
+          expect(saved).toMatchObject({
+            note: '新批注',
+            starred: true,
+            folderId: 'tools',
+            tags: ['手动'],
+          });
+          if (action === 'trash') expect(saved?.deletedAt).toBeTruthy();
+        }
+        if (action !== 'edit') expect(result.status).toBe('skipped');
+        else expect(result.status).toBe('review');
+      }
+    },
+  );
 
   beforeAll(() => server.listen());
   afterAll(() => server.close());
@@ -336,5 +407,218 @@ describe('AI 异步队列、隐私脱敏防线与崩溃恢复 (ai-worker)', () =
     // llmFixtures.valid 返回 ["Cloudflare", "图床", "Workers"]；严格模式下仅命中已有库 `cloudflare` 并对齐大小写
     expect(updated?.aiStatus).toBe('done');
     expect(updated?.tags).toEqual(['cloudflare']);
+  });
+
+  it('同帖主楼已有归类时，新增回复楼层 AI 分类自动锁定同帖分类绝不拆散（即便 LLM 建议新建低置信分类）', async () => {
+    mockMode = 'newFolder';
+    // 主楼已归类到 guides
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 108,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/108',
+        title: '同帖防拆散测试',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        folderId: 'guides',
+        aiStatus: 'done',
+      },
+      db,
+    );
+    // 新收藏同帖 #14 楼
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 108,
+        postNumber: 14,
+        url: 'https://linux.do/t/topic/108/14',
+        title: '同帖防拆散测试',
+        author: 'bob',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '14楼补充了额外的散热与脚本方案',
+      },
+      db,
+    );
+
+    const worker = new AiQueueWorker({
+      db,
+      getSettingsFn: async () => baseSettings,
+      intervalMs: 0,
+      sleepFn: async () => undefined,
+    });
+
+    await worker.enqueue(['108:14'], 'auto');
+    await worker.processAll();
+
+    // Prompt 中携带了同帖已归属分类上下文
+    expect(capturedPayloads[0]?.body).toContain('同帖已归属分类：教程攻略');
+    // 落库结果锁定归入主楼所在的 guides，不被 LLM 的「硬件折腾」新分类建议拆散
+    const updated = await db.bookmarks.get('108:14');
+    expect(updated?.aiStatus).toBe('done');
+    expect(updated?.folderId).toBe('guides');
+  });
+
+  it('跨帖有界并发提速且同帖严格串行：主楼先落库后同帖回复再执行并自动继承分类，且附带 max_tokens 与 JSON 模式', async () => {
+    let activeRequests = 0;
+    let maxConcurrent = 0;
+    const events: string[] = [];
+    const bodies: Array<Record<string, unknown>> = [];
+
+    server.use(
+      http.post('https://concurrent-llm.local/v1/chat/completions', async ({ request }) => {
+        const body = (await request.json()) as {
+          messages: Array<{ role: string; content: string }>;
+          max_tokens?: number;
+          response_format?: { type: string };
+        };
+        bodies.push(body as unknown as Record<string, unknown>);
+        const userText = body.messages[1]?.content ?? '';
+        const tag = userText.includes('T201-OP')
+          ? '201:1'
+          : userText.includes('T201-R14')
+            ? '201:14'
+            : userText.includes('T202-OP')
+              ? '202:1'
+              : '203:1';
+
+        activeRequests++;
+        maxConcurrent = Math.max(maxConcurrent, activeRequests);
+        events.push(`start:${tag}`);
+        await new Promise((r) => setTimeout(r, 45));
+        events.push(`end:${tag}`);
+        activeRequests--;
+
+        // 对 201:14 故意返回低置信新分类，验证主楼先完成后回复仍被锁定归入 guides
+        if (tag === '201:14') {
+          return HttpResponse.json(llmFixtures.newFolderLowConfidence);
+        }
+        return HttpResponse.json(llmFixtures.valid);
+      }),
+    );
+
+    // 刻意先放同帖回复 201:14，再放主楼 201:1，验证调度器依然优先调度主楼 #1
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 201,
+        postNumber: 14,
+        url: 'https://linux.do/t/topic/201/14',
+        title: 'T201-R14 同帖回复',
+        author: 'bob',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '14楼补充',
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 201,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/201',
+        title: 'T201-OP 同帖主楼',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '主楼正文',
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 202,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/202',
+        title: 'T202-OP 独立帖子A',
+        author: 'c',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '正文A',
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 203,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/203',
+        title: 'T203-OP 独立帖子B',
+        author: 'd',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '正文B',
+      },
+      db,
+    );
+
+    const worker = new AiQueueWorker({
+      db,
+      getSettingsFn: async () => ({
+        ...baseSettings,
+        llm: {
+          ...baseSettings.llm,
+          baseUrl: 'https://concurrent-llm.local/v1',
+          concurrency: 3,
+        },
+      }),
+      intervalMs: 0,
+      sleepFn: async () => undefined,
+    });
+
+    await worker.enqueue(['201:14', '201:1', '202:1', '203:1'], 'auto');
+    const processed = await worker.processAll();
+
+    expect(processed).toBe(4);
+    // 跨帖 201/202/203 真实达到 3 路并发
+    expect(maxConcurrent).toBe(3);
+    // 同帖主楼 201:1 必须在回复 201:14 启动前彻底完成，避免同帖竞态
+    expect(events.indexOf('end:201:1')).toBeLessThan(events.indexOf('start:201:14'));
+
+    // 校验所有分类请求均携带小输出预算与 JSON Mode
+    for (const reqBody of bodies) {
+      expect(reqBody.max_tokens).toBe(380);
+      expect(reqBody.response_format).toEqual({ type: 'json_object' });
+    }
+
+    // 校验 201:14 继承了主楼 201:1 刚落库的 guides 分类，未被拆散
+    const op = await db.bookmarks.get('201:1');
+    const reply = await db.bookmarks.get('201:14');
+    expect(op?.folderId).toBe('guides');
+    expect(reply?.folderId).toBe('guides');
+    expect(reply?.aiStatus).toBe('done');
+  });
+
+  it('开启真实错峰 intervalMs > 0 且接口极速返回时，所有排队任务精确各处理 1 次绝不重复领取或遗漏', async () => {
+    for (const topicId of [301, 302, 303]) {
+      await upsertBookmarkWithSnapshot(
+        {
+          topicId,
+          postNumber: 1,
+          url: `https://linux.do/t/topic/${topicId}`,
+          title: `极速错峰测试 ${topicId}`,
+          author: 'tester',
+          discourseCategory: '开发调优',
+          discourseTags: [],
+          snapshotMarkdown: '正文',
+        },
+        db,
+      );
+    }
+
+    const worker = new AiQueueWorker({
+      db,
+      getSettingsFn: async () => baseSettings,
+      intervalMs: 30,
+    });
+
+    await worker.enqueue(['301:1', '302:1', '303:1'], 'review');
+    const processed = await worker.processAll();
+
+    expect(processed).toBe(3);
+    expect(capturedPayloads).toHaveLength(3);
+    expect(await db.aiQueue.count()).toBe(0);
+    for (const id of ['301:1', '302:1', '303:1']) {
+      expect((await db.bookmarks.get(id))?.aiStatus).toBe('review');
+    }
   });
 });

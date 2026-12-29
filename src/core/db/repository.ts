@@ -61,10 +61,16 @@ export async function upsertBookmarkWithSnapshot(
     compressedSnapshot = await compressText(input.snapshotMarkdown);
   }
 
-  return db.transaction('rw', [db.bookmarks, db.snapshots], async () => {
+  return db.transaction('rw', [db.bookmarks, db.snapshots, db.folders], async () => {
     const existing = await db.bookmarks.get(id);
     const wasTrashed = Boolean(existing?.deletedAt);
     const duplicated = Boolean(existing && !wasTrashed);
+
+    // 若新建记录（或从回收站恢复时仍处于待整理）未显式指定目录，自动继承同帖已有分类防止同帖拆散
+    let inheritedFolderId: string | null = null;
+    if (!input.folderId && (!existing || (wasTrashed && existing.folderId === 'inbox'))) {
+      inheritedFolderId = await resolveTopicExistingFolderIdInTx(input.topicId, id, db);
+    }
 
     const snapshotBytes = compressedSnapshot
       ? compressedSnapshot.byteLength
@@ -80,6 +86,11 @@ export async function upsertBookmarkWithSnapshot(
           isPrivateMessage: existing.isPrivateMessage || input.isPrivateMessage,
           discourseTags:
             input.discourseTags.length > 0 ? input.discourseTags : existing.discourseTags,
+          folderId:
+            input.folderId ??
+            (wasTrashed && existing.folderId === 'inbox' && inheritedFolderId
+              ? inheritedFolderId
+              : existing.folderId),
           deletedAt: undefined,
           postCreatedAt: input.postCreatedAt ?? existing.postCreatedAt,
           hasSnapshot: Boolean(compressedSnapshot) || existing.hasSnapshot,
@@ -95,7 +106,7 @@ export async function upsertBookmarkWithSnapshot(
           author: input.author,
           discourseCategory: input.discourseCategory,
           discourseTags: input.discourseTags,
-          folderId: input.folderId ?? 'inbox',
+          folderId: input.folderId ?? inheritedFolderId ?? 'inbox',
           tags: input.tags ?? [],
           summary: input.summary ?? '',
           note: input.note?.trim() || undefined,
@@ -164,7 +175,7 @@ export async function importNativeBookmarkRecord(
   }
 
   const now = Date.now();
-  return db.transaction('rw', [db.bookmarks], async () => {
+  return db.transaction('rw', [db.bookmarks, db.folders], async () => {
     const existing = await db.bookmarks.get(id);
     if (existing) {
       // 仅对缺失的元数据做无损补齐（不复活回收站、不改用户分类/标签/已读/手写批注）
@@ -190,6 +201,8 @@ export async function importNativeBookmarkRecord(
       return { status: 'existing', bookmark: existing };
     }
 
+    const inheritedFolderId = await resolveTopicExistingFolderIdInTx(input.topicId, id, db);
+
     const record: BookmarkRecord = {
       id,
       topicId: input.topicId,
@@ -200,7 +213,7 @@ export async function importNativeBookmarkRecord(
       author: input.author,
       discourseCategory: input.discourseCategory,
       discourseTags: input.discourseTags,
-      folderId: 'inbox',
+      folderId: inheritedFolderId ?? 'inbox',
       tags: [],
       summary: input.excerpt?.trim() || '',
       note: input.note?.trim() || undefined,
@@ -320,6 +333,17 @@ export async function deleteBookmark(
   });
 }
 
+// 删除会同时取消队列任务，恢复收藏时不能继续显示为整理中。
+function trashedBookmark(bookmark: BookmarkRecord, now: number): BookmarkRecord {
+  const cancelled = bookmark.aiStatus === 'pending' || bookmark.aiStatus === 'processing';
+  return {
+    ...bookmark,
+    deletedAt: now,
+    updatedAt: now,
+    aiStatus: cancelled ? 'skipped' : bookmark.aiStatus,
+  };
+}
+
 /** 软删除：将收藏移入回收站（保留快照以便随时恢复，同时清理未执行的 AI 队列任务） */
 export async function softDeleteBookmark(
   bookmarkId: string,
@@ -329,7 +353,7 @@ export async function softDeleteBookmark(
   return db.transaction('rw', [db.bookmarks, db.aiQueue], async () => {
     const existing = await db.bookmarks.get(bookmarkId);
     if (!existing) return false;
-    await db.bookmarks.update(bookmarkId, { deletedAt: now, updatedAt: now });
+    await db.bookmarks.put(trashedBookmark(existing, now));
     await db.aiQueue.where('bookmarkId').equals(bookmarkId).delete();
     return true;
   });
@@ -348,7 +372,7 @@ export async function softDeleteBookmarksBatch(
     );
     if (records.length === 0) return [];
     const movedIds = records.map((b) => b.id);
-    await db.bookmarks.bulkPut(records.map((b) => ({ ...b, deletedAt: now, updatedAt: now })));
+    await db.bookmarks.bulkPut(records.map((b) => trashedBookmark(b, now)));
     await db.aiQueue.where('bookmarkId').anyOf(movedIds).delete();
     return movedIds;
   });
@@ -993,6 +1017,27 @@ export async function deleteEmptyFolders(
   });
 }
 
+export function withAiSuggestion(
+  bookmark: BookmarkRecord,
+  suggestion: AiSuggestion,
+  targetFolderId: string,
+  finalTags: string[],
+): BookmarkRecord {
+  return {
+    ...bookmark,
+    folderId: targetFolderId,
+    tags: finalTags,
+    summary: suggestion.summary || bookmark.summary,
+    contentType: suggestion.contentType,
+    timeliness: suggestion.timeliness,
+    extractedLinks: suggestion.extractedLinks,
+    aiStatus: 'done',
+    aiSuggestion: undefined,
+    aiError: undefined,
+    updatedAt: Date.now(),
+  };
+}
+
 export async function applyAiSuggestionToBookmark(
   bookmarkId: string,
   suggestion: AiSuggestion,
@@ -1025,20 +1070,7 @@ export async function applyAiSuggestionToBookmark(
   const existingTags = computeTagStats(allBookmarks.filter((b) => !b.deletedAt)).map((s) => s.tag);
   const finalTags = normalizeTags(options.overrideTags ?? suggestion.tags, existingTags, 8);
 
-  const updated: BookmarkRecord = {
-    ...bookmark,
-    folderId: targetFolderId,
-    tags: finalTags,
-    summary: suggestion.summary || bookmark.summary,
-    contentType: suggestion.contentType,
-    timeliness: suggestion.timeliness,
-    extractedLinks: suggestion.extractedLinks,
-    aiStatus: 'done',
-    aiSuggestion: undefined,
-    aiError: undefined,
-    updatedAt: Date.now(),
-  };
-
+  const updated = withAiSuggestion(bookmark, suggestion, targetFolderId, finalTags);
   await db.bookmarks.put(updated);
   return updated;
 }
@@ -1249,4 +1281,75 @@ export async function getTopicBookmarkStatuses(
     result[pn] = savedSet.has(pn);
   }
   return result;
+}
+
+async function resolveTopicExistingFolderIdInTx(
+  topicId: number,
+  excludeBookmarkId: string | undefined,
+  db: VaultDatabase,
+): Promise<string | null> {
+  const siblings = await db.bookmarks.where('topicId').equals(topicId).toArray();
+  const classified = siblings.filter(
+    (b) => !b.deletedAt && b.id !== excludeBookmarkId && b.folderId && b.folderId !== 'inbox',
+  );
+  if (classified.length === 0) return null;
+
+  // 优先采用主楼（postNumber === 1）的分类，其次采用最近更新的已归类楼层
+  classified.sort((a, b) => {
+    const aIsOp = a.postNumber === 1 ? 1 : 0;
+    const bIsOp = b.postNumber === 1 ? 1 : 0;
+    if (aIsOp !== bIsOp) return bIsOp - aIsOp;
+    return b.updatedAt - a.updatedAt;
+  });
+
+  for (const candidate of classified) {
+    const folder = await db.folders.get(candidate.folderId);
+    if (folder) return folder.id;
+  }
+  return null;
+}
+
+/** 查询同一帖（topicId）下是否已有已归类（非待整理）的收藏目录，优先主楼分类 */
+export async function resolveTopicExistingFolderId(
+  topicId: number,
+  excludeBookmarkId?: string,
+  db: VaultDatabase = vaultDb,
+): Promise<string | null> {
+  return resolveTopicExistingFolderIdInTx(topicId, excludeBookmarkId, db);
+}
+
+/** 获取同一帖下全部活跃收藏楼层（按楼层号升序） */
+export async function getActiveBookmarksByTopic(
+  topicId: number,
+  db: VaultDatabase = vaultDb,
+): Promise<BookmarkRecord[]> {
+  const all = await db.bookmarks.where('topicId').equals(topicId).toArray();
+  return all.filter((b) => !b.deletedAt).sort((a, b) => a.postNumber - b.postNumber);
+}
+
+/** 将同一帖下所有活跃楼层统一归入指定分类（单事务更新，解决历史同帖跨分类） */
+export async function unifyTopicBookmarksFolder(
+  topicId: number,
+  targetFolderId: string,
+  db: VaultDatabase = vaultDb,
+): Promise<number> {
+  await ensureDefaultFolders(db);
+  const now = Date.now();
+  return db.transaction('rw', [db.folders, db.bookmarks], async () => {
+    const folder = await db.folders.get(targetFolderId);
+    if (!folder) {
+      throw new Error('目标分类不存在');
+    }
+    const siblings = await db.bookmarks.where('topicId').equals(topicId).toArray();
+    const targets = siblings.filter((b) => !b.deletedAt && b.folderId !== targetFolderId);
+    if (targets.length === 0) return 0;
+    await db.bookmarks.bulkPut(
+      targets.map((b) => ({
+        ...b,
+        folderId: targetFolderId,
+        updatedAt: now,
+      })),
+    );
+    return targets.length;
+  });
 }
