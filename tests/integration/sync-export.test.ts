@@ -4,6 +4,7 @@ import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createVaultDb, type VaultDatabase } from '@/core/db';
 import {
+  getBookmarksNeedingSnapshotBackfill,
   getSnapshotMarkdown,
   reorderFolders,
   updateBookmarkNote,
@@ -55,6 +56,61 @@ const server = setupServer(
 describe('脱敏导出、冲突合并与 WebDAV/Gist 云同步 (sync-export)', () => {
   let dbA: VaultDatabase;
   let dbB: VaultDatabase;
+
+  it('仅同步元数据时按本机快照修正标记，完整恢复不受书签更新时间限制', async () => {
+    const { bookmark } = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 910,
+        postNumber: 1,
+        title: '测试',
+        author: 'test',
+        url: 'https://linux.do/t/topic/910',
+        discourseCategory: '开发',
+        discourseTags: [],
+        snapshotMarkdown: '离线正文',
+      },
+      dbA,
+    );
+    const id = bookmark.id;
+    const metadata = await buildSanitizedBackupPayload({ db: dbA, includeSnapshots: false });
+    await mergeBackupPayload(metadata, dbB);
+    expect(await dbB.bookmarks.get(id)).toMatchObject({ hasSnapshot: false, snapshotSizeBytes: 0 });
+    expect((await getBookmarksNeedingSnapshotBackfill(undefined, dbB)).map((b) => b.id)).toEqual([
+      id,
+    ]);
+    await dbB.bookmarks.put(bookmark);
+    await mergeBackupPayload(metadata, dbB);
+    expect((await dbB.bookmarks.get(id))?.hasSnapshot).toBe(false);
+    await mergeBackupPayload(
+      await buildSanitizedBackupPayload({ db: dbA, includeSnapshots: true }),
+      dbB,
+    );
+    expect(await dbB.bookmarks.get(id)).toMatchObject({
+      hasSnapshot: true,
+      snapshotSizeBytes: bookmark.snapshotSizeBytes,
+    });
+    await mergeBackupPayload(
+      {
+        ...metadata,
+        bookmarks: [
+          {
+            ...bookmark,
+            updatedAt: bookmark.updatedAt + 1,
+            hasSnapshot: false,
+            snapshotSizeBytes: 0,
+            note: '远端批注',
+          },
+        ],
+      },
+      dbB,
+    );
+    expect(await dbB.bookmarks.get(id)).toMatchObject({
+      hasSnapshot: true,
+      snapshotSizeBytes: bookmark.snapshotSizeBytes,
+      note: '远端批注',
+    });
+    expect(await getSnapshotMarkdown(id, dbB)).toBe('离线正文');
+  });
 
   it('同名异 ID 分类双向映射，修复旧悬空引用并保留本机新批注和私信标记', async () => {
     const { bookmark } = await upsertBookmarkWithSnapshot(

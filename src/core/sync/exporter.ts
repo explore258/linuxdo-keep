@@ -116,8 +116,10 @@ export async function mergeBackupPayload(
       }
     }
 
+    const affected = new Set<string>();
     const folderIds = new Set(await db.folders.toCollection().primaryKeys());
     for (const bookmark of payload.bookmarks ?? []) {
+      affected.add(bookmark.id);
       const existing = await db.bookmarks.get(bookmark.id);
       // 时间戳决定内容归属，分类引用始终以本机为准，旧数据也可在下次合并时修复。
       const winner = !existing || bookmark.updatedAt > existing.updatedAt ? bookmark : existing;
@@ -136,6 +138,7 @@ export async function mergeBackupPayload(
     }
 
     for (const snap of payload.snapshots ?? []) {
+      affected.add(snap.bookmarkId);
       const existing = await db.snapshots.get(snap.bookmarkId);
       if (!existing || snap.capturedAt > existing.capturedAt) {
         await db.snapshots.put({
@@ -147,6 +150,28 @@ export async function mergeBackupPayload(
         });
         importedSnapshots++;
       }
+    }
+
+    // 快照独立于书签时间戳合并。即使书签没有更新，也要修复旧版本遗留的错误标记。
+    // 分批读取，避免一次把整个快照库载入内存。
+    const ids = [...affected];
+    const batchSize = 64;
+    for (let offset = 0; offset < ids.length; offset += batchSize) {
+      const batch = ids.slice(offset, offset + batchSize);
+      const [records, snapshots] = await Promise.all([
+        db.bookmarks.bulkGet(batch),
+        db.snapshots.bulkGet(batch),
+      ]);
+      const repairs: BookmarkRecord[] = [];
+      for (const [index, local] of records.entries()) {
+        if (!local) continue;
+        const bytes = snapshots[index]?.compressed.byteLength ?? 0;
+        const hasSnapshot = bytes > 0;
+        if (local.hasSnapshot !== hasSnapshot || local.snapshotSizeBytes !== bytes) {
+          repairs.push({ ...local, hasSnapshot, snapshotSizeBytes: bytes });
+        }
+      }
+      if (repairs.length) await db.bookmarks.bulkPut(repairs);
     }
   });
 
