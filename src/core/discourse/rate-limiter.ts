@@ -174,7 +174,8 @@ export class DiscourseRateLimiter {
             }
           }
 
-          const retryable = status === 429 || (status !== undefined && status >= 500);
+          const retryable =
+            err instanceof TypeError || status === 429 || (status !== undefined && status >= 500);
           if (!retryable || attempt >= this.maxRetries) {
             this.consecutiveFailures++;
             throw err;

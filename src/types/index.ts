@@ -197,6 +197,7 @@ export interface NativeImportProgress {
     | 'idle'
     | 'detecting'
     | 'categories'
+    | 'preview'
     | 'listing'
     | 'snapshots'
     | 'done'
@@ -357,7 +358,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     fetchFullSnapshots: true,
     maxSnapshotsPerRun: 25,
     importAsRead: true,
-    triggerAiOnSync: true,
+    triggerAiOnSync: false,
     ignoredBookmarkIds: [],
   },
   rules: [],

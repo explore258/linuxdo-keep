@@ -1,3 +1,4 @@
+import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Activity,
   BookOpen,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { browser } from 'wxt/browser';
+import { isLlmConfigured } from '@/core/ai/client';
 import { vaultDb } from '@/core/db';
 import {
   applyAiSuggestionsBatch,
@@ -44,6 +46,7 @@ import {
   mergeBackupPayload,
   type VaultBackupPayload,
 } from '@/core/sync/exporter';
+import { nativeKey } from '@/core/sync/native-migration';
 import type {
   AiTagMode,
   AppSettings,
@@ -170,6 +173,48 @@ export function SettingsCenter({
     };
   }, []);
 
+  const taskKey = nativeKey(
+    importOrigin.trim() || 'https://linux.do',
+    importUsername.trim() || settings.nativeSync.username,
+  );
+  const scan = useLiveQuery(() => vaultDb.nativeTasks.get(taskKey), [taskKey]);
+  const delta = useLiveQuery(() => vaultDb.nativeTasks.get(`${taskKey}:delta`), [taskKey]);
+  const ignored = useLiveQuery(() => vaultDb.nativeIgnored.toCollection().primaryKeys(), []) ?? [];
+  const ignoredCount = new Set([...ignored, ...settings.nativeSync.ignoredBookmarkIds]).size;
+  const nativeBusy = importing || backfilling || !!nativeProgress?.running;
+  const pendingScan = !!scan && scan.phase !== 'done';
+  const [batchSize, setBatchSize] = useState(10);
+  const [scope, setScope] = useState('snapshots');
+  const [aiSubmitting, setAiSubmitting] = useState(false);
+  const nativeItems = useMemo(
+    () => bookmarks.filter((b) => b.source === 'native-import' || b.source === 'native-sync'),
+    [bookmarks],
+  );
+  const candidates = nativeItems
+    .filter(
+      (b) =>
+        !b.snapshotBackfillFailed &&
+        (b.aiStatus === 'skipped' || b.aiStatus === 'failed') &&
+        (scope === 'all' || b.hasSnapshot),
+    )
+    .slice(0, batchSize);
+  const failures = bookmarks.filter((b) => b.snapshotBackfillFailed && !b.hasSnapshot);
+  const queueMigration = async () => {
+    if (!isLlmConfigured(settings.llm)) {
+      flash('请先在模型设置中配置 AI');
+      return;
+    }
+    setAiSubmitting(true);
+    try {
+      const { queued } = await sendMessage('enqueueAiClassify', {
+        bookmarkIds: candidates.map((b) => b.id),
+        mode: 'review',
+      });
+      flash(`已提交 ${queued} 篇，请在 AI 待审核中查看建议`);
+    } finally {
+      setAiSubmitting(false);
+    }
+  };
   const missingSnapshotCount = useMemo(
     () =>
       bookmarks.filter(
@@ -433,7 +478,10 @@ export function SettingsCenter({
     }
   };
 
-  const handleImportNative = async (mode: 'full' | 'incremental' = 'full') => {
+  const handleImportNative = async (
+    mode: 'full' | 'incremental' = 'full',
+    action?: 'confirm' | 'scan' | 'discard',
+  ) => {
     const origin = importOrigin.trim() || 'https://linux.do';
     const username = importUsername.trim();
     setImporting(true);
@@ -442,6 +490,7 @@ export function SettingsCenter({
         baseOrigin: origin,
         username: username || undefined,
         mode,
+        action,
         fetchFullSnapshots: settings.nativeSync.fetchFullSnapshots,
         maxSnapshots: settings.nativeSync.maxSnapshotsPerRun,
         importAsRead: settings.nativeSync.importAsRead,
@@ -460,14 +509,15 @@ export function SettingsCenter({
     }
   };
 
-  const handleBackfillSnapshots = async () => {
+  const handleBackfillSnapshots = async (continuous = false, retryId?: string) => {
     const origin = importOrigin.trim() || settings.nativeSync.baseOrigin || 'https://linux.do';
     setBackfilling(true);
     try {
       const res = await sendMessage('backfillMissingSnapshots', {
         baseOrigin: origin,
         maxCount: settings.nativeSync.maxSnapshotsPerRun,
-        triggerAi: settings.nativeSync.triggerAiOnSync,
+        continuous,
+        retryId,
       });
       if (res.errors.length > 0) {
         flash(`${res.summary}（提示：${res.errors.join('；')}）`);
@@ -574,9 +624,9 @@ export function SettingsCenter({
           chrome?: { runtime?: { getManifest?: () => { version?: string } } };
         }
       ).chrome?.runtime?.getManifest?.();
-      return manifest?.version ?? '1.2.0';
+      return manifest?.version ?? '1.3.0';
     } catch {
-      return '1.2.0';
+      return '1.3.0';
     }
   })();
 
@@ -1153,11 +1203,18 @@ export function SettingsCenter({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                      Linux.do 原生书签导入与单向同步
+                      01　扫描并导入 Linux.do 书签
                     </h2>
                     <p className="mt-1 text-xs text-[var(--text-muted)]">
-                      纯只读复用当前登录态（1.2~2.6s 拟人串行限速 + Cloudflare/429
-                      自动熔断），自动映射真实板块名以生效隐私防线，手机端书签备注同步转入「个人批注」。
+                      先预览，确认后写入并回查新增。保留本地批注、分类与原站书签。历史导入不会调用
+                      AI。
+                      <button
+                        type="button"
+                        className="ml-2 text-[var(--accent-text)] underline"
+                        onClick={() => void handleExportJson(true)}
+                      >
+                        先备份本地收藏
+                      </button>
                     </p>
                   </div>
                   <Badge tone="teal">单向只读 · 零风控写操作</Badge>
@@ -1192,22 +1249,6 @@ export function SettingsCenter({
                 <div className="mt-3.5 space-y-2 text-xs text-[var(--text-secondary)]">
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
-                      data-testid="native-fetch-snapshots-toggle"
-                      type="checkbox"
-                      checked={settings.nativeSync.fetchFullSnapshots}
-                      onChange={(e) =>
-                        void handlePatchNativeSync({ fetchFullSnapshots: e.target.checked })
-                      }
-                    />
-                    <span>
-                      同时慢速补抓完整离线正文快照（单次安全上限{' '}
-                      <strong>{settings.nativeSync.maxSnapshotsPerRun}</strong> 篇，404/403
-                      自动标记失效不丢记录）
-                    </span>
-                  </label>
-
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
                       data-testid="native-import-as-read-toggle"
                       type="checkbox"
                       checked={settings.nativeSync.importAsRead}
@@ -1219,57 +1260,137 @@ export function SettingsCenter({
                       首次全量导入的历史书签默认标为「已读」（避免淹没未读待看；增量同步的新增手机书签始终标为未读）
                     </span>
                   </label>
-
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      data-testid="native-trigger-ai-toggle"
-                      type="checkbox"
-                      checked={settings.nativeSync.triggerAiOnSync}
-                      onChange={(e) =>
-                        void handlePatchNativeSync({ triggerAiOnSync: e.target.checked })
-                      }
-                    />
-                    <span>
-                      新增书签自动排队进入 AI
-                      审核台（遵循前置规则与隐私板块脱敏，绝不自动乱建新分类）
-                    </span>
-                  </label>
                 </div>
-
-                <div className="mt-4 flex flex-wrap items-center gap-2">
+                <div className="mt-3 flex flex-wrap items-center gap-2">
                   <Button
-                    data-testid="sync-native-incremental-btn"
                     variant="primary"
                     size="md"
-                    disabled={importing || backfilling || Boolean(nativeProgress?.running)}
-                    onClick={() => void handleImportNative('incremental')}
-                  >
-                    <RefreshCw className={cn('h-3.5 w-3.5', importing && 'animate-spin')} />
-                    {importing ? '同步中…' : '增量同步新增'}
-                  </Button>
-
-                  <Button
                     data-testid="import-native-full-btn"
-                    variant="outline"
-                    size="md"
-                    disabled={importing || backfilling || Boolean(nativeProgress?.running)}
-                    onClick={() => void handleImportNative('full')}
+                    disabled={nativeBusy}
+                    onClick={() =>
+                      void handleImportNative(
+                        'full',
+                        scan?.phase === 'preview' || scan?.phase === 'write' ? 'confirm' : 'scan',
+                      )
+                    }
                   >
-                    {importing ? '限速导入中…' : '开始导入原生书签'}
+                    {scan?.phase === 'preview'
+                      ? '确认导入'
+                      : scan?.phase === 'write'
+                        ? '继续写入'
+                        : scan?.phase === 'scan'
+                          ? '继续扫描'
+                          : scan?.phase === 'done'
+                            ? '重新扫描全部书签'
+                            : '扫描并预览'}
                   </Button>
-
-                  {(importing || backfilling || nativeProgress?.running) && (
+                  {pendingScan && (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={nativeBusy}
+                      onClick={() => void handleImportNative('full', 'discard')}
+                    >
+                      取消任务，保留已写入收藏
+                    </Button>
+                  )}
+                  {!pendingScan && (
+                    <Button
+                      data-testid="sync-native-incremental-btn"
+                      variant="outline"
+                      size="md"
+                      disabled={nativeBusy}
+                      onClick={() => void handleImportNative('incremental')}
+                    >
+                      {delta?.phase === 'delta' ? '继续增量同步' : '增量同步新增'}
+                    </Button>
+                  )}
+                  {nativeBusy && (
                     <Button
                       data-testid="stop-native-sync-btn"
                       variant="danger"
                       size="md"
                       onClick={() => void handleStopNativeSync()}
                     >
-                      <Square className="h-3 w-3 fill-current" />
+                      <Square className="h-3 w-3" />
                       安全停止
                     </Button>
                   )}
                 </div>
+                {scan && (
+                  <div
+                    data-testid="native-report"
+                    className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong>
+                        @{importUsername || settings.nativeSync.username} ·{' '}
+                        {scan.phase === 'done'
+                          ? '历史导入已核对'
+                          : scan.phase === 'preview'
+                            ? '待确认 · 尚未写入收藏'
+                            : scan.phase === 'scan'
+                              ? '扫描进度'
+                              : '写入进度'}
+                      </strong>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() =>
+                          triggerDownload(
+                            'dokeep-import-report.json',
+                            JSON.stringify(
+                              {
+                                ...scan,
+                                paths: undefined,
+                                next: undefined,
+                                pages: scan.paths.length,
+                                failedSnapshots: failures.map((b) => b.id),
+                              },
+                              null,
+                              2,
+                            ),
+                            'application/json',
+                          )
+                        }
+                      >
+                        导出报告
+                      </Button>
+                    </div>
+                    <div className="my-3 grid grid-cols-3 gap-2 sm:grid-cols-5">
+                      {Object.entries({
+                        已扫描: scan.scanned,
+                        [scan.phase === 'preview' ? '预计新增' : '已新增']:
+                          scan.phase === 'preview' ? scan.estimated : scan.imported,
+                        重复: scan.existing,
+                        已忽略: scan.ignored,
+                        非帖子: scan.nonPost,
+                      }).map(([label, n]) => (
+                        <div key={label}>
+                          <div className="text-[var(--text-muted)]">{label}</div>
+                          <div className="mt-1 text-lg font-semibold tabular-nums">{n}</div>
+                        </div>
+                      ))}
+                    </div>
+                    {scan.paths.length} 页 ·{' '}
+                    {scan.next ? '尚有下一页' : scan.phase === 'scan' ? '等待重试' : '已到末页'} ·
+                    已写入核对 {scan.written} 页
+                    {scan.phase === 'done' && delta?.phase === 'done' && delta.finishedAt && (
+                      <p className="mt-1">最近一次增量检查新增 {delta.imported} 篇</p>
+                    )}
+                    {scan.error && (
+                      <p className="mt-2 text-rose-500">
+                        {scan.error} · 继续时仅重试未完成的页面。
+                      </p>
+                    )}
+                  </div>
+                )}
+                {delta?.phase === 'delta' && (
+                  <p className="mt-2 text-xs text-amber-600">
+                    增量核对尚未结束 · 已核对 {delta.paths.length} 页，新增 {delta.imported} 篇。
+                    {delta.error} 请继续增量同步。
+                  </p>
+                )}
 
                 {/* 实时进度与统计反馈卡片 */}
                 {nativeProgress && nativeProgress.phase !== 'idle' && (
@@ -1292,7 +1413,7 @@ export function SettingsCenter({
                         tone={
                           nativeProgress.running
                             ? 'teal'
-                            : nativeProgress.phase === 'done'
+                            : ['done', 'preview'].includes(nativeProgress.phase)
                               ? 'emerald'
                               : nativeProgress.phase === 'paused'
                                 ? 'amber'
@@ -1301,11 +1422,13 @@ export function SettingsCenter({
                       >
                         {nativeProgress.running
                           ? '进行中'
-                          : nativeProgress.phase === 'done'
-                            ? '已完成'
-                            : nativeProgress.phase === 'paused'
-                              ? '已安全暂停'
-                              : '异常'}
+                          : nativeProgress.phase === 'preview'
+                            ? '待确认'
+                            : nativeProgress.phase === 'done'
+                              ? '已完成'
+                              : nativeProgress.phase === 'paused'
+                                ? '已安全暂停'
+                                : '异常'}
                       </Badge>
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] opacity-80">
@@ -1353,6 +1476,41 @@ export function SettingsCenter({
                   </div>
                 )}
 
+                <h3 className="mt-5 text-sm font-semibold">02　补抓离线正文</h3>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  范围为当前站点缺少正文的有效收藏。连续补抓会在后台运行，重启浏览器后恢复，遇限流暂停。
+                </p>
+                {missingSnapshotCount > 0 && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={nativeBusy}
+                    data-testid="backfill-all"
+                    onClick={() => void handleBackfillSnapshots(true)}
+                  >
+                    连续补抓剩余正文
+                  </Button>
+                )}
+                {failures.length > 0 && (
+                  <details className="mt-3 text-xs">
+                    <summary>失效或无权限 · {failures.length} 篇，可单独重试</summary>
+                    {failures.map((b) => (
+                      <div key={b.id} className="mt-2 flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          {b.title} #{b.postNumber}
+                        </span>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          disabled={nativeBusy}
+                          onClick={() => void handleBackfillSnapshots(false, b.id)}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    ))}
+                  </details>
+                )}
                 {/* 缺失完整离线快照分批安全补抓提示条 */}
                 {missingSnapshotCount > 0 && (
                   <div
@@ -1378,6 +1536,42 @@ export function SettingsCenter({
                     </Button>
                   </div>
                 )}
+                <h3 className="mt-5 text-sm font-semibold">03　按批整理 AI 建议</h3>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  只提交原生导入中未整理或失败的记录，由你审核分类。预计 {candidates.length}{' '}
+                  项任务，重试可能额外计费。
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                  <select
+                    aria-label="AI 整理范围"
+                    className="bg-[var(--bg-canvas)] p-2"
+                    value={scope}
+                    onChange={(e) => setScope(e.target.value)}
+                  >
+                    <option value="snapshots">仅有完整正文</option>
+                    <option value="all">包含仅有摘要的书签</option>
+                  </select>
+                  <select
+                    aria-label="AI 每批数量"
+                    className="bg-[var(--bg-canvas)] p-2"
+                    value={batchSize}
+                    onChange={(e) => setBatchSize(Number(e.target.value))}
+                  >
+                    {[10, 25, 50, 100].map((n) => (
+                      <option key={n} value={n}>
+                        每批 {n} 篇
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={aiSubmitting || nativeBusy || !candidates.length || pendingScan}
+                    onClick={() => void queueMigration()}
+                  >
+                    提交 {candidates.length} 篇审核
+                  </Button>
+                </div>
               </div>
 
               {/* 2. 手机端单向「顺风车自动增量同步」配置 */}
@@ -1388,13 +1582,44 @@ export function SettingsCenter({
                       手机端单向「顺风车自动同步」
                     </h2>
                     <p className="mt-1 text-xs text-[var(--text-muted)]">
-                      不做后台定时轮询；仅当你电脑打开 Linux.do
-                      页面且超过冷却周期时，借当前已过盾会话静默检查第 1 页新增（连续命中 3
-                      条老书签立即早停，绝不复活回收站或已永久删除的条目）。
+                      访问论坛且冷却到期时检查新增，每次最多 3 页，未完时保留断点。每隔 7
+                      天借同步机会分批核对历史书签。
                     </p>
                   </div>
                 </div>
 
+                <div className="mt-3 space-y-2 text-xs">
+                  {' '}
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      data-testid="native-fetch-snapshots-toggle"
+                      type="checkbox"
+                      checked={settings.nativeSync.fetchFullSnapshots}
+                      onChange={(e) =>
+                        void handlePatchNativeSync({ fetchFullSnapshots: e.target.checked })
+                      }
+                    />
+                    <span>
+                      日常增量同步时慢速补抓完整离线正文快照（单次安全上限{' '}
+                      <strong>{settings.nativeSync.maxSnapshotsPerRun}</strong> 篇，404/403
+                      自动标记失效不丢记录）
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      data-testid="native-trigger-ai-toggle"
+                      type="checkbox"
+                      checked={settings.nativeSync.triggerAiOnSync}
+                      onChange={(e) =>
+                        void handlePatchNativeSync({ triggerAiOnSync: e.target.checked })
+                      }
+                    />
+                    <span>
+                      仅日常增量新增书签自动排队（每次最多 {settings.nativeSync.maxSnapshotsPerRun}{' '}
+                      篇）进入 AI 审核台（遵循前置规则与隐私板块脱敏，绝不自动乱建新分类）
+                    </span>
+                  </label>
+                </div>
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <label className="inline-flex items-center gap-2 font-medium text-[var(--text-primary)] cursor-pointer">
                     <input
@@ -1434,17 +1659,18 @@ export function SettingsCenter({
                       : '尚未执行过原生书签同步'}
                   </span>
 
-                  {settings.nativeSync.ignoredBookmarkIds.length > 0 && (
+                  {ignoredCount > 0 && (
                     <button
                       type="button"
                       data-testid="reset-ignored-native-btn"
                       onClick={async () => {
+                        await vaultDb.nativeIgnored.clear();
                         await handlePatchNativeSync({ ignoredBookmarkIds: [] });
-                        flash('已重置防复活忽略名单，下次同步将允许重新导入此前永久删除的原生书签');
+                        flash('已重置忽略名单，可重新扫描全部书签以导入此前永久删除的记录');
                       }}
                       className="text-[var(--accent-text)] hover:underline cursor-pointer"
                     >
-                      已忽略 {settings.nativeSync.ignoredBookmarkIds.length} 条已删书签 · 重置
+                      已忽略 {ignoredCount} 条已删书签 · 重置
                     </button>
                   )}
                 </div>

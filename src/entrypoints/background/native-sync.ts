@@ -1,17 +1,16 @@
 import { browser } from 'wxt/browser';
 import { isLlmConfigured } from '@/core/ai/client';
-import { vaultDb } from '@/core/db';
+import { type NativeTask, vaultDb } from '@/core/db';
 import {
   getBookmarksNeedingSnapshotBackfill,
-  importNativeBookmarkRecord,
   markSnapshotBackfillUnavailable,
   saveBackfilledSnapshot,
 } from '@/core/db/repository';
 import {
   detectCurrentDiscourseUser,
   fetchCategoryMap,
-  fetchNativeBookmarksPaged,
   fetchPostCookedHtml,
+  type NativeDiscourseBookmark,
 } from '@/core/discourse/api';
 import { htmlToCleanMarkdown } from '@/core/discourse/markdown';
 import {
@@ -22,12 +21,9 @@ import {
   RateLimitPauseError,
   UnauthorizedDiscourseError,
 } from '@/core/discourse/rate-limiter';
-import type {
-  BackfillSnapshotsResponse,
-  ImportNativeResponse,
-  PiggybackBookmarkPayload,
-} from '@/core/messaging/protocol';
+import type { BackfillSnapshotsResponse, ImportNativeResponse } from '@/core/messaging/protocol';
 import { getSettings, patchSettings } from '@/core/settings/store';
+import { migrate } from '@/core/sync/native-migration';
 import type { NativeImportProgress } from '@/types';
 import { defaultAiWorker } from './ai-worker';
 
@@ -64,8 +60,15 @@ async function publishProgress(progress: NativeImportProgress): Promise<void> {
   }
 }
 
-export function getActiveNativeSyncProgress(): NativeImportProgress | null {
-  return lastProgress;
+export async function getActiveNativeSyncProgress(): Promise<NativeImportProgress | null> {
+  if (lastProgress) return lastProgress;
+  const old = (await browser.storage.local.get(NATIVE_IMPORT_PROGRESS_KEY))[
+    NATIVE_IMPORT_PROGRESS_KEY
+  ] as NativeImportProgress | undefined;
+  if (!old) return null;
+  return old.running
+    ? { ...old, running: false, phase: 'paused', message: '任务已中断，保留上次断点，请继续' }
+    : old;
 }
 
 export function stopActiveNativeSync(): boolean {
@@ -106,67 +109,31 @@ export async function handleDetectDiscourseUser(baseOrigin: string): Promise<{
   }
 }
 
-export async function runNativeBookmarkImport(params: {
-  baseOrigin: string;
-  username?: string;
-  mode?: 'full' | 'incremental';
-  fetchFullSnapshots?: boolean;
-  maxSnapshots?: number;
-  importAsRead?: boolean;
-  triggerAi: boolean;
-}): Promise<ImportNativeResponse> {
-  if (activeController) {
-    return {
-      imported: 0,
-      skipped: 0,
-      skippedNonPost: 0,
-      snapshotsFetched: 0,
-      snapshotsUnavailable: 0,
-      remainingWithoutSnapshot: (await getBookmarksNeedingSnapshotBackfill()).length,
-      queuedForAi: 0,
-      paused: false,
-      summary: '已有原生书签同步任务正在运行中，请等待完成或先点击停止',
-      errors: ['已有同步任务正在运行中'],
-    };
-  }
+type ImportOptions = Parameters<
+  import('@/core/messaging/protocol').ProtocolMap['importNativeBookmarks']
+>[0];
 
-  const controller = new AbortController();
-  activeController = controller;
+function emptyResult(): ImportNativeResponse {
+  return {
+    imported: 0,
+    skipped: 0,
+    skippedNonPost: 0,
+    snapshotsFetched: 0,
+    snapshotsUnavailable: 0,
+    remainingWithoutSnapshot: 0,
+    queuedForAi: 0,
+    paused: false,
+    summary: '',
+    errors: [],
+  };
+}
 
-  const settings = await getSettings();
-  const mode = params.mode ?? 'full';
-  const baseOrigin = (params.baseOrigin || settings.nativeSync.baseOrigin || 'https://linux.do')
-    .trim()
-    .replace(/\/+$/, '');
-  const fetchFullSnapshots = params.fetchFullSnapshots ?? settings.nativeSync.fetchFullSnapshots;
-  const maxSnapshots = Math.max(
-    1,
-    Math.min(100, params.maxSnapshots ?? settings.nativeSync.maxSnapshotsPerRun ?? 25),
-  );
-  // 首次全量导入支持默认记为已读避免炸屏；日常增量同步新增手机书签始终记为未读待看
-  const markImportedAsRead =
-    mode === 'incremental' ? false : (params.importAsRead ?? settings.nativeSync.importAsRead);
-  const canUseAi = params.triggerAi && isLlmConfigured(settings.llm);
-
-  const isLocal = isLocalTestOrigin(baseOrigin);
-  const listLimiter = new DiscourseRateLimiter({
-    minIntervalMs: isLocal ? 40 : 1200,
-    jitterMs: isLocal ? 0 : 600,
-    maxRetries: 2,
-    maxConsecutiveRateLimits: 2,
-  });
-  const postLimiter = new DiscourseRateLimiter({
-    minIntervalMs: isLocal ? 40 : 1800,
-    jitterMs: isLocal ? 0 : 800,
-    maxRetries: 2,
-    maxConsecutiveRateLimits: 2,
-  });
-
-  const progress: NativeImportProgress = {
+function progressFor(mode: NativeImportProgress['mode']): NativeImportProgress {
+  return {
     running: true,
     mode,
     phase: 'detecting',
-    message: '正在准备同步任务…',
+    message: '正在准备任务…',
     pagesFetched: 0,
     discoveredCount: 0,
     importedCount: 0,
@@ -178,504 +145,387 @@ export async function runNativeBookmarkImport(params: {
     queuedAiCount: 0,
     updatedAt: Date.now(),
   };
-
-  const errors: string[] = [];
-  let paused = false;
-  let resolvedUsername = params.username?.trim() || settings.nativeSync.username.trim();
-  const newlyImported: Array<{
-    id: string;
-    topicId: number;
-    postNumber: number;
-    postId?: number;
-  }> = [];
-  const toQueueAi: string[] = [];
-
-  try {
-    // 1. 用户名留空时自动探测当前登录账号
-    if (!resolvedUsername) {
-      await publishProgress({
-        ...progress,
-        phase: 'detecting',
-        message: '正在自动识别当前登录的 Linux.do 账号…',
-        updatedAt: Date.now(),
-      });
-      const detected = await detectCurrentDiscourseUser({
-        baseOrigin,
-        signal: controller.signal,
-      });
-      if (!detected.username) {
-        throw new UnauthorizedDiscourseError(
-          '未能自动识别 Linux.do 账号，请先在当前浏览器登录 linux.do 或手动填写用户名。',
-        );
-      }
-      resolvedUsername = detected.username;
-    }
-
-    // 2. 拉取一次板块映射（修复 category_id → 真实板块名，确保隐私板块防线与前置规则准确命中）
-    await publishProgress({
-      ...progress,
-      phase: 'categories',
-      message: '正在同步论坛板块名称映射…',
-      updatedAt: Date.now(),
-    });
-    const categoryMap = await fetchCategoryMap({
-      baseOrigin,
-      limiter: listLimiter,
-      signal: controller.signal,
-    });
-
-    // 3. 收集本地已知 ID（含活跃、回收站与已永久删除的忽略名单），用于增量早停与防复活
-    const existingAll = await vaultDb.bookmarks.toArray();
-    const ignoredIds = new Set(settings.nativeSync.ignoredBookmarkIds);
-    const knownIds = new Set<string>([...existingAll.map((b) => b.id), ...ignoredIds]);
-
-    await publishProgress({
-      ...progress,
-      phase: 'listing',
-      message:
-        mode === 'incremental' ? '正在增量检查最新原生书签…' : '正在限速翻页拉取全部历史书签…',
-      updatedAt: Date.now(),
-    });
-
-    const pageRes = await fetchNativeBookmarksPaged({
-      baseOrigin,
-      username: resolvedUsername,
-      mode,
-      maxPages: mode === 'incremental' ? 10 : 50,
-      categoryMap,
-      existingIds: knownIds,
-      consecutiveHitStopCount: 3,
-      limiter: listLimiter,
-      signal: controller.signal,
-      onPage: async (pageItems, meta) => {
-        progress.pagesFetched = meta.pageNumber;
-        progress.skippedNonPostCount += meta.skippedNonPostInPage;
-
-        for (const item of pageItems) {
-          progress.discoveredCount++;
-          const res = await importNativeBookmarkRecord({
-            topicId: item.topicId,
-            postNumber: item.postNumber,
-            postId: item.postId,
-            url: item.url,
-            title: item.title,
-            author: item.author,
-            discourseCategory: item.discourseCategory,
-            discourseTags: item.discourseTags,
-            excerpt: item.excerpt,
-            note: item.note,
-            readStatus: markImportedAsRead ? 'read' : 'unread',
-            source: mode === 'incremental' ? 'native-sync' : 'native-import',
-            isPrivateMessage: item.isPrivateMessage,
-            aiStatus: canUseAi ? 'pending' : 'skipped',
-            postCreatedAt: item.postCreatedAt,
-            createdAt: item.createdAt,
-            ignoredIds,
-          });
-
-          if (res.status === 'imported' && res.bookmark) {
-            progress.importedCount++;
-            knownIds.add(res.bookmark.id);
-            newlyImported.push({
-              id: res.bookmark.id,
-              topicId: res.bookmark.topicId,
-              postNumber: res.bookmark.postNumber,
-              postId: res.bookmark.discoursePostId,
-            });
-            if (canUseAi) {
-              toQueueAi.push(res.bookmark.id);
-            }
-          } else {
-            progress.skippedCount++;
-          }
-        }
-
-        await publishProgress({
-          ...progress,
-          phase: 'listing',
-          message: `已拉取第 ${progress.pagesFetched} 页：新增 ${progress.importedCount} 篇，跳过已有 ${progress.skippedCount} 篇`,
-          updatedAt: Date.now(),
-        });
-      },
-    });
-
-    // 4. 按安全上限慢速补抓本次新增条目的完整离线正文快照
-    if (fetchFullSnapshots && newlyImported.length > 0) {
-      const targets = newlyImported.slice(0, maxSnapshots);
-      progress.snapshotTotal = targets.length;
-      await publishProgress({
-        ...progress,
-        phase: 'snapshots',
-        message: `正在慢速补抓完整离线正文快照（0 / ${targets.length}）…`,
-        updatedAt: Date.now(),
-      });
-
-      for (const target of targets) {
-        if (controller.signal.aborted) throw new AbortOperationError();
-
-        const cookedRes = await fetchPostCookedHtml({
-          baseOrigin,
-          topicId: target.topicId,
-          postNumber: target.postNumber,
-          postId: target.postId,
-          limiter: postLimiter,
-          signal: controller.signal,
-        });
-
-        if (cookedRes.status === 'ok') {
-          const cleanMd = htmlToCleanMarkdown(cookedRes.cookedHtml, baseOrigin);
-          if (cleanMd.trim()) {
-            const catName =
-              typeof cookedRes.categoryId === 'number'
-                ? categoryMap.get(cookedRes.categoryId)
-                : undefined;
-            await saveBackfilledSnapshot(target.id, cleanMd, {
-              discourseCategory: catName,
-              discourseTags: cookedRes.tags,
-              postId: cookedRes.postId,
-              postCreatedAt: cookedRes.postCreatedAt,
-            });
-            progress.snapshotDone++;
-          }
-        } else {
-          await markSnapshotBackfillUnavailable(target.id, cookedRes.status);
-          progress.snapshotFailedCount++;
-          // 失效帖子无需送入 AI 分类
-          const aiIdx = toQueueAi.indexOf(target.id);
-          if (aiIdx !== -1) toQueueAi.splice(aiIdx, 1);
-        }
-
-        await publishProgress({
-          ...progress,
-          phase: 'snapshots',
-          message: `正在慢速补抓完整离线正文快照（${progress.snapshotDone + progress.snapshotFailedCount} / ${targets.length}）…`,
-          updatedAt: Date.now(),
-        });
-      }
-    }
-
-    if (pageRes.reachedMaxPages) {
-      errors.push('已达到单次安全翻页上限（50 页），如仍有更早书签可稍后再次导入');
-    }
-  } catch (err) {
-    const msg = (err as Error).message || '导入中断';
-    errors.push(msg);
-    paused = isPauseError(err);
-  } finally {
-    activeController = null;
-  }
-
-  // 5. 无论是否中途暂停，对已成功落盘且未失效的新增书签送入 AI 审核台
-  if (toQueueAi.length > 0 && canUseAi) {
-    await defaultAiWorker.enqueue(toQueueAi, 'review');
-    progress.queuedAiCount = toQueueAi.length;
-    void defaultAiWorker.processAll();
-  }
-
-  const remainingWithoutSnapshot = (await getBookmarksNeedingSnapshotBackfill()).length;
-  const parts: string[] = [
-    `${mode === 'incremental' ? '增量同步' : '全量导入'}${paused ? '已安全暂停' : '完成'}：新增 ${progress.importedCount} 篇`,
-  ];
-  if (progress.skippedCount > 0) parts.push(`跳过已有 ${progress.skippedCount} 篇`);
-  if (progress.skippedNonPostCount > 0) {
-    parts.push(`跳过非帖子 ${progress.skippedNonPostCount} 条`);
-  }
-  if (progress.snapshotDone > 0) parts.push(`补抓完整快照 ${progress.snapshotDone} 份`);
-  if (progress.snapshotFailedCount > 0) {
-    parts.push(`失效/无权限 ${progress.snapshotFailedCount} 篇`);
-  }
-  if (progress.queuedAiCount > 0) parts.push(`已入 AI 审核台 ${progress.queuedAiCount} 篇`);
-  const summary = parts.join('，');
-
-  await publishProgress({
-    ...progress,
-    running: false,
-    phase: paused ? 'paused' : errors.length > 0 ? 'error' : 'done',
-    message: errors.length > 0 ? `${summary}（${errors[0]}）` : summary,
-    updatedAt: Date.now(),
-  });
-
-  // 同步更新最近同步时间与简报（仅在未完全报错失败或已有成果时更新）
-  const latestSettings = await getSettings();
-  await patchSettings({
-    nativeSync: {
-      ...latestSettings.nativeSync,
-      baseOrigin,
-      username: resolvedUsername || latestSettings.nativeSync.username,
-      ...(!paused && errors.length === 0
-        ? {
-            lastSyncedAt: Date.now(),
-            lastSyncSummary: summary,
-          }
-        : progress.importedCount > 0
-          ? { lastSyncSummary: summary }
-          : {}),
-    },
-  });
-
-  return {
-    imported: progress.importedCount,
-    skipped: progress.skippedCount,
-    skippedNonPost: progress.skippedNonPostCount,
-    snapshotsFetched: progress.snapshotDone,
-    snapshotsUnavailable: progress.snapshotFailedCount,
-    remainingWithoutSnapshot,
-    queuedForAi: progress.queuedAiCount,
-    paused,
-    detectedUsername: resolvedUsername || undefined,
-    summary,
-    errors,
-  };
 }
 
-/** 分批慢速补抓历史导入书签缺失的完整离线正文快照（断点续抓，404/403 自动标记失效不重复抓） */
-export async function runSnapshotBackfillJob(params?: {
-  baseOrigin?: string;
-  maxCount?: number;
-  triggerAi?: boolean;
-}): Promise<BackfillSnapshotsResponse> {
+export async function runNativeBookmarkImport(
+  params: ImportOptions,
+  fetchImpl?: typeof fetch,
+): Promise<ImportNativeResponse> {
+  const res = emptyResult();
   if (activeController) {
-    return {
-      fetched: 0,
-      unavailable: 0,
-      remaining: (await getBookmarksNeedingSnapshotBackfill()).length,
-      paused: false,
-      summary: '已有同步/补抓任务正在运行中',
-      errors: ['已有同步任务正在运行中'],
-    };
+    res.summary = '已有导入或补抓任务正在运行';
+    res.errors.push(res.summary);
+    return res;
   }
-
-  const settings = await getSettings();
-  const baseOrigin = (params?.baseOrigin || settings.nativeSync.baseOrigin || 'https://linux.do')
-    .trim()
-    .replace(/\/+$/, '');
-  const maxCount = Math.max(
-    1,
-    Math.min(100, params?.maxCount ?? settings.nativeSync.maxSnapshotsPerRun ?? 25),
-  );
-  const targets = await getBookmarksNeedingSnapshotBackfill(maxCount);
-
-  if (targets.length === 0) {
-    return {
-      fetched: 0,
-      unavailable: 0,
-      remaining: 0,
-      paused: false,
-      summary: '所有有效收藏均已拥有完整离线快照',
-      errors: [],
-    };
-  }
-
   const controller = new AbortController();
   activeController = controller;
-  const isLocal = isLocalTestOrigin(baseOrigin);
-  const postLimiter = new DiscourseRateLimiter({
-    minIntervalMs: isLocal ? 40 : 1800,
-    jitterMs: isLocal ? 0 : 800,
-    maxRetries: 2,
-    maxConsecutiveRateLimits: 2,
-  });
-
-  const progress: NativeImportProgress = {
-    running: true,
-    mode: 'backfill',
-    phase: 'snapshots',
-    message: `准备补抓 ${targets.length} 篇缺失的离线正文快照…`,
-    pagesFetched: 0,
-    discoveredCount: targets.length,
-    importedCount: 0,
-    skippedCount: 0,
-    skippedNonPostCount: 0,
-    snapshotDone: 0,
-    snapshotTotal: targets.length,
-    snapshotFailedCount: 0,
-    queuedAiCount: 0,
-    updatedAt: Date.now(),
-  };
-
-  const errors: string[] = [];
-  let paused = false;
-  const backfilledForAi: string[] = [];
-  const canUseAi = Boolean(params?.triggerAi) && isLlmConfigured(settings.llm);
-
+  const mode = params.mode ?? 'full';
+  const progress = progressFor(mode);
+  let status: NativeImportProgress['phase'] = 'done';
   try {
-    const needCategoryMap = targets.some((t) => !t.discourseCategory);
-    const categoryMap = needCategoryMap
-      ? await fetchCategoryMap({ baseOrigin, limiter: postLimiter, signal: controller.signal })
-      : new Map<number, string>();
-
-    for (const target of targets) {
-      if (controller.signal.aborted) throw new AbortOperationError();
-
-      const itemOrigin = (() => {
-        try {
-          return new URL(target.url).origin;
-        } catch {
-          return baseOrigin;
-        }
-      })();
-
-      const cookedRes = await fetchPostCookedHtml({
-        baseOrigin: itemOrigin,
-        topicId: target.topicId,
-        postNumber: target.postNumber,
-        postId: target.discoursePostId,
-        limiter: postLimiter,
-        signal: controller.signal,
+    const settings = await getSettings();
+    const cfg = settings.nativeSync;
+    const baseOrigin = (params.baseOrigin || cfg.baseOrigin).trim().replace(/\/+$/, '');
+    const local = isLocalTestOrigin(baseOrigin);
+    if (!local && baseOrigin !== 'https://linux.do') throw new Error('请使用 https://linux.do');
+    const signal = controller.signal;
+    const listLimiter = new DiscourseRateLimiter({
+      minIntervalMs: local ? 40 : 1200,
+      jitterMs: local ? 0 : 600,
+      maxRetries: fetchImpl ? 1 : 2,
+      maxConsecutiveRateLimits: 2,
+    });
+    const postLimiter = new DiscourseRateLimiter({
+      minIntervalMs: local ? 40 : 1800,
+      jitterMs: local ? 0 : 800,
+      maxRetries: fetchImpl ? 1 : 2,
+      maxConsecutiveRateLimits: 2,
+    });
+    const publish = async (message: string) => {
+      progress.message = message;
+      progress.updatedAt = Date.now();
+      await publishProgress({ ...progress });
+    };
+    await publish('正在准备书签同步…');
+    const username =
+      params.username?.trim() ||
+      cfg.username.trim() ||
+      (await detectCurrentDiscourseUser({ baseOrigin, signal, fetchImpl })).username;
+    if (!username) throw new UnauthorizedDiscourseError('请先登录 Linux.do');
+    res.detectedUsername = username;
+    const full = mode === 'full';
+    const added: NativeDiscourseBookmark[] = [];
+    const onProgress = async (task: NativeTask) => {
+      progress.phase = 'listing';
+      progress.pagesFetched = task.paths.length;
+      progress.discoveredCount = task.scanned;
+      progress.importedCount = task.imported;
+      progress.skippedCount = task.existing + task.ignored;
+      progress.skippedNonPostCount = task.nonPost;
+      await publish(
+        task.phase === 'write'
+          ? `正在写入第 ${task.written} / ${task.paths.length} 页`
+          : `已检查 ${task.paths.length} 页，共 ${task.scanned} 条`,
+      );
+    };
+    const opts = {
+      baseOrigin,
+      username,
+      mode,
+      fetchImpl,
+      signal,
+      limiter: listLimiter,
+      action: params.action,
+      read: params.importAsRead ?? cfg.importAsRead,
+      ignored: new Set(cfg.ignoredBookmarkIds),
+      onProgress,
+      onAdded: (item: NativeDiscourseBookmark) => {
+        if (!full) added.push(item);
+      },
+    };
+    if (
+      full &&
+      params.action === 'scan' &&
+      !fetchImpl &&
+      (cfg.username !== username || cfg.baseOrigin !== baseOrigin)
+    ) {
+      await patchSettings({
+        nativeSync: {
+          ...cfg,
+          username,
+          baseOrigin,
+          lastSyncedAt: undefined,
+          lastSyncSummary: undefined,
+        },
       });
-
-      if (cookedRes.status === 'ok') {
-        const cleanMd = htmlToCleanMarkdown(cookedRes.cookedHtml, itemOrigin);
-        if (cleanMd.trim()) {
-          const catName =
-            typeof cookedRes.categoryId === 'number'
-              ? categoryMap.get(cookedRes.categoryId)
-              : undefined;
-          await saveBackfilledSnapshot(target.id, cleanMd, {
-            discourseCategory: catName,
-            discourseTags: cookedRes.tags,
-            postId: cookedRes.postId,
-            postCreatedAt: cookedRes.postCreatedAt,
-          });
-          progress.snapshotDone++;
-          if (canUseAi && (target.aiStatus === 'pending' || target.aiStatus === 'skipped')) {
-            backfilledForAi.push(target.id);
-          }
-        }
-      } else {
-        await markSnapshotBackfillUnavailable(target.id, cookedRes.status);
-        progress.snapshotFailedCount++;
+    }
+    if (params.action === 'discard') {
+      await migrate(opts);
+      res.summary = '已取消扫描，已保存的收藏保留';
+      status = 'idle';
+      return res;
+    }
+    const categoryMap =
+      params.action === 'confirm'
+        ? new Map<number, string>()
+        : await fetchCategoryMap({ baseOrigin, fetchImpl, signal, limiter: listLimiter });
+    const task = await migrate({ ...opts, categoryMap, maxPages: full ? 50 : fetchImpl ? 3 : 10 });
+    res.imported = task.imported;
+    res.skipped = task.existing + task.ignored;
+    res.skippedNonPost = task.nonPost;
+    if (task.phase === 'preview') {
+      status = 'preview';
+      res.summary = `已扫描 ${task.scanned} 条，预计新增 ${task.estimated} 篇，请核对后确认导入`;
+      return res;
+    }
+    if (full && task.phase !== 'done') {
+      status = 'paused';
+      res.paused = true;
+      res.summary = `已分批处理 ${task.paths.length} 页，尚有下一页，请继续${full ? '扫描' : '增量同步'}`;
+      return res;
+    }
+    if (full) {
+      // 首次写入不触发 AI 或正文。回查扫描期间新增书签，按未读保存。
+      await publish('历史书签已核对，正在检查扫描期间的新增…');
+      const delta = await migrate({
+        ...opts,
+        mode: 'incremental',
+        action: undefined,
+        categoryMap: await fetchCategoryMap({ baseOrigin, signal, limiter: listLimiter }),
+        maxPages: 10,
+        onProgress: async (current) => {
+          progress.importedCount = task.imported + current.imported;
+          await publish(`已核对历史，正在检查新增第 ${current.paths.length} 页`);
+        },
+      });
+      if (delta.phase !== 'done') {
+        status = 'paused';
+        res.paused = true;
+        res.summary = '历史书签已核对，新增检查仍有下一页，请继续增量同步';
+        return res;
       }
-
+      res.imported += delta.imported;
+    }
+    if (task.phase !== 'done') {
+      res.paused = true;
+      status = 'paused';
+      res.summary = `已处理 ${task.paths.length} 页，新增 ${task.imported} 篇，尚有下一页，请继续增量同步`;
+    } else {
+      res.summary = `${full ? '全量导入核对' : '增量同步'}完成，新增 ${res.imported} 篇`;
+      const latest = (await getSettings()).nativeSync;
+      await patchSettings({
+        nativeSync: {
+          ...latest,
+          username,
+          baseOrigin,
+          lastSyncedAt: Date.now(),
+          lastSyncSummary: res.summary,
+        },
+      });
+    }
+    if (!full) {
+      const targets = added.slice(
+        0,
+        Math.max(1, Math.min(fetchImpl ? 10 : 100, params.maxSnapshots ?? cfg.maxSnapshotsPerRun)),
+      );
+      const invalid = new Set<string>();
+      if (params.fetchFullSnapshots ?? cfg.fetchFullSnapshots) {
+        progress.phase = 'snapshots';
+        progress.snapshotTotal = targets.length;
+        for (const item of targets) {
+          if (signal.aborted) throw new AbortOperationError();
+          const id = `${item.topicId}:${item.postNumber}`;
+          const result = await fetchPostCookedHtml({
+            baseOrigin,
+            fetchImpl,
+            signal,
+            limiter: postLimiter,
+            topicId: item.topicId,
+            postId: item.postId,
+            postNumber: item.postNumber,
+          });
+          if (result.status === 'ok') {
+            const md = htmlToCleanMarkdown(result.cookedHtml, baseOrigin);
+            if (!md.trim()) throw new Error('正文为空，请稍后重试补抓');
+            if (
+              await saveBackfilledSnapshot(id, md, {
+                postId: result.postId,
+                postCreatedAt: result.postCreatedAt,
+                discourseTags: result.tags,
+                discourseCategory: categoryMap.get(result.categoryId ?? -1),
+              })
+            )
+              progress.snapshotDone++;
+          } else {
+            invalid.add(id);
+            await markSnapshotBackfillUnavailable(id, result.status);
+            progress.snapshotFailedCount++;
+          }
+          await publish(
+            `书签已保存，补抓正文 ${progress.snapshotDone + progress.snapshotFailedCount} / ${targets.length}`,
+          );
+        }
+        if (progress.snapshotDone) res.summary += `，补抓完整快照 ${progress.snapshotDone} 份`;
+      }
+      if (params.triggerAi && isLlmConfigured(settings.llm) && added.length) {
+        progress.queuedAiCount = await defaultAiWorker.enqueue(
+          added
+            .slice(0, Math.min(100, cfg.maxSnapshotsPerRun))
+            .map((item) => `${item.topicId}:${item.postNumber}`)
+            .filter((id) => !invalid.has(id)),
+          'review',
+        );
+        if (progress.queuedAiCount) void defaultAiWorker.processAll();
+        res.summary += `，提交 AI 审核 ${progress.queuedAiCount} 篇`;
+      }
+    }
+    return res;
+  } catch (error) {
+    const msg = (error as Error).message || '未知错误';
+    res.errors.push(msg);
+    res.paused = isPauseError(error) || controller.signal.aborted;
+    status = res.paused ? 'paused' : 'error';
+    res.summary =
+      progress.phase === 'snapshots'
+        ? '书签已保存，正文补抓中断'
+        : mode === 'full' && params.action === 'confirm'
+          ? '导入或新增核对中断，请按进度继续'
+          : '书签检查中断，请重试';
+    return res;
+  } finally {
+    try {
+      res.snapshotsFetched = progress.snapshotDone;
+      res.snapshotsUnavailable = progress.snapshotFailedCount;
+      res.queuedForAi = progress.queuedAiCount;
+      if (mode === 'incremental' || params.action === 'confirm')
+        res.remainingWithoutSnapshot = (await getBookmarksNeedingSnapshotBackfill()).length;
       await publishProgress({
         ...progress,
-        phase: 'snapshots',
-        message: `正在慢速补抓完整离线快照（${progress.snapshotDone + progress.snapshotFailedCount} / ${targets.length}）…`,
+        running: false,
+        phase: status,
+        message: [res.summary, ...res.errors].join(' · '),
+        updatedAt: Date.now(),
+      });
+    } finally {
+      activeController = null;
+    }
+  }
+}
+
+// 连续任务只持久化待处理 ID。重启后从本地快照状态恢复，不自动重试已暂停的任务。
+const BACKFILL_KEY = 'dokeep_continuous_backfill';
+type BackfillParams = NonNullable<
+  Parameters<import('@/core/messaging/protocol').ProtocolMap['backfillMissingSnapshots']>[0]
+>;
+export async function resumeBackfill() {
+  const saved = (await browser.storage.local.get(BACKFILL_KEY))[BACKFILL_KEY] as
+    | { baseOrigin: string; ids: string[] }
+    | undefined;
+  if (saved?.ids?.length && !activeController)
+    await runSnapshotBackfillJob({ baseOrigin: saved.baseOrigin, continuous: true }, saved.ids);
+}
+
+export async function runSnapshotBackfillJob(
+  params: BackfillParams = {},
+  resume?: string[],
+): Promise<BackfillSnapshotsResponse> {
+  const result: BackfillSnapshotsResponse = {
+    fetched: 0,
+    unavailable: 0,
+    remaining: 0,
+    paused: false,
+    summary: '',
+    errors: [],
+  };
+  if (activeController) {
+    result.summary = '已有同步或补抓任务正在运行';
+    result.errors.push(result.summary);
+    return result;
+  }
+  const controller = new AbortController();
+  activeController = controller;
+  const signal = controller.signal;
+  const progress = progressFor('backfill');
+  progress.phase = 'snapshots';
+  let current = '';
+  try {
+    const cfg = (await getSettings()).nativeSync;
+    const baseOrigin = (params.baseOrigin || cfg.baseOrigin).trim().replace(/\/+$/, '');
+    const local = isLocalTestOrigin(baseOrigin);
+    if (!local && baseOrigin !== 'https://linux.do') throw new Error('请使用 https://linux.do');
+    const max = Math.max(1, Math.min(100, params.maxCount ?? cfg.maxSnapshotsPerRun));
+    const ids =
+      resume ??
+      (params.retryId
+        ? [params.retryId]
+        : (await getBookmarksNeedingSnapshotBackfill(params.continuous ? undefined : max)).map(
+            (b) => b.id,
+          ));
+    await publishProgress({ ...progress, message: '正在准备补抓队列…', updatedAt: Date.now() });
+    if (params.continuous) await browser.storage.local.set({ [BACKFILL_KEY]: { baseOrigin, ids } });
+    progress.snapshotTotal = ids.length;
+    progress.discoveredCount = ids.length;
+    const limiter = new DiscourseRateLimiter({
+      minIntervalMs: local ? 40 : 1800,
+      jitterMs: local ? 0 : 800,
+      maxRetries: 2,
+      maxConsecutiveRateLimits: 2,
+    });
+    let categories: Map<number, string> | undefined;
+    let processed = 0;
+    for (const id of ids) {
+      if (signal.aborted) throw new AbortOperationError();
+      current = id;
+      const row = await vaultDb.bookmarks.get(id);
+      if (
+        !row ||
+        row.deletedAt ||
+        row.hasSnapshot ||
+        (!params.retryId && row.snapshotBackfillFailed)
+      ) {
+        progress.snapshotTotal--;
+        continue;
+      }
+      if (new URL(row.url).origin !== baseOrigin) {
+        progress.snapshotTotal--;
+        continue;
+      }
+      if (!row.discourseCategory && !categories)
+        categories = await fetchCategoryMap({ baseOrigin, signal, limiter });
+      const data = await fetchPostCookedHtml({
+        baseOrigin,
+        topicId: row.topicId,
+        postNumber: row.postNumber,
+        postId: row.discoursePostId,
+        limiter,
+        signal,
+      });
+      if (data.status === 'ok') {
+        const md = htmlToCleanMarkdown(data.cookedHtml, baseOrigin);
+        if (!md.trim()) throw new Error('正文为空，未保存');
+        if (
+          await saveBackfilledSnapshot(id, md, {
+            postId: data.postId,
+            postCreatedAt: data.postCreatedAt,
+            discourseTags: data.tags,
+            discourseCategory: categories?.get(data.categoryId ?? -1),
+          })
+        )
+          progress.snapshotDone++;
+      } else {
+        await markSnapshotBackfillUnavailable(id, data.status);
+        progress.snapshotFailedCount++;
+      }
+      processed++;
+      const left = progress.snapshotTotal - processed;
+      const eta = local ? '' : ` · 约剩 ${Math.ceil((left * 2.2) / 60)} 分钟`;
+      await publishProgress({
+        ...progress,
+        message: `正文补抓 ${processed} / ${progress.snapshotTotal}${eta}`,
         updatedAt: Date.now(),
       });
     }
-  } catch (err) {
-    errors.push((err as Error).message || '补抓中断');
-    paused = isPauseError(err);
+  } catch (error) {
+    result.paused = isPauseError(error) || signal.aborted;
+    result.errors.push((current ? `${current} · ` : '') + (error as Error).message);
   } finally {
-    activeController = null;
-  }
-
-  if (backfilledForAi.length > 0 && canUseAi) {
-    await defaultAiWorker.enqueue(backfilledForAi, 'review');
-    progress.queuedAiCount = backfilledForAi.length;
-    void defaultAiWorker.processAll();
-  }
-
-  const remaining = (await getBookmarksNeedingSnapshotBackfill()).length;
-  const summaryParts = [
-    `正文快照补抓${paused ? '已安全暂停' : '完成'}：成功 ${progress.snapshotDone} 份`,
-  ];
-  if (progress.snapshotFailedCount > 0) {
-    summaryParts.push(`失效/无权限 ${progress.snapshotFailedCount} 篇`);
-  }
-  if (remaining > 0) {
-    summaryParts.push(`剩余 ${remaining} 篇待补抓`);
-  }
-  const summary = summaryParts.join('，');
-
-  await publishProgress({
-    ...progress,
-    running: false,
-    phase: paused ? 'paused' : errors.length > 0 ? 'error' : 'done',
-    message: errors.length > 0 ? `${summary}（${errors[0]}）` : summary,
-    updatedAt: Date.now(),
-  });
-
-  return {
-    fetched: progress.snapshotDone,
-    unavailable: progress.snapshotFailedCount,
-    remaining,
-    paused,
-    summary,
-    errors,
-  };
-}
-
-/** 接收来自已过盾 linux.do 页面同源顺风车同步的新增书签并落盘 */
-export async function handleIngestPiggybackBookmarks(data: {
-  baseOrigin: string;
-  username: string;
-  items: PiggybackBookmarkPayload[];
-  skippedNonPostCount?: number;
-}): Promise<{ imported: number; snapshotsFetched: number; queuedForAi: number }> {
-  const settings = await getSettings();
-  const ignoredIds = new Set(settings.nativeSync.ignoredBookmarkIds);
-  const canUseAi = settings.nativeSync.triggerAiOnSync && isLlmConfigured(settings.llm);
-
-  let imported = 0;
-  let snapshotsFetched = 0;
-  const toQueueAi: string[] = [];
-
-  for (const item of data.items) {
-    const res = await importNativeBookmarkRecord({
-      topicId: item.topicId,
-      postNumber: item.postNumber,
-      postId: item.postId,
-      url: item.url,
-      title: item.title,
-      author: item.author,
-      discourseCategory: item.discourseCategory,
-      discourseTags: item.discourseTags,
-      excerpt: item.excerpt,
-      note: item.note,
-      readStatus: 'unread',
-      source: 'native-sync',
-      isPrivateMessage: item.isPrivateMessage,
-      aiStatus: canUseAi ? 'pending' : 'skipped',
-      postCreatedAt: item.postCreatedAt,
-      createdAt: item.createdAt,
-      ignoredIds,
-    });
-
-    if (res.status !== 'imported' || !res.bookmark) continue;
-    imported++;
-
-    if (item.fetchStatus === 'ok' && item.cookedHtml?.trim()) {
-      const cleanMd = htmlToCleanMarkdown(item.cookedHtml, data.baseOrigin);
-      if (cleanMd.trim()) {
-        await saveBackfilledSnapshot(res.bookmark.id, cleanMd, {
-          postId: item.postId,
-          postCreatedAt: item.postCreatedAt,
-        });
-        snapshotsFetched++;
-      }
-      if (canUseAi) toQueueAi.push(res.bookmark.id);
-    } else if (item.fetchStatus === 'deleted' || item.fetchStatus === 'forbidden') {
-      await markSnapshotBackfillUnavailable(res.bookmark.id, item.fetchStatus);
-    } else if (canUseAi) {
-      toQueueAi.push(res.bookmark.id);
+    try {
+      await browser.storage.local.remove(BACKFILL_KEY);
+      result.fetched = progress.snapshotDone;
+      result.unavailable = progress.snapshotFailedCount;
+      result.remaining = (await getBookmarksNeedingSnapshotBackfill()).length;
+      const state = result.paused ? '已暂停' : result.errors.length ? '中断' : '本批结束';
+      result.summary = `正文补抓${state}，成功 ${result.fetched} 份，失效/无权限 ${result.unavailable} 篇，剩余 ${result.remaining} 篇`;
+      await publishProgress({
+        ...progress,
+        running: false,
+        phase: result.paused ? 'paused' : result.errors.length ? 'error' : 'done',
+        message: [result.summary, ...result.errors].join(' · '),
+        updatedAt: Date.now(),
+      });
+    } finally {
+      activeController = null;
     }
   }
-
-  if (toQueueAi.length > 0 && canUseAi) {
-    await defaultAiWorker.enqueue(toQueueAi, 'review');
-    void defaultAiWorker.processAll();
-  }
-
-  const summary =
-    imported > 0
-      ? `自动增量同步新增 ${imported} 篇${snapshotsFetched > 0 ? `（含完整快照 ${snapshotsFetched} 份）` : ''}`
-      : '自动增量检查完成（无新增书签）';
-
-  await patchSettings({
-    nativeSync: {
-      ...settings.nativeSync,
-      baseOrigin: data.baseOrigin.trim().replace(/\/+$/, '') || settings.nativeSync.baseOrigin,
-      username: data.username.trim() || settings.nativeSync.username,
-      lastSyncedAt: Date.now(),
-      lastSyncSummary: summary,
-    },
-  });
-
-  return {
-    imported,
-    snapshotsFetched,
-    queuedForAi: toQueueAi.length,
-  };
+  return result;
 }

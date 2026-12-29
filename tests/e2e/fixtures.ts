@@ -149,7 +149,18 @@ async function startMockServer(): Promise<MockServerHandle> {
 
     if (reqUrl.pathname === '/u/mobile_user/bookmarks.json') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ user_bookmark_list: { bookmarks: mobileBookmarks } }));
+      const start = Number(reqUrl.searchParams.get('page') ?? 0) * 100;
+      res.end(
+        JSON.stringify({
+          user_bookmark_list: {
+            bookmarks: mobileBookmarks.slice(start, start + 100),
+            more_bookmarks_url:
+              start + 100 < mobileBookmarks.length
+                ? `/u/mobile_user/bookmarks?page=${(start + 100) / 100}`
+                : undefined,
+          },
+        }),
+      );
       return;
     }
 

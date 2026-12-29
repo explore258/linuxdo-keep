@@ -1,4 +1,6 @@
-# 多楼层与 AI 整理专项验收
+# 书签迁移、多楼层与 AI 整理专项验收
+
+迁移测试使用每页 100 条的本地模拟数据。开启基准后分别导入 100、1,000、5,000、10,000 条，验证确认前不新增收藏、跨 50 页重启续扫及扫描期间新增 1 条后的总数。另测连续补抓重启恢复、限流暂停和元数据保留。
 
 在项目根目录用 PowerShell 执行。先按 README 安装项目依赖，并确保 Playwright 已安装 Chromium。测试使用独立浏览器配置、合成收藏和本地模拟模型，无需登录或配置真实 API Key。
 
@@ -8,9 +10,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Chrome 构建失败' }
 $previous = $env:DOKEEP_BENCH
 try {
   $env:DOKEEP_BENCH = '1'
-  pnpm exec vitest run tests/unit/topic-grouping.test.ts tests/integration/ai-stress.test.ts
+  pnpm exec vitest run tests/integration/native-migration.test.ts tests/unit/topic-grouping.test.ts tests/integration/ai-stress.test.ts
   if ($LASTEXITCODE -ne 0) { throw '聚合或队列测试失败' }
-  pnpm exec playwright test tests/e2e/acceptance.spec.ts --output=.output/acceptance
+  pnpm exec playwright test tests/e2e/migration.spec.ts tests/e2e/piggyback.spec.ts tests/e2e/acceptance.spec.ts --output=.output/acceptance
   if ($LASTEXITCODE -ne 0) { throw '浏览器验收失败' }
 } finally {
   $env:DOKEEP_BENCH = $previous

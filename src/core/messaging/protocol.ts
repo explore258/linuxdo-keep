@@ -85,6 +85,7 @@ export interface ProtocolMap {
     baseOrigin: string;
     username?: string;
     mode?: 'full' | 'incremental';
+    action?: 'scan' | 'confirm' | 'discard';
     fetchFullSnapshots?: boolean;
     maxSnapshots?: number;
     importAsRead?: boolean;
@@ -98,6 +99,8 @@ export interface ProtocolMap {
   backfillMissingSnapshots(data?: {
     baseOrigin?: string;
     maxCount?: number;
+    continuous?: boolean;
+    retryId?: string;
     triggerAi?: boolean;
   }): BackfillSnapshotsResponse;
   stopNativeBookmarkSync(): { stopped: boolean };

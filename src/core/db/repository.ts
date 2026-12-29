@@ -175,7 +175,8 @@ export async function importNativeBookmarkRecord(
   }
 
   const now = Date.now();
-  return db.transaction('rw', [db.bookmarks, db.folders], async () => {
+  return db.transaction('rw', [db.bookmarks, db.folders, db.nativeIgnored], async () => {
+    if (await db.nativeIgnored.get(id)) return { status: 'ignored' as const };
     const existing = await db.bookmarks.get(id);
     if (existing) {
       // 仅对缺失的元数据做无损补齐（不复活回收站、不改用户分类/标签/已读/手写批注）
@@ -256,7 +257,7 @@ export async function saveBackfilledSnapshot(
 
   return db.transaction('rw', [db.bookmarks, db.snapshots], async () => {
     const existing = await db.bookmarks.get(bookmarkId);
-    if (!existing) return null;
+    if (!existing || existing.deletedAt || existing.hasSnapshot) return null;
 
     await db.snapshots.put({
       bookmarkId,
@@ -293,12 +294,16 @@ export async function markSnapshotBackfillUnavailable(
   db: VaultDatabase = vaultDb,
 ): Promise<void> {
   const now = Date.now();
-  await db.bookmarks.update(bookmarkId, {
-    aliveStatus,
-    snapshotBackfillFailed: true,
-    lastCheckedAt: now,
-    updatedAt: now,
-  });
+  await db.bookmarks
+    .where('id')
+    .equals(bookmarkId)
+    .and((row) => !row.deletedAt && !row.hasSnapshot)
+    .modify({
+      aliveStatus,
+      snapshotBackfillFailed: true,
+      lastCheckedAt: now,
+      updatedAt: now,
+    });
 }
 
 /** 查询所有待补抓完整离线快照的活跃收藏（按收藏时间倒序，自动跳过已标记 404/403 不可抓项） */
@@ -323,14 +328,19 @@ export async function deleteBookmark(
   bookmarkId: string,
   db: VaultDatabase = vaultDb,
 ): Promise<{ wasNative: boolean }> {
-  return db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
-    const existing = await db.bookmarks.get(bookmarkId);
-    const wasNative = existing?.source === 'native-import' || existing?.source === 'native-sync';
-    await db.bookmarks.delete(bookmarkId);
-    await db.snapshots.delete(bookmarkId);
-    await db.aiQueue.where('bookmarkId').equals(bookmarkId).delete();
-    return { wasNative };
-  });
+  return db.transaction(
+    'rw',
+    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored],
+    async () => {
+      const existing = await db.bookmarks.get(bookmarkId);
+      const wasNative = existing?.source === 'native-import' || existing?.source === 'native-sync';
+      if (wasNative) await db.nativeIgnored.put({ id: bookmarkId });
+      await db.bookmarks.delete(bookmarkId);
+      await db.snapshots.delete(bookmarkId);
+      await db.aiQueue.where('bookmarkId').equals(bookmarkId).delete();
+      return { wasNative };
+    },
+  );
 }
 
 // 删除会同时取消队列任务，恢复收藏时不能继续显示为整理中。
@@ -386,23 +396,28 @@ export async function permanentlyDeleteBookmarksBatch(
   if (bookmarkIds.length === 0) {
     return { deletedCount: 0, freedSnapshotBytes: 0 };
   }
-  return db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
-    const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
-      Boolean(b),
-    );
-    if (records.length === 0) {
-      return { deletedCount: 0, freedSnapshotBytes: 0 };
-    }
-    const ids = records.map((b) => b.id);
-    const deletedNativeIds = records
-      .filter((b) => b.source === 'native-import' || b.source === 'native-sync')
-      .map((b) => b.id);
-    const freedSnapshotBytes = records.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
-    await db.bookmarks.bulkDelete(ids);
-    await db.snapshots.bulkDelete(ids);
-    await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
-    return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
-  });
+  return db.transaction(
+    'rw',
+    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored],
+    async () => {
+      const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
+        Boolean(b),
+      );
+      if (records.length === 0) {
+        return { deletedCount: 0, freedSnapshotBytes: 0 };
+      }
+      const ids = records.map((b) => b.id);
+      const deletedNativeIds = records
+        .filter((b) => b.source === 'native-import' || b.source === 'native-sync')
+        .map((b) => b.id);
+      const freedSnapshotBytes = records.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
+      await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
+      await db.bookmarks.bulkDelete(ids);
+      await db.snapshots.bulkDelete(ids);
+      await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
+      return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
+    },
+  );
 }
 
 /** 批量移动多条收藏到目标分类（单事务增量更新，零冷表触碰） */
@@ -560,21 +575,26 @@ export interface TrashPurgeResult {
 
 /** 一键清空回收站（单事务彻底删除回收站内全部记录及离线快照） */
 export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurgeResult> {
-  return db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
-    const trashed = await db.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
-    if (trashed.length === 0) {
-      return { deletedCount: 0, freedSnapshotBytes: 0, deletedNativeIds: [] };
-    }
-    const ids = trashed.map((b) => b.id);
-    const deletedNativeIds = trashed
-      .filter((b) => b.source === 'native-import' || b.source === 'native-sync')
-      .map((b) => b.id);
-    const freedSnapshotBytes = trashed.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
-    await db.bookmarks.bulkDelete(ids);
-    await db.snapshots.bulkDelete(ids);
-    await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
-    return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
-  });
+  return db.transaction(
+    'rw',
+    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored],
+    async () => {
+      const trashed = await db.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
+      if (trashed.length === 0) {
+        return { deletedCount: 0, freedSnapshotBytes: 0, deletedNativeIds: [] };
+      }
+      const ids = trashed.map((b) => b.id);
+      const deletedNativeIds = trashed
+        .filter((b) => b.source === 'native-import' || b.source === 'native-sync')
+        .map((b) => b.id);
+      const freedSnapshotBytes = trashed.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
+      await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
+      await db.bookmarks.bulkDelete(ids);
+      await db.snapshots.bulkDelete(ids);
+      await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
+      return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
+    },
+  );
 }
 
 /** 按保留天数自动清理已过期的回收站条目（retentionDays <= 0 时跳过） */
@@ -587,23 +607,28 @@ export async function purgeExpiredTrash(
     return { deletedCount: 0, freedSnapshotBytes: 0, deletedNativeIds: [] };
   }
   const cutoff = now - retentionDays * 86_400_000;
-  return db.transaction('rw', [db.bookmarks, db.snapshots, db.aiQueue], async () => {
-    const expired = await db.bookmarks
-      .filter((b) => typeof b.deletedAt === 'number' && b.deletedAt <= cutoff)
-      .toArray();
-    if (expired.length === 0) {
-      return { deletedCount: 0, freedSnapshotBytes: 0, deletedNativeIds: [] };
-    }
-    const ids = expired.map((b) => b.id);
-    const deletedNativeIds = expired
-      .filter((b) => b.source === 'native-import' || b.source === 'native-sync')
-      .map((b) => b.id);
-    const freedSnapshotBytes = expired.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
-    await db.bookmarks.bulkDelete(ids);
-    await db.snapshots.bulkDelete(ids);
-    await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
-    return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
-  });
+  return db.transaction(
+    'rw',
+    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored],
+    async () => {
+      const expired = await db.bookmarks
+        .filter((b) => typeof b.deletedAt === 'number' && b.deletedAt <= cutoff)
+        .toArray();
+      if (expired.length === 0) {
+        return { deletedCount: 0, freedSnapshotBytes: 0, deletedNativeIds: [] };
+      }
+      const ids = expired.map((b) => b.id);
+      const deletedNativeIds = expired
+        .filter((b) => b.source === 'native-import' || b.source === 'native-sync')
+        .map((b) => b.id);
+      const freedSnapshotBytes = expired.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
+      await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
+      await db.bookmarks.bulkDelete(ids);
+      await db.snapshots.bulkDelete(ids);
+      await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
+      return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
+    },
+  );
 }
 
 export async function getSnapshotMarkdown(

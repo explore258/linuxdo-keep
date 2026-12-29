@@ -4,9 +4,11 @@ import { purgeExpiredTrash } from '@/core/db/repository';
 import { appendIgnoredNativeBookmarkIds, getSettings } from '@/core/settings/store';
 import { defaultAiWorker } from './ai-worker';
 import { registerBackgroundHandlers } from './handlers';
+import { resumeBackfill } from './native-sync';
 
 export default defineBackground(() => {
   registerBackgroundHandlers();
+  void resumeBackfill().catch(() => undefined);
 
   void ensureDefaultFolders();
   void getSettings()

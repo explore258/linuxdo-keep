@@ -10,6 +10,7 @@ import {
 } from './rate-limiter';
 
 export interface NativeDiscourseBookmark {
+  nativeId?: number;
   topicId: number;
   postNumber: number;
   postId?: number;
@@ -245,6 +246,7 @@ export interface FetchNativeBookmarksResult {
   skippedNonPostCount: number;
   hitEarlyStop: boolean;
   reachedMaxPages: boolean;
+  nextPath?: string;
 }
 
 /** 分页拉取 Discourse 原生书签：支持全量导入、置顶安全增量早停、过滤非帖子类型与板块名映射 */
@@ -254,37 +256,54 @@ export async function fetchNativeBookmarksPaged(params: {
   mode?: 'full' | 'incremental';
   maxPages?: number;
   categoryMap?: Map<number, string>;
-  existingIds?: Set<string>;
-  consecutiveHitStopCount?: number;
+  startPath?: string;
+  stopAtNativeId?: number;
+  seenPaths?: string[];
   limiter?: DiscourseRateLimiter;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   onPage?: (
     pageItems: NativeDiscourseBookmark[],
-    meta: { pageNumber: number; skippedNonPostInPage: number },
+    meta: {
+      pageNumber: number;
+      skippedNonPostInPage: number;
+      nextPath?: string;
+      currentPath: string;
+    },
   ) => Promise<void> | void;
 }): Promise<FetchNativeBookmarksResult> {
   const origin = params.baseOrigin.replace(/\/+$/, '');
   const username = encodeURIComponent(params.username.trim());
   const mode = params.mode ?? 'full';
   const maxPages = params.maxPages ?? (mode === 'incremental' ? 10 : 50);
-  const stopThreshold = params.consecutiveHitStopCount ?? 3;
+  const firstPath = `/u/${username}/bookmarks.json`;
+  const seen = new Set(params.seenPaths);
+  function normalize(path: string) {
+    const u = new URL(path, origin);
+    const pathname = u.pathname.replace(/\/bookmarks$/, '/bookmarks.json');
+    if (
+      u.origin !== origin ||
+      decodeURIComponent(pathname).toLowerCase() !== decodeURIComponent(firstPath).toLowerCase()
+    )
+      throw new Error('书签分页地址与当前账号不匹配');
+    const value = pathname + u.search;
+    if (seen.has(value)) throw new Error('书签接口返回重复分页，请稍后重新核对');
+    return value;
+  }
   const limiter = params.limiter ?? new DiscourseRateLimiter();
   const fetchFn = params.fetchImpl ?? fetch;
 
   const collected: NativeDiscourseBookmark[] = [];
-  let nextPath: string | null = `/u/${username}/bookmarks.json`;
+  let nextPath: string | undefined = normalize(params.startPath ?? firstPath);
   let pageCount = 0;
   let skippedNonPostCount = 0;
-  let consecutiveExistingHits = 0;
   let hitEarlyStop = false;
 
   while (nextPath && pageCount < maxPages) {
     if (params.signal?.aborted) throw new AbortOperationError();
     const currentPath: string = nextPath;
-    const requestUrl: string = currentPath.startsWith('http')
-      ? currentPath
-      : `${origin}${currentPath}`;
+    seen.add(currentPath);
+    const requestUrl = origin + currentPath;
 
     const pageData: RawBookmarksResponse = await limiter.schedule<RawBookmarksResponse>(
       async () => {
@@ -310,7 +329,8 @@ export async function fetchNativeBookmarksPaged(params: {
     );
 
     const list = pageData.user_bookmark_list;
-    const rawItems = list?.bookmarks ?? [];
+    if (!Array.isArray(list?.bookmarks)) throw new Error('书签接口缺少列表，已停止，未标记完成');
+    const rawItems = list.bookmarks;
     const pageCollected: NativeDiscourseBookmark[] = [];
     let skippedNonPostInPage = 0;
 
@@ -324,13 +344,12 @@ export async function fetchNativeBookmarksPaged(params: {
       }
 
       const topicId = item.topic_id ?? (rawType === 'Topic' ? item.bookmarkable_id : undefined);
-      if (!topicId) {
-        skippedNonPostCount++;
-        skippedNonPostInPage++;
-        continue;
-      }
+      if (!topicId || !Number.isSafeInteger(topicId) || topicId < 1)
+        throw new Error('书签缺少有效主题编号，请重试当前页');
 
       const postNumber = item.linked_post_number ?? 1;
+      if (!Number.isSafeInteger(postNumber) || postNumber < 1)
+        throw new Error('书签楼层无效，请重试当前页');
       const postId =
         rawType === 'Post'
           ? item.bookmarkable_id
@@ -348,6 +367,7 @@ export async function fetchNativeBookmarksPaged(params: {
         '';
 
       const parsed: NativeDiscourseBookmark = {
+        nativeId: item.id,
         topicId,
         postNumber,
         postId,
@@ -365,45 +385,33 @@ export async function fetchNativeBookmarksPaged(params: {
         createdAt: parseIsoTimestamp(item.created_at) ?? Date.now(),
       };
 
-      const bookmarkId = `${topicId}:${postNumber}`;
-      const alreadyExists = Boolean(params.existingIds?.has(bookmarkId));
-
       collected.push(parsed);
       pageCollected.push(parsed);
-
-      // 增量早停：跳过置顶书签（pinned 始终排最前），仅对非置顶老书签连续命中达阈值后立刻停翻页
-      if (mode === 'incremental' && params.existingIds && !parsed.pinned) {
-        if (alreadyExists) {
-          consecutiveExistingHits++;
-          if (consecutiveExistingHits >= stopThreshold) {
-            hitEarlyStop = true;
-            break;
-          }
-        } else {
-          consecutiveExistingHits = 0;
-        }
-      }
+      // 只信任已完成轮次的原站边界，始终解析完整一页。
+      if (
+        mode === 'incremental' &&
+        !parsed.pinned &&
+        params.stopAtNativeId &&
+        parsed.nativeId === params.stopAtNativeId
+      )
+        hitEarlyStop = true;
     }
-
     pageCount++;
-    if (params.onPage) {
-      await params.onPage(pageCollected, { pageNumber: pageCount, skippedNonPostInPage });
-    }
-
-    if (hitEarlyStop) {
-      break;
-    }
-
-    const more = list?.more_bookmarks_url;
-    if (!more || rawItems.length === 0) {
-      nextPath = null;
-    } else {
-      nextPath = more.includes('.json') ? more : more.replace('/bookmarks', '/bookmarks.json');
-    }
+    const more = list.more_bookmarks_url;
+    if (more != null && typeof more !== 'string') throw new Error('无效的书签分页地址');
+    if (more && !rawItems.length) throw new Error('空页仍有下一页，请重新核对');
+    nextPath = more && !hitEarlyStop ? normalize(more) : undefined;
+    await params.onPage?.(pageCollected, {
+      pageNumber: pageCount,
+      skippedNonPostInPage,
+      nextPath,
+      currentPath,
+    });
   }
 
   return {
     items: collected,
+    nextPath,
     pagesFetched: pageCount,
     skippedNonPostCount,
     hitEarlyStop,
@@ -423,6 +431,7 @@ export async function fetchAllNativeBookmarks(params: {
     ...params,
     mode: 'full',
   });
+  if (result.reachedMaxPages) throw new Error('书签仍有下一页，请分批继续导入');
   return result.items;
 }
 

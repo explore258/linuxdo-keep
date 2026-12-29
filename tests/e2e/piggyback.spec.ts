@@ -106,3 +106,21 @@ for (const status of [429, 403]) {
     expect(paths).toEqual(Array(expected).fill('/site.json'));
   });
 }
+
+test('自动补抓遇限流时仍保留整页元数据', async ({ context, extensionId, mockServer }) => {
+  const origin = mockServer.origin;
+  const vault = await enableSync(context, extensionId, origin);
+  const page = await context.newPage();
+  let attempts = 0;
+  await page.route('**/posts/*.json', async (route) => {
+    attempts++;
+    await route.fulfill({ status: 429, headers: { 'Retry-After': '0' }, json: {} });
+  });
+  await page.goto(`${origin}/t/topic/123456`);
+  await expect.poll(() => attempts, { timeout: 10000 }).toBe(2);
+  await expect(vault.getByTestId('vault-list-item')).toHaveCount(2);
+  await vault.getByTestId('vault-open-settings-btn').click();
+  await vault.getByTestId('tab-import').click();
+  await expect(vault.getByTestId('native-import-progress')).toContainText('正文补抓中断');
+  await expect(vault.getByTestId('backfill-snapshots-card')).toContainText('2 篇有效收藏');
+});

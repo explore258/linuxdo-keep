@@ -60,15 +60,11 @@ export async function patchSettings(patch: Partial<AppSettings>): Promise<AppSet
   return saveSettings(next);
 }
 
-const MAX_IGNORED_NATIVE_IDS = 2000;
-
 /** 记录在 DoKeep 中被永久删除的原生书签 ID，防止后续增量同步复活 */
 export async function appendIgnoredNativeBookmarkIds(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const current = await getSettings();
-  const merged = Array.from(new Set([...current.nativeSync.ignoredBookmarkIds, ...ids])).slice(
-    -MAX_IGNORED_NATIVE_IDS,
-  );
+  const merged = Array.from(new Set([...current.nativeSync.ignoredBookmarkIds, ...ids]));
   if (merged.length === current.nativeSync.ignoredBookmarkIds.length) return;
   await patchSettings({
     nativeSync: {

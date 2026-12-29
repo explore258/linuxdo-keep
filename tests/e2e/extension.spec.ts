@@ -135,8 +135,15 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     const originInput = optionsPage.locator('input[placeholder="https://linux.do"]');
     await originInput.fill(mockServer.origin);
     await optionsPage.getByTestId('import-username').fill('tester');
-    await optionsPage.getByRole('button', { name: '开始导入原生书签' }).click();
-    await expect(optionsPage.getByTestId('options-notice')).toContainText('新增 3 篇');
+    const modelCalls = mockServer.llmRequests.length;
+    await optionsPage.getByRole('button', { name: '扫描并预览' }).click();
+    await optionsPage.getByRole('button', { name: '确认导入' }).click();
+    await expect(optionsPage.getByTestId('native-import-progress')).toContainText(
+      '全量导入核对完成，新增 3 篇',
+    );
+    expect(mockServer.llmRequests.length).toBe(modelCalls);
+    await optionsPage.getByLabel('AI 整理范围').selectOption('all');
+    await optionsPage.getByRole('button', { name: '提交 3 篇审核' }).click();
 
     // 3.3 切到 AI 审核台等待全部 3 条导入书签完成 Mock LLM 分类后一键全部通过
     await optionsPage.getByTestId('tab-review').click();
@@ -879,6 +886,9 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     // 2. 切换为 mobile_user，先关闭自动补抓验证「快速元数据导入 + 后续分批补抓完整快照」
     await vaultPage.getByTestId('import-username').fill('mobile_user');
     await vaultPage.getByTestId('native-fetch-snapshots-toggle').uncheck();
+    await vaultPage.getByTestId('import-native-full-btn').click();
+    await expect(vaultPage.getByTestId('native-report')).toContainText('待确认');
+    await expect(vaultPage.getByTestId('backfill-snapshots-card')).toBeHidden();
     await vaultPage.getByTestId('import-native-full-btn').click();
 
     await expect(vaultPage.getByTestId('native-import-progress')).toContainText('新增 2 篇');

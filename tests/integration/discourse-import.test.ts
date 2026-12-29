@@ -174,7 +174,7 @@ describe('Discourse 原生书签分页导入与存活巡检 (discourse-import)',
                 tags: ['docker'],
                 user: { username: 'alice' },
               },
-              // 连续 3 条已存在非置顶书签 → 触发增量早停，不再拉取 page=1
+              // 到达上次成功同步的非置顶边界 → 本页结束后停止，不再拉取 page=1
               { id: 4, topic_id: 502, linked_post_number: 1, title: '老帖 A', category_id: 4 },
               { id: 5, topic_id: 503, linked_post_number: 1, title: '老帖 B', category_id: 4 },
               { id: 6, topic_id: 504, linked_post_number: 1, title: '老帖 C', category_id: 4 },
@@ -197,8 +197,7 @@ describe('Discourse 原生书签分页导入与存活巡检 (discourse-import)',
       username: 'edge_user',
       mode: 'incremental',
       categoryMap: catMap,
-      existingIds: new Set(['500:1', '502:1', '503:1', '504:1']),
-      consecutiveHitStopCount: 3,
+      stopAtNativeId: 6,
       limiter,
     });
 

@@ -1,4 +1,5 @@
 import Dexie, { type EntityTable } from 'dexie';
+import type { NativeDiscourseBookmark } from '@/core/discourse/api';
 import {
   type AiQueueRecord,
   type BookmarkRecord,
@@ -7,11 +8,35 @@ import {
   type SnapshotRecord,
 } from '@/types';
 
+export interface NativeTask {
+  key: string;
+  phase: 'scan' | 'preview' | 'write' | 'done' | 'delta';
+  paths: string[];
+  next?: string;
+  head?: number;
+  anchor?: number;
+  lastAudit?: number;
+  scanned: number;
+  nonPost: number;
+  imported: number;
+  existing: number;
+  ignored: number;
+  written: number;
+  read?: boolean;
+  estimated?: number;
+  error?: string;
+  finishedAt?: number;
+}
+
 export class VaultDatabase extends Dexie {
   bookmarks!: EntityTable<BookmarkRecord, 'id'>;
   snapshots!: EntityTable<SnapshotRecord, 'bookmarkId'>;
   folders!: EntityTable<FolderRecord, 'id'>;
   aiQueue!: EntityTable<AiQueueRecord, 'id'>;
+
+  nativeTasks!: EntityTable<NativeTask, 'key'>;
+  nativePages!: EntityTable<{ id: string; task: string; items: NativeDiscourseBookmark[] }, 'id'>;
+  nativeIgnored!: EntityTable<{ id: string }, 'id'>;
 
   constructor(dbName = 'dokeep_db') {
     super(dbName);
@@ -40,6 +65,11 @@ export class VaultDatabase extends Dexie {
             }
           }),
       );
+    this.version(3).stores({
+      nativeTasks: 'key',
+      nativePages: 'id, task',
+      nativeIgnored: 'id',
+    });
   }
 }
 
