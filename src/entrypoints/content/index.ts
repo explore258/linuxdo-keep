@@ -1,5 +1,9 @@
+import { browser } from 'wxt/browser';
 import { scanAndInjectButtons } from './injector';
 import { schedulePiggybackSync } from './piggyback-sync';
+import { syncSidebarNavEntry } from './sidebar-nav';
+
+const SETTINGS_KEY = 'dokeep_settings_v1';
 
 export default defineContentScript({
   matches: ['https://linux.do/*', 'http://127.0.0.1/*', 'http://localhost/*'],
@@ -7,13 +11,34 @@ export default defineContentScript({
   main() {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let lastHref = window.location.href;
+    let showSidebarNavEntry = true;
+
+    const runScan = () => {
+      void scanAndInjectButtons();
+      syncSidebarNavEntry(showSidebarNavEntry);
+    };
 
     const scheduleScan = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        void scanAndInjectButtons();
-      }, 150);
+      debounceTimer = setTimeout(runScan, 150);
     };
+
+    // 读取左侧栏快捷入口开关并监听实时变更（关闭后立即移出，无需刷新论坛页面）
+    void browser.storage?.local
+      ?.get(SETTINGS_KEY)
+      .then((res) => {
+        const raw = res?.[SETTINGS_KEY] as { showSidebarNavEntry?: boolean } | undefined;
+        showSidebarNavEntry = raw?.showSidebarNavEntry !== false;
+        syncSidebarNavEntry(showSidebarNavEntry);
+      })
+      .catch(() => undefined);
+
+    browser.storage?.onChanged?.addListener((changes, areaName) => {
+      if (areaName !== 'local' || !changes[SETTINGS_KEY]) return;
+      const next = changes[SETTINGS_KEY]?.newValue as { showSidebarNavEntry?: boolean } | undefined;
+      showSidebarNavEntry = next?.showSidebarNavEntry !== false;
+      syncSidebarNavEntry(showSidebarNavEntry);
+    });
 
     // 初次扫描 + 若开启低频顺风车单向同步，在页面空闲后静默检查手机端新增书签
     scheduleScan();

@@ -225,6 +225,7 @@ export interface AppSettings {
   autoCaptureSnapshot: boolean;
   showSnapshotImages: boolean;
   autoMarkReadOnOpen: boolean;
+  showSidebarNavEntry: boolean; // 在 Linux.do 左侧导航栏显示极简 DoKeep 入口
   trashRetentionDays: number; // 回收站自动清理天数（0 表示永不自动清理）
   allowedDomains: string[];
 }
@@ -362,6 +363,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoCaptureSnapshot: true,
   showSnapshotImages: true,
   autoMarkReadOnOpen: true,
+  showSidebarNavEntry: true,
   trashRetentionDays: 30,
   allowedDomains: ['linux.do'],
 };

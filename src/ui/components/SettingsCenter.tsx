@@ -924,6 +924,24 @@ export function SettingsCenter({
                     />
                     精读停留 3 秒或打开原帖时自动标为已读
                   </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      data-testid="setting-show-sidebar-nav"
+                      type="checkbox"
+                      checked={settings.showSidebarNavEntry !== false}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        const optimistic = { ...settings, showSidebarNavEntry: checked };
+                        setSettings(optimistic);
+                        onSettingsSaved?.(optimistic);
+                        void patchSettings({ showSidebarNavEntry: checked }).then((saved) => {
+                          setSettings(saved);
+                          onSettingsSaved?.(saved);
+                        });
+                      }}
+                    />
+                    在 Linux.do 左侧导航栏「我的消息」下方显示 DoKeep 快捷入口
+                  </label>
                 </div>
 
                 <div className="mt-5 flex items-center gap-2">

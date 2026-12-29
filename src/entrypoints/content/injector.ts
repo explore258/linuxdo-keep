@@ -7,115 +7,29 @@ const TOAST_ID = 'dokeep-toast';
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
+const DARK_BTN =
+  '.dokeep-save-btn{color:#2dd4bf;border-color:rgba(45,212,191,.35);background:rgba(20,184,166,.14)}';
+const INJECTED_CSS =
+  `.dokeep-save-btn{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;margin-left:6px;border-radius:8px;border:1px solid rgba(13,148,136,.36);background:rgba(13,148,136,.1);color:#0f766e;font-size:12px;font-weight:500;line-height:1.4;cursor:pointer;white-space:nowrap;vertical-align:middle;transition:120ms ease-out}` +
+  `@media(prefers-color-scheme:dark){${DARK_BTN}}` +
+  `:is(html.dark-theme,body.dark-theme,:root[data-color-scheme="dark"]) ${DARK_BTN}` +
+  `.dokeep-save-btn:hover{background:rgba(13,148,136,.2);border-color:rgba(13,148,136,.6)}` +
+  `.dokeep-save-btn:active{transform:scale(.97)}` +
+  `.dokeep-save-btn[data-saved="true"]{background:#0d9488;color:#fff;border-color:#0d9488}` +
+  `.dokeep-save-btn[data-saved="true"]:hover{background:#0f766e;border-color:#0f766e;color:#fff}` +
+  `.dokeep-save-btn:disabled{opacity:.55;cursor:wait}` +
+  `#${TOAST_ID}{position:fixed;right:20px;bottom:20px;z-index:2147483647;max-width:420px;padding:10px 14px;border-radius:12px;border:1px solid rgba(255,255,255,.1);background:#1a2230;color:#eef2f6;font-size:12px;line-height:1.45;box-shadow:0 12px 32px rgba(0,0,0,.36);display:flex;align-items:center;gap:8px;opacity:0;transform:translateY(8px);transition:200ms ease-out}` +
+  `#${TOAST_ID}[data-visible="true"]{opacity:1;transform:none}` +
+  `#${TOAST_ID} button{background:rgba(255,255,255,.1);color:#eef2f6;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:4px 9px;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;transition:120ms ease-out}` +
+  `#${TOAST_ID} button:hover{background:rgba(255,255,255,.18)}` +
+  `#${TOAST_ID} button:active{transform:scale(.97)}` +
+  `@media(prefers-reduced-motion:reduce){.dokeep-save-btn,#${TOAST_ID},#${TOAST_ID} button{transition:none!important}}`;
+
 function ensureStyles(): void {
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
-  style.textContent = `
-    .dokeep-save-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 4px 10px;
-      margin-left: 6px;
-      border-radius: 8px;
-      border: 1px solid rgba(13, 148, 136, 0.36);
-      background: rgba(13, 148, 136, 0.1);
-      color: #0f766e;
-      font-size: 12px;
-      font-weight: 500;
-      line-height: 1.4;
-      cursor: pointer;
-      white-space: nowrap;
-      vertical-align: middle;
-      transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out, transform 120ms ease-out;
-    }
-    @media (prefers-color-scheme: dark) {
-      .dokeep-save-btn {
-        color: #2dd4bf;
-        border-color: rgba(45, 212, 191, 0.35);
-        background: rgba(20, 184, 166, 0.14);
-      }
-    }
-    html.dark-theme .dokeep-save-btn,
-    body.dark-theme .dokeep-save-btn,
-    :root[data-color-scheme="dark"] .dokeep-save-btn {
-      color: #2dd4bf;
-      border-color: rgba(45, 212, 191, 0.35);
-      background: rgba(20, 184, 166, 0.14);
-    }
-    .dokeep-save-btn:hover {
-      background: rgba(13, 148, 136, 0.2);
-      border-color: rgba(13, 148, 136, 0.6);
-    }
-    .dokeep-save-btn:active {
-      transform: scale(0.97);
-    }
-    .dokeep-save-btn[data-saved="true"] {
-      background: #0d9488;
-      color: #ffffff;
-      border-color: #0d9488;
-    }
-    .dokeep-save-btn[data-saved="true"]:hover {
-      background: #0f766e;
-      border-color: #0f766e;
-      color: #ffffff;
-    }
-    .dokeep-save-btn:disabled {
-      opacity: 0.55;
-      cursor: wait;
-    }
-    #${TOAST_ID} {
-      position: fixed;
-      right: 20px;
-      bottom: 20px;
-      z-index: 2147483647;
-      max-width: 420px;
-      padding: 10px 14px;
-      border-radius: 12px;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      background: #1a2230;
-      color: #eef2f6;
-      font-size: 12px;
-      line-height: 1.45;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      opacity: 0;
-      transform: translateY(8px);
-      transition: opacity 200ms ease-out, transform 200ms ease-out;
-    }
-    #${TOAST_ID}[data-visible="true"] {
-      opacity: 1;
-      transform: translateY(0);
-    }
-    #${TOAST_ID} button {
-      background: rgba(255, 255, 255, 0.1);
-      color: #eef2f6;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 8px;
-      padding: 4px 9px;
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background-color 120ms ease-out, transform 120ms ease-out;
-    }
-    #${TOAST_ID} button:hover {
-      background: rgba(255, 255, 255, 0.18);
-    }
-    #${TOAST_ID} button:active {
-      transform: scale(0.97);
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .dokeep-save-btn,
-      #${TOAST_ID},
-      #${TOAST_ID} button {
-        transition: none !important;
-      }
-    }
-  `;
+  style.textContent = INJECTED_CSS;
   document.head.appendChild(style);
 }
 

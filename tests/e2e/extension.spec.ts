@@ -175,6 +175,31 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await floor14Btn.click();
     await expect(floor14Btn).toHaveAttribute('data-saved', 'true');
 
+    // 1.5 验证 Discourse 左侧导航栏「我的消息」紧下方自动注入极简「DoKeep 收藏」入口，且可实时开关控制
+    const sidebarNavItem = glimmerPage.locator('li[data-dokeep-nav="1"]');
+    await expect(sidebarNavItem).toHaveCount(1);
+    await expect(sidebarNavItem).toContainText('DoKeep 收藏');
+    const prevItemName = await sidebarNavItem.evaluate((el) =>
+      el.previousElementSibling?.getAttribute('data-list-item-name'),
+    );
+    expect(prevItemName).toBe('my-messages');
+
+    // 点击左侧栏「DoKeep 收藏」直接打开独立大屏页面
+    const navOpenPagePromise = context.waitForEvent('page');
+    await glimmerPage.locator('a[data-dokeep-nav-link="1"]').click();
+    const navOpenedVault = await navOpenPagePromise;
+    await navOpenedVault.waitForLoadState();
+    expect(navOpenedVault.url()).toContain(`chrome-extension://${extensionId}/vault.html`);
+
+    // 在设置中关闭「左侧栏显示 DoKeep 快捷入口」，已打开的论坛标签页实时移除入口；重新开启实时恢复
+    await navOpenedVault.getByTestId('vault-open-settings-btn').click();
+    await navOpenedVault.getByTestId('tab-llm').click();
+    await navOpenedVault.getByTestId('setting-show-sidebar-nav').uncheck();
+    await expect(sidebarNavItem).toHaveCount(0);
+    await navOpenedVault.getByTestId('setting-show-sidebar-nav').check();
+    await expect(sidebarNavItem).toHaveCount(1);
+    await navOpenedVault.close();
+
     // 2. 打开独立全屏阅读页 vault.html 并定位到 #post_1
     const vaultPage = await context.newPage();
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html#id=556677:1`);
