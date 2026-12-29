@@ -88,6 +88,30 @@ function triggerDownload(filename: string, content: string, mime: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const DEFAULT_GRANTED_HOSTS = new Set(['linux.do', 'localhost', '127.0.0.1']);
+
+/** 在用户点击「测试/保存」手势内按需申请目标 API 域名的可选主机权限，彻底避免无 CORS 头中转站 Failed to fetch */
+async function ensureHostPermissionForUrl(
+  rawUrl: string,
+): Promise<'granted' | 'denied' | 'skipped'> {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'skipped';
+    if (DEFAULT_GRANTED_HOSTS.has(parsed.hostname.toLowerCase())) return 'granted';
+    const permsApi = browser.permissions;
+    if (!permsApi?.contains || !permsApi?.request) return 'skipped';
+
+    const originPattern = `${parsed.origin}/*`;
+    const alreadyGranted = await permsApi.contains({ origins: [originPattern] });
+    if (alreadyGranted) return 'granted';
+
+    const granted = await permsApi.request({ origins: [originPattern] });
+    return granted ? 'granted' : 'denied';
+  } catch {
+    return 'skipped';
+  }
+}
+
 export function SettingsCenter({
   mode,
   initialTab = 'review',
@@ -107,6 +131,11 @@ export function SettingsCenter({
 
   const [notice, setNotice] = useState<string | null>(null);
   const [testingLlm, setTestingLlm] = useState(false);
+  const [llmTestResult, setLlmTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    endpoint?: string;
+  } | null>(null);
 
   const [importOrigin, setImportOrigin] = useState('https://linux.do');
   const [importUsername, setImportUsername] = useState('');
@@ -179,6 +208,7 @@ export function SettingsCenter({
   };
 
   const handleSaveSettings = async () => {
+    await ensureHostPermissionForUrl(settings.llm.baseUrl);
     const saved = await saveSettings(settings);
     setSettings(saved);
     onSettingsSaved?.(saved);
@@ -187,18 +217,40 @@ export function SettingsCenter({
 
   const handleTestLlm = async () => {
     setTestingLlm(true);
+    setLlmTestResult(null);
     try {
+      const perm = await ensureHostPermissionForUrl(settings.llm.baseUrl);
       const res = await sendMessage('testLlmConnection', {
         baseUrl: settings.llm.baseUrl,
         apiKey: settings.llm.apiKey,
         model: settings.llm.model,
         timeoutMs: settings.llm.timeoutMs,
+        disableThinking: settings.llm.disableThinking,
       });
       if (res.ok) {
-        flash(`模型连通成功（延迟 ${res.latencyMs ?? 0} ms）`);
+        const fastTag = res.thinkingDisabled ? ' · 已关闭深度思考' : '';
+        const msg = `模型连通成功（延迟 ${res.latencyMs ?? 0} ms${fastTag}）`;
+        setLlmTestResult({ ok: true, message: msg, endpoint: res.endpoint });
+        flash(msg);
       } else {
-        flash(`模型连通失败：${res.error}`);
+        const permHint =
+          perm === 'denied' && /failed to fetch/i.test(res.error ?? '')
+            ? '（未授予该域名访问权限，请允许浏览器权限弹窗后重试）'
+            : '';
+        const msg = `模型连通失败：${res.error}${permHint}`;
+        setLlmTestResult({ ok: false, message: msg, endpoint: res.endpoint });
+        flash(msg);
       }
+    } catch (err) {
+      const raw = (err as Error).message || '未知异常';
+      const friendly = /context invalidated|receiving end does not exist|message port closed/i.test(
+        raw,
+      )
+        ? '扩展刚完成更新或重载，请按 F5 刷新当前页面后再点「测试连通性」'
+        : raw;
+      const msg = `模型连通失败：${friendly}`;
+      setLlmTestResult({ ok: false, message: msg });
+      flash(msg);
     } finally {
       setTestingLlm(false);
     }
@@ -776,7 +828,25 @@ export function SettingsCenter({
                     />
                   </label>
 
-                  <label className="space-y-1 text-xs sm:col-span-2">
+                  <label className="space-y-1 text-xs">
+                    <span className="font-medium">单次请求超时（秒）</span>
+                    <Input
+                      data-testid="llm-timeout-seconds"
+                      type="number"
+                      min={10}
+                      max={180}
+                      value={Math.max(10, Math.round((settings.llm.timeoutMs || 45_000) / 1000))}
+                      onChange={(e) => {
+                        const sec = Math.min(180, Math.max(10, Number(e.target.value) || 45));
+                        setSettings({
+                          ...settings,
+                          llm: { ...settings.llm, timeoutMs: sec * 1000 },
+                        });
+                      }}
+                    />
+                  </label>
+
+                  <label className="space-y-1 text-xs">
                     <span className="font-medium">AI 标签生成策略</span>
                     <select
                       data-testid="llm-tag-mode"
@@ -792,17 +862,27 @@ export function SettingsCenter({
                       }
                       className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
                     >
-                      <option value="open">
-                        优先复用已有标签，允许适度补充新标签（推荐，自动大小写归一化）
-                      </option>
-                      <option value="strict">
-                        严格仅从已有标签库中选择（防止标签膨胀；库为空时自动回退）
-                      </option>
+                      <option value="open">优先复用已有标签，允许适度补充（推荐）</option>
+                      <option value="strict">严格仅从已有标签库中选择</option>
                     </select>
                   </label>
                 </div>
 
                 <div className="mt-4 flex flex-wrap items-center gap-4 text-xs">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      data-testid="llm-disable-thinking"
+                      type="checkbox"
+                      checked={settings.llm.disableThinking !== false}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          llm: { ...settings.llm, disableThinking: e.target.checked },
+                        })
+                      }
+                    />
+                    关闭深度思考（推荐 DeepSeek / 推理模型开启，响应快数倍且省 Token）
+                  </label>
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -858,6 +938,25 @@ export function SettingsCenter({
                     {testingLlm ? '测试中…' : '测试连通性'}
                   </Button>
                 </div>
+
+                {llmTestResult && (
+                  <div
+                    data-testid="llm-test-result"
+                    className={cn(
+                      'mt-3 rounded-xl border px-3 py-2 text-xs leading-relaxed',
+                      llmTestResult.ok
+                        ? 'border-emerald-500/30 bg-emerald-50/90 text-emerald-800 dark:bg-emerald-500/12 dark:text-emerald-200'
+                        : 'border-rose-500/30 bg-rose-50/90 text-rose-800 dark:bg-rose-500/12 dark:text-rose-200',
+                    )}
+                  >
+                    <div className="font-medium">{llmTestResult.message}</div>
+                    {llmTestResult.endpoint && (
+                      <div className="mt-0.5 break-all font-mono text-[11px] opacity-75">
+                        请求端点：{llmTestResult.endpoint}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">

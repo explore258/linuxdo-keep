@@ -154,6 +154,7 @@ export interface LlmConfig {
   temperature: number;
   confidenceThreshold: number; // 低于此阈值或建议新分类时进入 review 状态
   aiTagMode: AiTagMode; // open: 优先复用允许补充；strict: 严格复用已有标签库
+  disableThinking?: boolean; // 对支持思考模式的模型（如 deepseek-flash）显式关闭深度思考以提速省钱
 }
 
 export interface PrivacyConfig {
@@ -322,11 +323,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
     baseUrl: 'https://api.openai.com/v1',
     apiKey: '',
     model: 'gpt-4o-mini',
-    timeoutMs: 30_000,
+    timeoutMs: 45_000,
     maxInputChars: 2200,
     temperature: 0.2,
     confidenceThreshold: 0.7,
     aiTagMode: 'open',
+    disableThinking: true,
   },
   privacy: {
     privateCategories: ['深海', '搞七捻三', '内板', '私密'],

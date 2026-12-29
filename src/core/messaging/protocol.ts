@@ -108,9 +108,17 @@ export interface ProtocolMap {
     items: PiggybackBookmarkPayload[];
     skippedNonPostCount?: number;
   }): { imported: number; snapshotsFetched: number; queuedForAi: number };
-  testLlmConnection(data: { baseUrl: string; apiKey: string; model: string; timeoutMs?: number }): {
+  testLlmConnection(data: {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    timeoutMs?: number;
+    disableThinking?: boolean;
+  }): {
     ok: boolean;
     latencyMs?: number;
+    endpoint?: string;
+    thinkingDisabled?: boolean;
     error?: string;
   };
   runSync(data: { direction: 'push' | 'pull' | 'merge' }): SyncRunResponse;

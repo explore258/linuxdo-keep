@@ -7,6 +7,7 @@ import {
   isLlmConfigured,
   type LlmClientError,
   normalizeChatCompletionsUrl,
+  shouldAttachDisableThinking,
   testLlmConnection,
 } from '@/core/ai/client';
 import {
@@ -89,6 +90,107 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
         model: 'local-llm',
       }),
     ).toBe(true);
+    // 局域网私有 IP（如家庭 NAS Ollama）同样允许留空 API Key
+    expect(
+      isLlmConfigured({
+        baseUrl: 'http://192.168.1.50:11434/v1',
+        apiKey: '',
+        model: 'qwen2.5:7b',
+      }),
+    ).toBe(true);
+    expect(
+      isLlmConfigured({
+        baseUrl: 'http://10.0.0.8:8000/v1',
+        apiKey: '',
+        model: 'vllm-model',
+      }),
+    ).toBe(true);
+
+    expect(shouldAttachDisableThinking('https://api.deepseek.com', 'deepseek-flash')).toBe(true);
+    expect(shouldAttachDisableThinking('https://relay.example.com/v1', 'deepseek-flash')).toBe(
+      true,
+    );
+    expect(shouldAttachDisableThinking('https://api.openai.com/v1', 'gpt-4o-mini')).toBe(false);
+  });
+
+  it('DeepSeek / 推理模型默认自动附带关闭思考参数，遇到严格中转站 400 时自动剥离重试，并兼容数组/思考返回体', async () => {
+    const receivedBodies: Array<Record<string, unknown>> = [];
+
+    server.use(
+      // 1. DeepSeek 官方端点：验证附带 thinking: { type: 'disabled' } 与 max_tokens
+      http.post('https://api.deepseek.com/chat/completions', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        receivedBodies.push(body);
+        return HttpResponse.json({
+          choices: [{ message: { content: 'OK' } }],
+          usage: { total_tokens: 6 },
+        });
+      }),
+      // 2. 严格中转站：第一次含 thinking / temperature 返回 400，第二次剥离后成功
+      http.post('https://strict-relay.test/v1/chat/completions', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        receivedBodies.push(body);
+        if ('thinking' in body || 'temperature' in body) {
+          return new HttpResponse('Unsupported parameter: thinking and temperature', {
+            status: 400,
+          });
+        }
+        return HttpResponse.json({
+          choices: [
+            {
+              message: {
+                content: [{ type: 'text', text: '{"folder":"AI 与模型"}' }],
+              },
+            },
+          ],
+          usage: { total_tokens: 18 },
+        });
+      }),
+      // 3. 仅返回 reasoning_content 的推理连通测试
+      http.post('https://reasoning-only.test/v1/chat/completions', () =>
+        HttpResponse.json({
+          choices: [{ message: { content: '', reasoning_content: 'ping ok' } }],
+        }),
+      ),
+    );
+
+    const dsRes = await testLlmConnection({
+      baseUrl: 'https://api.deepseek.com',
+      apiKey: 'sk-ds',
+      model: 'deepseek-flash',
+      disableThinking: true,
+    });
+    expect(dsRes.ok).toBe(true);
+    expect(dsRes.thinkingDisabled).toBe(true);
+    expect(dsRes.endpoint).toBe('https://api.deepseek.com/chat/completions');
+    expect(receivedBodies[0]?.thinking).toEqual({ type: 'disabled' });
+    expect(receivedBodies[0]?.max_tokens).toBe(16);
+
+    const relayRes = await callChatCompletions({
+      config: {
+        baseUrl: 'https://strict-relay.test/v1',
+        apiKey: 'sk-relay',
+        model: 'deepseek-flash',
+        timeoutMs: 10_000,
+        temperature: 0.2,
+        disableThinking: true,
+      },
+      system: 'sys',
+      user: 'usr',
+    });
+    expect(relayRes.content).toBe('{"folder":"AI 与模型"}');
+    expect(receivedBodies).toHaveLength(3);
+    expect(receivedBodies[1]?.thinking).toEqual({ type: 'disabled' });
+    expect('thinking' in (receivedBodies[2] ?? {})).toBe(false);
+    expect('temperature' in (receivedBodies[2] ?? {})).toBe(false);
+
+    const reasoningPing = await testLlmConnection({
+      baseUrl: 'https://reasoning-only.test/v1',
+      apiKey: 'sk-r',
+      model: 'custom-reasoner',
+      disableThinking: false,
+    });
+    expect(reasoningPing.ok).toBe(true);
   });
 
   it('callChatCompletions 与 testLlmConnection 正确处理成功、401 鉴权失败与 429 限流', async () => {
