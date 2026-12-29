@@ -2,9 +2,13 @@
 
 按时间倒序记录用户可见的变化。已发布版本沿用原日期，开发中的改动列在「未发布」下。
 
-[下载正式版](https://github.com/explore258/linuxdo-keep/releases/latest) · [查看开发版差异](https://github.com/explore258/linuxdo-keep/compare/v1.1.0...main) · [返回首页](./README.md)
+[下载正式版](https://github.com/explore258/linuxdo-keep/releases/latest) · [查看开发版差异](https://github.com/explore258/linuxdo-keep/compare/v1.2.0...main) · [返回首页](./README.md)
 
 ## 未发布
+
+暂无新变更。
+
+## v1.2.0 (2026-12-29)
 
 ### 新增
 

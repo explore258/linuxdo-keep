@@ -17,10 +17,10 @@
 
 ![三栏精读页，左侧选择分类，中间查找收藏，右侧连读主楼和两条回复](./docs/screenshots/reading.png)
 
-<p align="center"><sub>开发版界面 · 示例数据 · 主楼、#14 和 #32 各自保存，在同一篇里连读</sub></p>
+<p align="center"><sub>示例数据 · 主楼、#14 和 #32 各自保存，在同一篇里连读</sub></p>
 
 > [!NOTE]
-> 上图和下文展示 `main` 分支。按帖连读、同帖分类继承和并发 AI 整理尚未随 v1.1.0 发布。查看 [未发布改动](./CHANGELOG.md#未发布) 或 [从源码构建](#从源码构建)。
+> [v1.2.0](https://github.com/explore258/linuxdo-keep/releases/tag/v1.2.0) 支持按帖连读、同帖分类继承和并发 AI 整理。[查看更新日志](./CHANGELOG.md) · [从源码构建](#从源码构建)
 
 ## 安装与升级
 

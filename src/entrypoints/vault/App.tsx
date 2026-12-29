@@ -166,9 +166,9 @@ function getExtensionVersion(): string {
         chrome?: { runtime?: { getManifest?: () => { version?: string } } };
       }
     ).chrome?.runtime?.getManifest?.();
-    return manifest?.version ?? '1.1.0';
+    return manifest?.version ?? '1.2.0';
   } catch {
-    return '1.1.0';
+    return '1.2.0';
   }
 }
 
