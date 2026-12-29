@@ -75,3 +75,32 @@ describe('中英双语本地搜索引擎 (BookmarkSearchEngine)', () => {
     expect(engine.searchIds('覆盖索引')).toEqual(['20:1']);
   });
 });
+
+it('增量更新仅处理搜索字段变化，删除、快照切换和中断后重建保持一致', () => {
+  const engine = new BookmarkSearchEngine();
+  const rows = Array.from({ length: 150 }, (_, i) =>
+    makeBookmark({ id: String(i), title: `sample${i}` }),
+  );
+  const partial = engine.updateSteps(rows);
+  expect(partial.next().done).toBe(false);
+  const active = rows.slice(1);
+  engine.sync(active);
+  expect(engine.searchIds('sample')).toHaveLength(149);
+  expect(engine.searchIds('sample')).not.toContain('0');
+  expect(
+    engine.sync(active.map((b) => ({ ...b, starred: true, readStatus: 'read', updatedAt: 999 }))),
+  ).toBe(0);
+  const next = active.map((b) =>
+    b.id === '2' ? { ...b, note: 'memorandum', title: 'replacement', tags: ['tagged'] } : b,
+  );
+  expect(engine.sync(next)).toBe(1);
+  expect(engine.searchIds('memorandum')).toEqual(['2']);
+  expect(engine.searchIds('tagged')).toEqual(['2']);
+  expect(engine.searchIds('sample')).not.toContain('2');
+  expect(engine.sync(next, new Map([['2', 'snapshottest']]))).toBe(1);
+  expect(engine.searchIds('snapshottest')).toEqual(['2']);
+  expect(engine.sync(next)).toBe(1);
+  expect(engine.searchIds('snapshottest')).toEqual([]);
+  expect(engine.sync(rows)).toBe(2);
+  expect(engine.searchIds('memorandum')).toEqual([]);
+});

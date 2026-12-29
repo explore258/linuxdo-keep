@@ -1213,19 +1213,10 @@ export async function dismissAiSuggestionsBatch(
   });
 }
 
-export async function getStorageStats(db: VaultDatabase = vaultDb): Promise<StorageStats> {
-  const [bookmarks, snapshots] = await Promise.all([
-    db.bookmarks.toArray(),
-    db.snapshots.toArray(),
-  ]);
-
+// 列表只需热表中的快照标记和字节数，原文字符数及精确占用仅在空间页读取。
+export function summarizeBookmarks(bookmarks: BookmarkRecord[], detailed = false): StorageStats {
+  let snapshotCount = 0;
   let snapshotCompressedBytes = 0;
-  let snapshotRawChars = 0;
-  for (const snap of snapshots) {
-    snapshotCompressedBytes += snap.compressed.byteLength;
-    snapshotRawChars += snap.rawCharCount;
-  }
-
   let estimatedHotBytes = 0;
   let pendingAiCount = 0;
   let reviewAiCount = 0;
@@ -1233,7 +1224,11 @@ export async function getStorageStats(db: VaultDatabase = vaultDb): Promise<Stor
   let activeCount = 0;
   let trashCount = 0;
   for (const b of bookmarks) {
-    estimatedHotBytes += JSON.stringify(b).length;
+    if (detailed) estimatedHotBytes += JSON.stringify(b).length;
+    if (b.hasSnapshot) {
+      snapshotCount++;
+      snapshotCompressedBytes += b.snapshotSizeBytes;
+    }
     if (b.deletedAt) {
       trashCount++;
       continue;
@@ -1246,15 +1241,33 @@ export async function getStorageStats(db: VaultDatabase = vaultDb): Promise<Stor
 
   return {
     bookmarkCount: activeCount,
-    snapshotCount: snapshots.length,
+    snapshotCount,
     snapshotCompressedBytes,
-    snapshotRawChars,
+    snapshotRawChars: 0,
     estimatedHotBytes,
     pendingAiCount,
     reviewAiCount,
     starredCount,
     trashCount,
   };
+}
+
+export async function getStorageStats(
+  db: VaultDatabase = vaultDb,
+  records?: BookmarkRecord[],
+): Promise<StorageStats> {
+  const [bookmarks, snapshots] = await Promise.all([
+    records ?? db.bookmarks.toArray(),
+    db.snapshots.toArray(),
+  ]);
+  const stats = summarizeBookmarks(bookmarks, true);
+  stats.snapshotCount = snapshots.length;
+  stats.snapshotCompressedBytes = 0;
+  for (const snap of snapshots) {
+    stats.snapshotCompressedBytes += snap.compressed.byteLength;
+    stats.snapshotRawChars += snap.rawCharCount;
+  }
+  return stats;
 }
 
 export async function clearAllSnapshots(db: VaultDatabase = vaultDb): Promise<number> {

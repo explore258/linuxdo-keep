@@ -2,9 +2,9 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useState } from 'react';
 import { browser } from 'wxt/browser';
 import { ensureDefaultFolders, vaultDb } from '@/core/db';
-import { getStorageStats } from '@/core/db/repository';
+import { getStorageStats, summarizeBookmarks } from '@/core/db/repository';
 import { getSettings, mergeSettings } from '@/core/settings/store';
-import { type AppSettings, DEFAULT_SETTINGS, type StorageStats } from '@/types';
+import { type AppSettings, type BookmarkRecord, DEFAULT_SETTINGS } from '@/types';
 
 const SETTINGS_STORAGE_KEY = 'dokeep_settings_v1';
 const THEME_SYNC_CACHE_KEY = 'dokeep_theme_v1';
@@ -36,23 +36,25 @@ function applyDocumentTheme(mode: AppSettings['theme']): void {
   }
 }
 
-export function useVaultBookmarks() {
-  return (
-    useLiveQuery(async () => {
-      await ensureDefaultFolders();
-      const all = await vaultDb.bookmarks.orderBy('createdAt').reverse().toArray();
-      return all.filter((b) => !b.deletedAt);
-    }, []) ?? []
-  );
-}
+const emptyLibrary = {
+  bookmarks: [] as BookmarkRecord[],
+  trashBookmarks: [] as BookmarkRecord[],
+  stats: summarizeBookmarks([]),
+};
 
-export function useVaultTrash() {
+export function useVaultLibrary(detailed = false) {
   return (
     useLiveQuery(async () => {
-      await ensureDefaultFolders();
-      const trashed = await vaultDb.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
-      return trashed.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
-    }, []) ?? []
+      // 一次 getAll 替代逆序游标、回收站全表扫描和重复的统计查询。
+      const all = await vaultDb.bookmarks.toArray();
+      const bookmarks: BookmarkRecord[] = [];
+      const trashBookmarks: BookmarkRecord[] = [];
+      for (const b of all) (b.deletedAt ? trashBookmarks : bookmarks).push(b);
+      bookmarks.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+      trashBookmarks.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
+      const stats = detailed ? await getStorageStats(vaultDb, all) : summarizeBookmarks(all);
+      return { bookmarks, trashBookmarks, stats };
+    }, [detailed]) ?? emptyLibrary
   );
 }
 
@@ -62,22 +64,6 @@ export function useVaultFolders() {
       await ensureDefaultFolders();
       return vaultDb.folders.orderBy('order').toArray();
     }, []) ?? []
-  );
-}
-
-export function useVaultStats(): StorageStats {
-  return (
-    useLiveQuery(() => getStorageStats(), []) ?? {
-      bookmarkCount: 0,
-      snapshotCount: 0,
-      snapshotCompressedBytes: 0,
-      snapshotRawChars: 0,
-      estimatedHotBytes: 0,
-      pendingAiCount: 0,
-      reviewAiCount: 0,
-      starredCount: 0,
-      trashCount: 0,
-    }
   );
 }
 

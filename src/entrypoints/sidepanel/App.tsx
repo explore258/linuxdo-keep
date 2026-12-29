@@ -21,7 +21,6 @@ import { isLlmConfigured } from '@/core/ai/client';
 import { vaultDb } from '@/core/db';
 import {
   createFolder,
-  getSnapshotMarkdown,
   purgeExpiredTrash,
   softDeleteBookmarksBatch,
   toggleBookmarkStar,
@@ -30,7 +29,6 @@ import {
   updateBookmarksStarBatch,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
-import { BookmarkSearchEngine } from '@/core/search/engine';
 import { patchSettings } from '@/core/settings/store';
 import type { BookmarkRecord, BookmarkSortBy } from '@/types';
 import { CommandSearch } from '@/ui/components/CommandSearch';
@@ -38,21 +36,16 @@ import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
 import { Badge, Button, FolderIcon, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { VirtualBookmarkList } from '@/ui/components/VirtualBookmarkList';
+import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
-import {
-  useAppSettings,
-  useVaultBookmarks,
-  useVaultFolders,
-  useVaultStats,
-} from '@/ui/hooks/useVaultData';
+import { useAppSettings, useVaultFolders, useVaultLibrary } from '@/ui/hooks/useVaultData';
 import { groupBookmarksByTopic, type TopicBookmarkGroup } from '@/ui/lib/topic-grouping';
-import { cn, formatBytes, sortBookmarks } from '@/ui/lib/utils';
+import { cn, formatBytes } from '@/ui/lib/utils';
 import { useUiStore } from '@/ui/stores/ui-store';
 
 export function SidePanelApp() {
-  const bookmarks = useVaultBookmarks();
+  const { bookmarks, stats } = useVaultLibrary();
   const folders = useVaultFolders();
-  const stats = useVaultStats();
   const { settings, setSettings, loaded: settingsLoaded } = useAppSettings();
 
   const {
@@ -83,7 +76,6 @@ export function SidePanelApp() {
 
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
-  const [snapshotsTextMap, setSnapshotsTextMap] = useState<Map<string, string> | undefined>();
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const pendingDeleteTargetsRef = useRef<Map<string, string[]>>(new Map());
 
@@ -117,33 +109,7 @@ export function SidePanelApp() {
     void sendMessage('processAiQueue', undefined).catch(() => undefined);
   }, [settingsLoaded, stats.pendingAiCount, settings.llm]);
 
-  // 按需解压冷表快照，仅在用户勾选“搜全文”时加载
-  useEffect(() => {
-    if (!fullTextSearch) {
-      setSnapshotsTextMap(undefined);
-      return;
-    }
-    let active = true;
-    void (async () => {
-      const map = new Map<string, string>();
-      const withSnap = bookmarks.filter((b) => b.hasSnapshot);
-      for (const b of withSnap) {
-        const md = await getSnapshotMarkdown(b.id);
-        if (md) map.set(b.id, md);
-      }
-      if (active) setSnapshotsTextMap(map);
-    })();
-    return () => {
-      active = false;
-    };
-  }, [fullTextSearch, bookmarks]);
-
-  const searchEngine = useMemo(() => {
-    const engine = new BookmarkSearchEngine();
-    engine.rebuild(bookmarks, snapshotsTextMap);
-    return engine;
-  }, [bookmarks, snapshotsTextMap]);
-
+  const searchEngine = useBookmarkIndex(bookmarks, fullTextSearch);
   const foldersMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
   // 若当前选中的分类在分类管理中被删除或合并，自动回落到全部收藏
@@ -161,14 +127,14 @@ export function SidePanelApp() {
     return map;
   }, [bookmarks]);
 
+  const matches = useMemo(
+    () => (searchQuery.trim() ? new Set(searchEngine?.searchIds(searchQuery)) : undefined),
+    [searchQuery, searchEngine],
+  );
   const filteredBookmarks = useMemo(() => {
-    let base = bookmarks;
-    if (searchQuery.trim()) {
-      const matchedIds = new Set(searchEngine.searchIds(searchQuery));
-      base = base.filter((b) => matchedIds.has(b.id));
-    }
     const selectedTagLower = selectedTag?.toLowerCase();
-    const filtered = base.filter((b) => {
+    const filtered = bookmarks.filter((b) => {
+      if (matches && !matches.has(b.id)) return false;
       if (selectedFolderId !== 'all' && b.folderId !== selectedFolderId) return false;
       if (
         selectedTagLower &&
@@ -182,19 +148,8 @@ export function SidePanelApp() {
       if (starredOnly && !b.starred) return false;
       return true;
     });
-    return sortBookmarks(filtered, sortBy, sortOrder, { useStarredAt: starredOnly });
-  }, [
-    bookmarks,
-    searchQuery,
-    searchEngine,
-    selectedFolderId,
-    selectedTag,
-    readFilter,
-    aiFilter,
-    starredOnly,
-    sortBy,
-    sortOrder,
-  ]);
+    return filtered;
+  }, [bookmarks, matches, selectedFolderId, selectedTag, readFilter, aiFilter, starredOnly]);
 
   const displayGroups = useMemo(
     () =>

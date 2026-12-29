@@ -12,9 +12,9 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { BookmarkSearchEngine } from '@/core/search/engine';
 import type { BookmarkRecord, FolderRecord } from '@/types';
 import { FolderIcon } from '@/ui/components/ui/primitives';
+import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
 
 export interface CommandSearchProps {
   open: boolean;
@@ -69,14 +69,11 @@ export function CommandSearch({
     if (!open) setQuery('');
   }, [open]);
 
-  // 接入全库 MiniSearch 引擎：突破原 50 条截断限制，数千篇收藏仍毫秒级召回
-  const searchEngine = useMemo(() => {
-    const engine = new BookmarkSearchEngine();
-    engine.rebuild(bookmarks);
-    return engine;
-  }, [bookmarks]);
-
-  const bookmarkMap = useMemo(() => new Map(bookmarks.map((b) => [b.id, b])), [bookmarks]);
+  const searchEngine = useBookmarkIndex(bookmarks, false, open);
+  const bookmarkMap = useMemo(
+    () => (open ? new Map(bookmarks.map((b) => [b.id, b])) : undefined),
+    [open, bookmarks],
+  );
 
   const { matchedBookmarks, totalMatchedCount } = useMemo(() => {
     const trimmed = query.trim();
@@ -87,11 +84,11 @@ export function CommandSearch({
       };
     }
 
-    const hitIds = searchEngine.searchIds(trimmed);
+    const hitIds = searchEngine?.searchIds(trimmed) ?? [];
     const hits: BookmarkRecord[] = [];
     const seen = new Set<string>();
     for (const id of hitIds) {
-      const record = bookmarkMap.get(id);
+      const record = bookmarkMap?.get(id);
       if (record && !seen.has(id)) {
         hits.push(record);
         seen.add(id);

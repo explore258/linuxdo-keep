@@ -36,7 +36,12 @@ async function seed(page: Page, count: number, floors = 0) {
           folderId: i === count - 1 ? 'tools' : 'inbox',
           tags: ['Docker', 'Linux', '容器网络与基础设施自动化部署'],
           summary: '记录安装、配置与常见问题的解决方法。',
-          note: i === (floors ? 35 : count - 1) ? 'uniqueneedle' : '',
+          note:
+            i === (floors ? 35 : count - 1)
+              ? 'uniqueneedle'
+              : floors && i === floors
+                ? 'isolatedarchive'
+                : '',
           url: `https://linux.do/t/topic/${topicId}/${postNumber}`,
           contentType: 'guide',
           timeliness: 'evergreen',
@@ -168,6 +173,35 @@ test('关闭大屏不打断任务，重启浏览器后恢复未完成队列', as
     await ctx.close();
   }
 });
+test('全文索引覆盖第二批快照，开关与回收站不串结果', async ({ context, extensionId }) => {
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extensionId}/vault.html`);
+  await expect(page.getByTestId('vault-group-toggle')).toBeVisible();
+  await seed(page, 42, 40);
+  await page.reload();
+  const search = page.getByPlaceholder('搜标题、摘要、标签…');
+  const toggle = page.getByTitle('按需解压快照参与全文检索');
+  const cards = page.getByTestId('vault-list-item');
+  await expect(cards).toHaveCount(3);
+  await search.fill('连续阅读测试');
+  await expect(cards).toHaveCount(0);
+  await toggle.click();
+  await expect(page.getByTestId('vault-group-floor-badge')).toHaveText('39楼');
+  await toggle.click();
+  await expect(cards).toHaveCount(0);
+  await search.clear();
+  await expect(cards).toHaveCount(3);
+  await page.locator('[data-topic-id="71040"]').getByTestId('vault-item-delete-btn').click();
+  await expect(page.getByTestId('nav-trash')).toContainText('1', { timeout: 8000 });
+  await page.getByTestId('nav-trash').click();
+  await search.fill('isolatedarchive');
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText('71040');
+  await page.getByTestId('nav-all').click();
+  await search.fill('isolatedarchive');
+  await expect(cards).toHaveCount(0);
+});
+
 if (process.env.DOKEEP_BENCH === '1') {
   for (const size of [100, 1000, 5000, 10000]) {
     test(`收藏库基准 ${size}`, async ({ context, extensionId }) => {

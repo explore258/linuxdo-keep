@@ -75,7 +75,6 @@ import {
   updateBookmarksTagsBatch,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
-import { BookmarkSearchEngine } from '@/core/search/engine';
 import { appendIgnoredNativeBookmarkIds, patchSettings } from '@/core/settings/store';
 import { exportBookmarksToObsidianMarkdown } from '@/core/sync/exporter';
 import { computeTagStats, getPromotableDiscourseTags } from '@/core/tags/normalize';
@@ -98,14 +97,9 @@ import {
   SnapshotSkeleton,
 } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
+import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
-import {
-  useAppSettings,
-  useVaultBookmarks,
-  useVaultFolders,
-  useVaultStats,
-  useVaultTrash,
-} from '@/ui/hooks/useVaultData';
+import { useAppSettings, useVaultFolders, useVaultLibrary } from '@/ui/hooks/useVaultData';
 import {
   buildCombinedTopicMarkdown,
   buildFloorLabel,
@@ -179,10 +173,8 @@ function getExtensionVersion(): string {
 }
 
 export function VaultFullPageApp() {
-  const bookmarks = useVaultBookmarks();
-  const trashBookmarks = useVaultTrash();
+  const { bookmarks, trashBookmarks, stats } = useVaultLibrary();
   const folders = useVaultFolders();
-  const stats = useVaultStats();
   const { settings, setSettings, loaded: settingsLoaded } = useAppSettings();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -224,7 +216,6 @@ export function VaultFullPageApp() {
   const noteDraftRef = useRef('');
   const noteDirtyRef = useRef(false);
   const [notice, setNotice] = useState<{ text: string; undoRestoreIds?: string[] } | null>(null);
-  const [snapshotsTextMap, setSnapshotsTextMap] = useState<Map<string, string> | undefined>();
   // 在「未读待看」视图下保留本会话刚标记为已读的条目，防止精读中途文章从列表跳走
   const [sessionReadIds, setSessionReadIds] = useState<Set<string>>(() => new Set());
   const [batchReviewBusy, setBatchReviewBusy] = useState(false);
@@ -310,34 +301,7 @@ export function VaultFullPageApp() {
     return () => window.removeEventListener('hashchange', syncHash);
   }, []);
 
-  // 按需解压快照参与全文检索
-  const searchableSource = isTrashView ? trashBookmarks : bookmarks;
-  useEffect(() => {
-    if (!fullTextSearch) {
-      setSnapshotsTextMap(undefined);
-      return;
-    }
-    let active = true;
-    void (async () => {
-      const map = new Map<string, string>();
-      for (const b of searchableSource) {
-        if (!b.hasSnapshot) continue;
-        const md = await getSnapshotMarkdown(b.id);
-        if (md) map.set(b.id, md);
-      }
-      if (active) setSnapshotsTextMap(map);
-    })();
-    return () => {
-      active = false;
-    };
-  }, [fullTextSearch, searchableSource]);
-
-  const searchEngine = useMemo(() => {
-    const engine = new BookmarkSearchEngine();
-    engine.rebuild(searchableSource, snapshotsTextMap);
-    return engine;
-  }, [searchableSource, snapshotsTextMap]);
-
+  const searchEngine = useBookmarkIndex(isTrashView ? trashBookmarks : bookmarks, fullTextSearch);
   const foldersMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
   // 若当前选中的分类在分类管理中被删除或合并，自动回落到全部收藏
@@ -384,7 +348,7 @@ export function VaultFullPageApp() {
 
   const searchMatchedIds = useMemo(() => {
     if (!searchQuery.trim()) return undefined;
-    return new Set(searchEngine.searchIds(searchQuery));
+    return new Set(searchEngine?.searchIds(searchQuery));
   }, [searchQuery, searchEngine]);
 
   const filteredBookmarks = useMemo(() => {

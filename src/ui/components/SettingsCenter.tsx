@@ -59,13 +59,7 @@ import { HelpCenterPanel } from '@/ui/components/HelpCenterPanel';
 import { TagManagerPanel } from '@/ui/components/TagManagerPanel';
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
-import {
-  useAppSettings,
-  useVaultBookmarks,
-  useVaultFolders,
-  useVaultStats,
-  useVaultTrash,
-} from '@/ui/hooks/useVaultData';
+import { useAppSettings, useVaultFolders, useVaultLibrary } from '@/ui/hooks/useVaultData';
 import { cn, formatBytes, TRASH_RETENTION_OPTIONS } from '@/ui/lib/utils';
 
 export type SettingsTabKey =
@@ -120,10 +114,8 @@ export function SettingsCenter({
 }: SettingsCenterProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabKey>(initialTab);
   const { settings, setSettings, loaded: settingsLoaded } = useAppSettings();
-  const bookmarks = useVaultBookmarks();
-  const trashBookmarks = useVaultTrash();
+  const { bookmarks, trashBookmarks, stats } = useVaultLibrary(activeTab === 'sync');
   const folders = useVaultFolders();
-  const stats = useVaultStats();
 
   useEffect(() => {
     setActiveTab(initialTab);

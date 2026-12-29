@@ -81,19 +81,66 @@ export class BookmarkSearchEngine {
     });
   }
 
-  rebuild(bookmarks: BookmarkRecord[], snapshotsMap?: Map<string, string>): void {
+  private readonly documents = new Map<string, IndexedBookmarkDoc>();
+
+  clear() {
     this.miniSearch.removeAll();
-    const docs: IndexedBookmarkDoc[] = bookmarks.map((b) => ({
-      id: b.id,
-      title: b.title,
-      summary: b.summary,
-      note: b.note ?? '',
-      tagsText: [...b.tags, ...b.discourseTags].join(' '),
-      discourseCategory: b.discourseCategory,
-      author: b.author,
-      snapshotText: snapshotsMap?.get(b.id) ?? '',
-    }));
-    this.miniSearch.addAll(docs);
+    this.documents.clear();
+  }
+
+  // 保存实际入索引的字段，移除时用原文档，忽略星标、阅读状态等无关变动。
+  *updateSteps(bookmarks: BookmarkRecord[], snapshotsMap?: Map<string, string>) {
+    const remaining = new Set(this.documents.keys());
+    let changed = 0;
+    for (const b of bookmarks) {
+      remaining.delete(b.id);
+      const previous = this.documents.get(b.id);
+      const doc: IndexedBookmarkDoc = {
+        id: b.id,
+        title: b.title,
+        summary: b.summary,
+        note: b.note ?? '',
+        tagsText: [...b.tags, ...b.discourseTags].join(' '),
+        discourseCategory: b.discourseCategory,
+        author: b.author,
+        snapshotText: snapshotsMap?.get(b.id) ?? '',
+      };
+      if (
+        previous &&
+        previous.title === doc.title &&
+        previous.summary === doc.summary &&
+        previous.note === doc.note &&
+        previous.tagsText === doc.tagsText &&
+        previous.discourseCategory === doc.discourseCategory &&
+        previous.author === doc.author &&
+        previous.snapshotText === doc.snapshotText
+      )
+        continue;
+      if (previous) this.miniSearch.remove(previous);
+      this.miniSearch.add(doc);
+      this.documents.set(doc.id, doc);
+      changed++;
+      if (changed % 64 === 0) yield;
+    }
+    for (const id of remaining) {
+      this.miniSearch.remove(this.documents.get(id)!);
+      this.documents.delete(id);
+      changed++;
+      if (changed % 64 === 0) yield;
+    }
+    return changed;
+  }
+
+  sync(bookmarks: BookmarkRecord[], snapshotsMap?: Map<string, string>): number {
+    const steps = this.updateSteps(bookmarks, snapshotsMap);
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    return step.value;
+  }
+
+  rebuild(bookmarks: BookmarkRecord[], snapshotsMap?: Map<string, string>): void {
+    this.clear();
+    this.sync(bookmarks, snapshotsMap);
   }
 
   searchIds(query: string): string[] {
