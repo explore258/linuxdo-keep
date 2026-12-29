@@ -23,11 +23,11 @@ import { defaultAiWorker } from './ai-worker';
 import {
   getActiveNativeSyncProgress,
   handleDetectDiscourseUser,
-  handleIngestPiggybackBookmarks,
   runNativeBookmarkImport,
   runSnapshotBackfillJob,
   stopActiveNativeSync,
 } from './native-sync';
+import { runPiggybackSync } from './piggyback-sync';
 
 export function registerBackgroundHandlers(): void {
   onMessage('saveBookmark', async ({ data }) => {
@@ -121,17 +121,9 @@ export function registerBackgroundHandlers(): void {
     return getActiveNativeSyncProgress();
   });
 
-  onMessage('getKnownBookmarkIds', async () => {
-    const [{ vaultDb }, settings] = await Promise.all([import('@/core/db'), getSettings()]);
-    const existing = await vaultDb.bookmarks.toArray();
-    const merged = Array.from(
-      new Set([...existing.map((b) => b.id), ...settings.nativeSync.ignoredBookmarkIds]),
-    );
-    return { ids: merged };
-  });
-
-  onMessage('ingestPiggybackBookmarks', async ({ data }) => {
-    return handleIngestPiggybackBookmarks(data);
+  onMessage('runPiggybackSync', async ({ sender, data }) => {
+    if (sender.tab?.id === undefined || !sender.url || sender.frameId !== 0) return;
+    await runPiggybackSync(sender.tab.id, sender.url, data.session);
   });
 
   onMessage('runSync', async ({ data }) => {

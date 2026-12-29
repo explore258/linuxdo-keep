@@ -4,6 +4,7 @@ import {
   CloudflareChallengeError,
   DiscourseRateLimiter,
   parseRetryAfterMs,
+  RateLimitPauseError,
   type RetryableHttpError,
   UnauthorizedDiscourseError,
 } from './rate-limiter';
@@ -227,6 +228,7 @@ export async function fetchCategoryMap(params: {
     if (
       err instanceof CloudflareChallengeError ||
       err instanceof UnauthorizedDiscourseError ||
+      err instanceof RateLimitPauseError ||
       err instanceof AbortOperationError
     ) {
       throw err;

@@ -102,13 +102,14 @@ export interface ProtocolMap {
   }): BackfillSnapshotsResponse;
   stopNativeBookmarkSync(): { stopped: boolean };
   getNativeSyncProgress(): NativeImportProgress | null;
-  getKnownBookmarkIds(): { ids: string[] };
-  ingestPiggybackBookmarks(data: {
-    baseOrigin: string;
-    username: string;
-    items: PiggybackBookmarkPayload[];
-    skippedNonPostCount?: number;
-  }): { imported: number; snapshotsFetched: number; queuedForAi: number };
+  runPiggybackSync(data: { session: string }): void;
+  readPiggybackJson(data: { session: string; url: string }): {
+    status: number;
+    body: string;
+    contentType: string | null;
+    retryAfter: string | null;
+    cfMitigated: string | null;
+  };
   testLlmConnection(data: {
     baseUrl: string;
     apiKey: string;
