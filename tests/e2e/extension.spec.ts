@@ -539,20 +539,38 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     // 默认无复选框干扰
     await expect(vaultPage.getByTestId('vault-item-checkbox')).toHaveCount(0);
 
-    // 2. 点击「多选」并「全选」，吸底批量操作栏浮现
+    // 2. 点击「多选」并「全选」，两排吸底批量操作栏浮现（第一排醒目后台打开原帖，第二排 4 等宽）
     await vaultPage.getByTestId('vault-bulk-toggle').click();
     await expect(vaultPage.getByTestId('vault-bulk-header')).toBeVisible();
     await expect(vaultPage.getByTestId('vault-item-checkbox')).toHaveCount(2);
     await vaultPage.getByTestId('vault-bulk-select-all').click();
     await expect(vaultPage.getByTestId('bulk-action-bar')).toBeVisible();
+    await expect(vaultPage.getByTestId('bulk-open-btn')).toContainText('后台打开 2 篇原帖');
+    await expect(vaultPage.getByTestId('bulk-star-btn')).toHaveText('加星标');
     await expect(vaultPage.getByTestId('bulk-delete-btn')).toHaveText('删除');
-    const moveBox = await vaultPage.getByTestId('bulk-move-btn').boundingBox();
+    const openBox = await vaultPage.getByTestId('bulk-open-btn').boundingBox();
+    const starBox = await vaultPage.getByTestId('bulk-star-btn').boundingBox();
     const deleteBox = await vaultPage.getByTestId('bulk-delete-btn').boundingBox();
-    expect(moveBox).not.toBeNull();
+    expect(openBox).not.toBeNull();
+    expect(starBox).not.toBeNull();
     expect(deleteBox).not.toBeNull();
-    expect(Math.abs(moveBox!.width - deleteBox!.width)).toBeLessThan(2);
+    expect(openBox!.width).toBeGreaterThan(starBox!.width * 3);
+    expect(Math.abs(starBox!.width - deleteBox!.width)).toBeLessThan(2);
 
-    // 3. 批量加标签 + 批量移标签
+    // 2.5 第一排「后台打开 2 篇原帖」真实开启 2 个后台标签页并自动标为已读
+    const pagesBeforeOpen = context.pages().length;
+    await vaultPage.getByTestId('bulk-open-btn').click();
+    await expect(vaultPage.getByTestId('vault-notice')).toContainText('已在后台打开 2 篇原帖');
+    await expect.poll(() => context.pages().length).toBe(pagesBeforeOpen + 2);
+    await expect(vaultPage.getByTestId('nav-unread')).toContainText('0');
+
+    // 3. 第二排外置智能星标：一键全部加星标后自动切换为「取消星标」
+    await vaultPage.getByTestId('bulk-star-btn').click();
+    await expect(vaultPage.getByTestId('nav-starred')).toContainText('2');
+    await expect(vaultPage.getByTestId('bulk-star-btn')).toHaveText('取消星标');
+
+    // 4. 更多菜单 → 批量加标签 & 移标签
+    await vaultPage.getByTestId('bulk-more-btn').click();
     await vaultPage.getByTestId('bulk-tags-btn').click();
     await vaultPage.getByTestId('bulk-add-tag-input').fill('精选专题, 临时标');
     await vaultPage.getByTestId('bulk-add-tag-submit').click();
@@ -562,12 +580,8 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await vaultPage.getByTestId('bulk-remove-tag-chip').filter({ hasText: '#临时标' }).click();
     await expect(vaultPage.getByTestId('vault-notice')).toContainText('已从 2 篇收藏移除标签');
 
-    // 4. 更多菜单：批量加星标 + 导出所选为 Obsidian Markdown
-    await vaultPage.getByTestId('bulk-more-btn').click();
-    await vaultPage.getByTestId('bulk-star-btn').click();
-    await expect(vaultPage.getByTestId('nav-starred')).toContainText('2');
-
-    await vaultPage.getByTestId('bulk-more-btn').click();
+    // 5. 更多菜单 → 导出所选为 Obsidian Markdown
+    await vaultPage.getByLabel('返回更多菜单').click();
     const mdDownloadPromise = vaultPage.waitForEvent('download');
     await vaultPage.getByTestId('bulk-export-md-btn').click();
     const mdDownload = await mdDownloadPromise;
@@ -577,7 +591,8 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     expect(exportedMd).toContain('真实 Glimmer 结构：Linux.do 帖子收藏验证');
     expect(exportedMd).toContain('#精选专题');
 
-    // 5. 批量移动到「开源工具」目录（执行后自动退出多选）
+    // 6. 更多菜单 → 批量移动到「开源工具」目录（执行后自动退出多选）
+    await vaultPage.getByTestId('bulk-more-btn').click();
     await vaultPage.getByTestId('bulk-move-btn').click();
     await vaultPage.getByTestId('bulk-move-to-tools').click();
     await expect(vaultPage.getByTestId('vault-bulk-header')).toBeHidden();

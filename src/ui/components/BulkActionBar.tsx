@@ -1,7 +1,10 @@
 import {
+  AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   Circle,
   Download,
+  ExternalLink,
   FolderInput,
   MoreHorizontal,
   Plus,
@@ -19,7 +22,9 @@ import type { BookmarkRecord, FolderRecord, ReadStatus } from '@/types';
 import { Button, FolderIcon, Input } from '@/ui/components/ui/primitives';
 import { cn } from '@/ui/lib/utils';
 
-type BulkPanel = 'none' | 'folder' | 'tags' | 'more' | 'confirmPermDelete';
+type BulkPanel = 'none' | 'confirmOpen' | 'folder' | 'tags' | 'more' | 'confirmPermDelete';
+
+const DEFAULT_OPEN_CONFIRM_THRESHOLD = 10;
 
 export interface BulkActionBarProps {
   mode: 'normal' | 'trash';
@@ -27,6 +32,8 @@ export interface BulkActionBarProps {
   folders: FolderRecord[];
   topTags: string[];
   busy?: boolean;
+  openConfirmThreshold?: number;
+  onOpenOriginals: (targets: BookmarkRecord[]) => Promise<void>;
   onMoveFolder: (folderId: string) => Promise<void>;
   onAddTags: (tags: string[]) => Promise<void>;
   onRemoveTags: (tags: string[]) => Promise<void>;
@@ -45,6 +52,8 @@ export function BulkActionBar({
   folders,
   topTags,
   busy = false,
+  openConfirmThreshold = DEFAULT_OPEN_CONFIRM_THRESHOLD,
+  onOpenOriginals,
   onMoveFolder,
   onAddTags,
   onRemoveTags,
@@ -61,12 +70,22 @@ export function BulkActionBar({
   const [tagInput, setTagInput] = useState('');
 
   const count = selectedBookmarks.length;
+  const allStarred = count > 0 && selectedBookmarks.every((b) => Boolean(b.starred));
   const selectedTagStats = useMemo(() => computeTagStats(selectedBookmarks), [selectedBookmarks]);
 
   if (count === 0) return null;
 
   const togglePanel = (target: BulkPanel) => {
     setPanel((prev) => (prev === target ? 'none' : target));
+  };
+
+  const handleOpenClick = async () => {
+    if (count > openConfirmThreshold) {
+      togglePanel('confirmOpen');
+      return;
+    }
+    setPanel('none');
+    await onOpenOriginals(selectedBookmarks);
   };
 
   const handleCommitAddTags = async () => {
@@ -79,19 +98,75 @@ export function BulkActionBar({
     setTagInput('');
   };
 
+  const isMoreGroupOpen = panel === 'more' || panel === 'folder' || panel === 'tags';
+
   return (
     <div
       data-testid="bulk-action-bar"
       className="shrink-0 border-t border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 backdrop-blur"
     >
-      {/* 向上展开的上下文子面板 */}
+      {/* 批量打开超过安全阈值（默认 10 篇）时的防手滑确认面板 */}
+      {mode === 'normal' && panel === 'confirmOpen' && (
+        <div
+          data-testid="bulk-open-confirm"
+          className="space-y-2 border-b border-amber-200 bg-amber-50/95 px-3 py-2.5 text-[11px] text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/12 dark:text-amber-200"
+        >
+          <div className="flex items-start gap-1.5">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              即将后台打开 <strong>{count}</strong> 个原帖标签页，较多标签可能占内存或触发论坛限流
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <Button
+              data-testid="bulk-open-first-batch-btn"
+              variant="primary"
+              size="xs"
+              disabled={busy}
+              onClick={async () => {
+                setPanel('none');
+                await onOpenOriginals(selectedBookmarks.slice(0, openConfirmThreshold));
+              }}
+            >
+              仅打开前 {openConfirmThreshold} 篇
+            </Button>
+            <Button
+              data-testid="bulk-open-all-confirm-btn"
+              variant="outline"
+              size="xs"
+              disabled={busy}
+              onClick={async () => {
+                setPanel('none');
+                await onOpenOriginals(selectedBookmarks);
+              }}
+            >
+              全部打开 ({count})
+            </Button>
+            <Button variant="ghost" size="xs" onClick={() => setPanel('none')}>
+              取消
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* 向上展开的上下文子面板：移动分类 */}
       {mode === 'normal' && panel === 'folder' && (
         <div
           data-testid="bulk-folder-panel"
           className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs"
         >
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300">
-            <span>将已选 {count} 篇移动到分类</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="返回更多菜单"
+                onClick={() => setPanel('more')}
+                className="rounded p-0.5 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700 dark:hover:bg-white/[0.08] dark:hover:text-slate-200 cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+              </button>
+              <span>将已选 {count} 篇移动到分类</span>
+            </div>
             <button
               type="button"
               aria-label="关闭分类选择"
@@ -126,39 +201,50 @@ export function BulkActionBar({
         </div>
       )}
 
+      {/* 向上展开的上下文子面板：管理标签 */}
       {mode === 'normal' && panel === 'tags' && (
         <div
           data-testid="bulk-tags-panel"
           className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-950">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                data-testid="bulk-tags-tab-add"
-                onClick={() => setTagSubMode('add')}
-                className={cn(
-                  'rounded-md px-2 py-0.5 font-medium transition cursor-pointer',
-                  tagSubMode === 'add'
-                    ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
-                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400',
-                )}
+                aria-label="返回更多菜单"
+                onClick={() => setPanel('more')}
+                className="rounded p-0.5 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700 dark:hover:bg-white/[0.08] dark:hover:text-slate-200 cursor-pointer"
               >
-                批量加标签
+                <ArrowLeft className="h-3.5 w-3.5" />
               </button>
-              <button
-                type="button"
-                data-testid="bulk-tags-tab-remove"
-                onClick={() => setTagSubMode('remove')}
-                className={cn(
-                  'rounded-md px-2 py-0.5 font-medium transition cursor-pointer',
-                  tagSubMode === 'remove'
-                    ? 'bg-rose-600 text-white dark:bg-rose-500'
-                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400',
-                )}
-              >
-                批量移标签 ({selectedTagStats.length})
-              </button>
+              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-950">
+                <button
+                  type="button"
+                  data-testid="bulk-tags-tab-add"
+                  onClick={() => setTagSubMode('add')}
+                  className={cn(
+                    'rounded-md px-2 py-0.5 font-medium transition cursor-pointer',
+                    tagSubMode === 'add'
+                      ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400',
+                  )}
+                >
+                  批量加标签
+                </button>
+                <button
+                  type="button"
+                  data-testid="bulk-tags-tab-remove"
+                  onClick={() => setTagSubMode('remove')}
+                  className={cn(
+                    'rounded-md px-2 py-0.5 font-medium transition cursor-pointer',
+                    tagSubMode === 'remove'
+                      ? 'bg-rose-600 text-white dark:bg-rose-500'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400',
+                  )}
+                >
+                  批量移标签 ({selectedTagStats.length})
+                </button>
+              </div>
             </div>
             <button
               type="button"
@@ -237,12 +323,35 @@ export function BulkActionBar({
         </div>
       )}
 
+      {/* 向上展开的「更多」分组面板：整理归类（分类/标签）、阅读状态与导出 */}
       {mode === 'normal' && panel === 'more' && (
         <div
           data-testid="bulk-more-panel"
-          className="space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs"
+          className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs"
         >
           <div className="grid grid-cols-2 gap-1.5">
+            <Button
+              data-testid="bulk-move-btn"
+              variant="outline"
+              size="xs"
+              disabled={busy}
+              onClick={() => setPanel('folder')}
+              className="justify-start"
+            >
+              <FolderInput className="h-3 w-3 text-teal-600 dark:text-teal-400" />
+              移动分类
+            </Button>
+            <Button
+              data-testid="bulk-tags-btn"
+              variant="outline"
+              size="xs"
+              disabled={busy}
+              onClick={() => setPanel('tags')}
+              className="justify-start"
+            >
+              <Tag className="h-3 w-3 text-indigo-500 dark:text-indigo-400" />
+              管理标签
+            </Button>
             <Button
               data-testid="bulk-mark-read-btn"
               variant="outline"
@@ -270,34 +379,6 @@ export function BulkActionBar({
             >
               <Circle className="h-3 w-3 text-slate-500" />
               全部标为未读
-            </Button>
-            <Button
-              data-testid="bulk-star-btn"
-              variant="outline"
-              size="xs"
-              disabled={busy}
-              onClick={async () => {
-                await onSetStarred(true);
-                setPanel('none');
-              }}
-              className="justify-start"
-            >
-              <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-              全部加星标
-            </Button>
-            <Button
-              data-testid="bulk-unstar-btn"
-              variant="outline"
-              size="xs"
-              disabled={busy}
-              onClick={async () => {
-                await onSetStarred(false);
-                setPanel('none');
-              }}
-              className="justify-start"
-            >
-              <StarOff className="h-3 w-3 text-slate-500" />
-              全部取消星标
             </Button>
           </div>
           <Button
@@ -343,7 +424,7 @@ export function BulkActionBar({
         </div>
       )}
 
-      {/* 吸底主操作按钮行（等宽网格布局，确保 320~370px 窄栏下比例协调、文案完整） */}
+      {/* 吸底操作区：普通模式采用两排金字塔布局（第一排醒目主操作，第二排 4 等宽快捷操作） */}
       <div className="px-2.5 py-2">
         {mode === 'trash' ? (
           <div className="grid grid-cols-2 gap-2">
@@ -371,74 +452,100 @@ export function BulkActionBar({
             </Button>
           </div>
         ) : (
-          <div className="grid grid-cols-5 gap-1.5">
+          <div className="space-y-1.5">
+            {/* 第一排：唯一醒目主操作「后台打开原帖」 */}
             <Button
-              data-testid="bulk-move-btn"
-              variant={panel === 'folder' ? 'primary' : 'outline'}
+              data-testid="bulk-open-btn"
+              variant="primary"
               size="sm"
               disabled={busy}
-              onClick={() => togglePanel('folder')}
-              title="批量移动到指定分类"
-              className="w-full gap-1 px-1 text-[11px] whitespace-nowrap"
+              onClick={() => void handleOpenClick()}
+              title={`在后台新标签页打开所选 ${count} 篇原帖`}
+              className="w-full font-semibold"
             >
-              <FolderInput className="h-3 w-3 shrink-0" />
-              分类
+              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+              后台打开 {count} 篇原帖
             </Button>
-            <Button
-              data-testid="bulk-tags-btn"
-              variant={panel === 'tags' ? 'primary' : 'outline'}
-              size="sm"
-              disabled={busy}
-              onClick={() => togglePanel('tags')}
-              title="批量加标签或移除标签"
-              className="w-full gap-1 px-1 text-[11px] whitespace-nowrap"
-            >
-              <Tag className="h-3 w-3 shrink-0" />
-              标签
-            </Button>
-            <Button
-              data-testid="bulk-ai-btn"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => {
-                setPanel('none');
-                void onAiClassify();
-              }}
-              title="将所选帖子加入 AI 审核队列"
-              className="w-full gap-1 px-1 text-[11px] whitespace-nowrap"
-            >
-              <Sparkles className="h-3 w-3 shrink-0 text-teal-600 dark:text-teal-400" />
-              AI
-            </Button>
-            <Button
-              data-testid="bulk-more-btn"
-              variant={panel === 'more' ? 'primary' : 'outline'}
-              size="sm"
-              disabled={busy}
-              onClick={() => togglePanel('more')}
-              title="批量已读/星标与导出 Markdown"
-              className="w-full gap-1 px-1 text-[11px] whitespace-nowrap"
-            >
-              <MoreHorizontal className="h-3 w-3 shrink-0" />
-              更多
-            </Button>
-            <Button
-              data-testid="bulk-delete-btn"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              aria-label="批量移入回收站"
-              title={`将所选 ${count} 篇移入回收站`}
-              onClick={() => {
-                setPanel('none');
-                void onSoftDelete();
-              }}
-              className="w-full gap-1 border-rose-200 bg-rose-50/90 px-1 text-[11px] whitespace-nowrap text-rose-600 hover:border-rose-500 hover:bg-rose-600 hover:text-white dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-400 dark:hover:border-rose-500 dark:hover:bg-rose-500 dark:hover:text-white"
-            >
-              <Trash2 className="h-3 w-3 shrink-0" />
-              删除
-            </Button>
+
+            {/* 第二排：4 等宽高频快捷操作（智能星标、AI、更多整理、删除） */}
+            <div className="grid grid-cols-4 gap-1.5">
+              <Button
+                data-testid="bulk-star-btn"
+                data-all-starred={allStarred ? 'true' : 'false'}
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setPanel('none');
+                  void onSetStarred(!allStarred);
+                }}
+                title={
+                  allStarred
+                    ? `为所选 ${count} 篇全部取消星标`
+                    : `将所选 ${count} 篇全部加入星标精选`
+                }
+                className={cn(
+                  'w-full gap-1 px-1.5 text-[11px] whitespace-nowrap',
+                  allStarred &&
+                    'border-amber-300 bg-amber-50/90 text-amber-700 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25',
+                )}
+              >
+                {allStarred ? (
+                  <>
+                    <StarOff className="h-3 w-3 shrink-0" />
+                    取消星标
+                  </>
+                ) : (
+                  <>
+                    <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-500" />
+                    加星标
+                  </>
+                )}
+              </Button>
+              <Button
+                data-testid="bulk-ai-btn"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setPanel('none');
+                  void onAiClassify();
+                }}
+                title="将所选帖子加入 AI 审核队列"
+                className="w-full gap-1 px-1.5 text-[11px] whitespace-nowrap"
+              >
+                <Sparkles className="h-3 w-3 shrink-0 text-teal-600 dark:text-teal-400" />
+                AI
+              </Button>
+              <Button
+                data-testid="bulk-more-btn"
+                variant={isMoreGroupOpen ? 'primary' : 'outline'}
+                size="sm"
+                disabled={busy}
+                onClick={() => togglePanel(isMoreGroupOpen ? 'none' : 'more')}
+                title="移动分类、管理标签、批量已读与导出 Markdown"
+                className="w-full gap-1 px-1.5 text-[11px] whitespace-nowrap"
+              >
+                <MoreHorizontal className="h-3 w-3 shrink-0" />
+                更多
+              </Button>
+              <Button
+                data-testid="bulk-delete-btn"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                aria-label="批量移入回收站"
+                title={`将所选 ${count} 篇移入回收站`}
+                onClick={() => {
+                  setPanel('none');
+                  void onSoftDelete();
+                }}
+                className="w-full gap-1 border-rose-200 bg-rose-50/90 px-1.5 text-[11px] whitespace-nowrap text-rose-600 hover:border-rose-500 hover:bg-rose-600 hover:text-white dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-400 dark:hover:border-rose-500 dark:hover:bg-rose-500 dark:hover:text-white"
+              >
+                <Trash2 className="h-3 w-3 shrink-0" />
+                删除
+              </Button>
+            </div>
           </div>
         )}
       </div>

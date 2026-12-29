@@ -116,6 +116,7 @@ export interface ProtocolMap {
   runSync(data: { direction: 'push' | 'pull' | 'merge' }): SyncRunResponse;
   checkAliveStatuses(data: { bookmarkIds: string[] }): AliveCheckResponse;
   openSidePanel(): { ok: boolean };
+  openBackgroundTabs(data: { urls: string[] }): { opened: number };
   openFullPage(data?: {
     bookmarkId?: string;
     view?: 'all' | 'starred' | 'unread' | 'review' | 'broken' | 'trash';

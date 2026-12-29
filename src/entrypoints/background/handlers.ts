@@ -239,6 +239,36 @@ export function registerBackgroundHandlers(): void {
     return { ok: true };
   });
 
+  onMessage('openBackgroundTabs', async ({ data }) => {
+    const validUrls: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of data.urls) {
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+        const normalized = parsed.toString();
+        if (seen.has(normalized)) continue;
+        seen.add(normalized);
+        validUrls.push(normalized);
+      } catch {
+        // 忽略非法链接
+      }
+    }
+
+    let opened = 0;
+    for (let i = 0; i < validUrls.length; i++) {
+      const targetUrl = validUrls[i]!;
+      if (i > 0) {
+        // 轻微错开 90ms，防止瞬间高并发请求触发原站限流
+        await new Promise((resolve) => setTimeout(resolve, 90));
+      }
+      await browser.tabs.create({ url: targetUrl, active: false });
+      opened++;
+    }
+
+    return { opened };
+  });
+
   onMessage('openFullPage', async ({ data }) => {
     const baseUrl = browser.runtime.getURL('/vault.html');
     const hashParts: string[] = [];

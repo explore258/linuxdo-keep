@@ -707,6 +707,34 @@ export function VaultFullPageApp() {
     }
   };
 
+  const handleBulkOpenOriginals = async (targets: BookmarkRecord[]) => {
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await sendMessage('openBackgroundTabs', {
+        urls: targets.map((b) => b.url),
+      });
+      let markedRead = 0;
+      if (settings.autoMarkReadOnOpen) {
+        const unreadIds = targets.filter((b) => b.readStatus === 'unread').map((b) => b.id);
+        if (unreadIds.length > 0) {
+          markedRead = await updateBookmarksReadStatusBatch(unreadIds, 'read');
+          if (!selectedFolderId && smartView === 'unread') {
+            setSessionReadIds((prev) => {
+              const copy = new Set(prev);
+              for (const id of unreadIds) copy.add(id);
+              return copy;
+            });
+          }
+        }
+      }
+      const readSuffix = markedRead > 0 ? `，并将 ${markedRead} 篇标为已读` : '';
+      flash(`已在后台打开 ${res.opened} 篇原帖${readSuffix}`);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const handleBulkAddTags = async (tags: string[]) => {
     if (visibleSelectedIds.length === 0 || tags.length === 0) return;
     setBulkBusy(true);
@@ -2378,6 +2406,7 @@ export function VaultFullPageApp() {
               folders={folders}
               topTags={topTags.map(([tag]) => tag)}
               busy={bulkBusy}
+              onOpenOriginals={handleBulkOpenOriginals}
               onMoveFolder={handleBulkMoveFolder}
               onAddTags={handleBulkAddTags}
               onRemoveTags={handleBulkRemoveTags}
