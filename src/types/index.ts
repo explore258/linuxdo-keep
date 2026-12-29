@@ -6,6 +6,8 @@ export type Timeliness = 'evergreen' | 'time-sensitive';
 export type AiStatus = 'pending' | 'processing' | 'done' | 'review' | 'failed' | 'skipped';
 export type ReadStatus = 'unread' | 'read' | 'archived';
 export type AliveStatus = 'unknown' | 'alive' | 'deleted' | 'forbidden';
+export type BookmarkSortBy = 'createdAt' | 'postCreatedAt' | 'updatedAt';
+export type SortOrder = 'desc' | 'asc';
 
 export interface ExtractedLink {
   label: string;
@@ -60,6 +62,7 @@ export interface BookmarkRecord {
   isPrivateMessage?: boolean; // 站内私信类书签，强制套用隐私防线
   hasSnapshot: boolean;
   snapshotSizeBytes: number;
+  postCreatedAt?: number; // 原帖/楼层发布时间戳（毫秒）
   createdAt: number;
   updatedAt: number;
   lastCheckedAt?: number;

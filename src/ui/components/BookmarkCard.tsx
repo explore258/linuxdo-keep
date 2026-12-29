@@ -12,13 +12,14 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
-import type { BookmarkRecord, FolderRecord } from '@/types';
+import type { BookmarkRecord, BookmarkSortBy, FolderRecord } from '@/types';
 import { Badge, Button, EmptyState, FolderChip } from '@/ui/components/ui/primitives';
 import { CONTENT_TYPE_LABELS, cn, formatBytes, formatRelativeTime } from '@/ui/lib/utils';
 
 export interface BookmarkCardProps {
   bookmark: BookmarkRecord;
   folder?: FolderRecord;
+  sortBy?: BookmarkSortBy;
   onOpenSnapshot: (bookmarkId: string) => void;
   onToggleRead: (bookmark: BookmarkRecord) => void;
   onToggleStar?: (bookmark: BookmarkRecord) => void;
@@ -31,6 +32,7 @@ export interface BookmarkCardProps {
 export function BookmarkCard({
   bookmark,
   folder,
+  sortBy = 'createdAt',
   onOpenSnapshot,
   onToggleRead,
   onToggleStar,
@@ -222,7 +224,25 @@ export function BookmarkCard({
           {bookmark.discourseCategory && (
             <span className="truncate">{bookmark.discourseCategory}</span>
           )}
-          <span>{formatRelativeTime(bookmark.createdAt)}</span>
+          <span
+            title={
+              sortBy === 'postCreatedAt'
+                ? bookmark.postCreatedAt
+                  ? `发帖于 ${new Date(bookmark.postCreatedAt).toLocaleString('zh-CN')}`
+                  : '暂未获取原帖发帖时间，回退按收藏时间展示'
+                : sortBy === 'updatedAt'
+                  ? `更新于 ${new Date(bookmark.updatedAt).toLocaleString('zh-CN')}`
+                  : `收藏于 ${new Date(bookmark.createdAt).toLocaleString('zh-CN')}`
+            }
+          >
+            {sortBy === 'postCreatedAt'
+              ? bookmark.postCreatedAt
+                ? `发于 ${formatRelativeTime(bookmark.postCreatedAt)}`
+                : `藏于 ${formatRelativeTime(bookmark.createdAt)}`
+              : sortBy === 'updatedAt'
+                ? `更于 ${formatRelativeTime(bookmark.updatedAt)}`
+                : formatRelativeTime(bookmark.createdAt)}
+          </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5 opacity-65 transition-opacity duration-120 group-hover:opacity-100 group-focus-within:opacity-100">

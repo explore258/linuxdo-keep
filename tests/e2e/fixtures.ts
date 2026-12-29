@@ -161,11 +161,17 @@ async function startMockServer(): Promise<MockServerHandle> {
 
     if (/^\/posts\/\d+\.json$/.test(reqUrl.pathname)) {
       const postId = Number(reqUrl.pathname.match(/\/posts\/(\d+)\.json/)?.[1] ?? 1);
+      const createdAtByPostId: Record<number, string> = {
+        910001: '2026-12-18T10:00:00.000Z',
+        910003: '2025-05-01T10:00:00.000Z',
+        910004: '2026-06-15T10:00:00.000Z',
+      };
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
         JSON.stringify({
           id: postId,
           post_number: 1,
+          created_at: createdAtByPostId[postId] ?? '2026-01-01T00:00:00.000Z',
           cooked: `<h2>补抓完整离线正文 #${postId}</h2><p>这是通过 /posts/${postId}.json 精准抓回的完整正文内容。</p><pre><code class="lang-bash">caddy reload --config Caddyfile</code></pre>`,
         }),
       );

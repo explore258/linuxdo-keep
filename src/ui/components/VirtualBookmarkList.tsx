@@ -1,12 +1,13 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useRef } from 'react';
-import type { BookmarkRecord, FolderRecord } from '@/types';
+import type { BookmarkRecord, BookmarkSortBy, FolderRecord } from '@/types';
 import { BookmarkCard, EmptyBookmarksState } from './BookmarkCard';
 import { PendingDeleteCard } from './PendingDeleteCard';
 
 export interface VirtualBookmarkListProps {
   bookmarks: BookmarkRecord[];
   foldersMap: Map<string, FolderRecord>;
+  sortBy?: BookmarkSortBy;
   pendingDeleteIds?: Set<string>;
   deleteDelayMs?: number;
   onOpenSnapshot: (bookmarkId: string) => void;
@@ -24,6 +25,7 @@ export interface VirtualBookmarkListProps {
 export function VirtualBookmarkList({
   bookmarks,
   foldersMap,
+  sortBy = 'createdAt',
   pendingDeleteIds,
   deleteDelayMs = 3000,
   onOpenSnapshot,
@@ -115,6 +117,7 @@ export function VirtualBookmarkList({
                 <BookmarkCard
                   bookmark={item}
                   folder={foldersMap.get(item.folderId)}
+                  sortBy={sortBy}
                   onOpenSnapshot={onOpenSnapshot}
                   onToggleRead={onToggleRead}
                   onToggleStar={onToggleStar}

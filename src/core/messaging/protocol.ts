@@ -9,6 +9,7 @@ export interface SaveBookmarkPayload {
   author: string;
   discourseCategory: string;
   discourseTags: string[];
+  postCreatedAt?: number;
   rawHtml: string;
   triggerAi?: boolean;
 }
@@ -54,6 +55,7 @@ export interface PiggybackBookmarkPayload {
   excerpt: string;
   note?: string;
   isPrivateMessage?: boolean;
+  postCreatedAt?: number;
   createdAt: number;
   cookedHtml?: string;
   fetchStatus?: 'ok' | 'deleted' | 'forbidden';

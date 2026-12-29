@@ -1,6 +1,8 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertTriangle,
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
   BookOpen,
   Check,
   CheckCheck,
@@ -73,7 +75,7 @@ import { BookmarkSearchEngine } from '@/core/search/engine';
 import { appendIgnoredNativeBookmarkIds, patchSettings } from '@/core/settings/store';
 import { exportBookmarksToObsidianMarkdown } from '@/core/sync/exporter';
 import { computeTagStats, getPromotableDiscourseTags } from '@/core/tags/normalize';
-import type { BookmarkRecord, ReadStatus } from '@/types';
+import type { BookmarkRecord, BookmarkSortBy, ReadStatus, SortOrder } from '@/types';
 import { BulkActionBar } from '@/ui/components/BulkActionBar';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { extractMarkdownHeadings, MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
@@ -104,7 +106,9 @@ import {
   cn,
   formatBytes,
   formatRelativeTime,
+  formatShortDate,
   formatTrashRemaining,
+  sortBookmarks,
   TRASH_RETENTION_OPTIONS,
 } from '@/ui/lib/utils';
 
@@ -175,7 +179,8 @@ export function VaultFullPageApp() {
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [fullTextSearch, setFullTextSearch] = useState(false);
-  const [sortBy, setSortBy] = useState<'createdAt' | 'updatedAt'>('createdAt');
+  const [sortBy, setSortBy] = useState<BookmarkSortBy>('createdAt');
+  const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
   const [selectedId, setSelectedId] = useState<string | null>(() => readHashParam('id'));
   const [commandOpen, setCommandOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(() => readInitialSettingsTab() !== null);
@@ -387,13 +392,9 @@ export function VaultFullPageApp() {
       return [...filtered].sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
     }
 
-    if (!selectedFolderId && smartView === 'starred' && sortBy === 'createdAt') {
-      return [...filtered].sort(
-        (a, b) => (b.starredAt ?? b.updatedAt) - (a.starredAt ?? a.updatedAt),
-      );
-    }
-
-    return [...filtered].sort((a, b) => b[sortBy] - a[sortBy]);
+    return sortBookmarks(filtered, sortBy, sortOrder, {
+      useStarredAt: !selectedFolderId && smartView === 'starred',
+    });
   }, [
     isTrashView,
     trashBookmarks,
@@ -404,6 +405,7 @@ export function VaultFullPageApp() {
     smartView,
     selectedTag,
     sortBy,
+    sortOrder,
     sessionReadIds,
   ]);
 
@@ -1821,15 +1823,42 @@ export function VaultFullPageApp() {
                     </button>
                   )}
                   {!isTrashView && (
-                    <select
-                      aria-label="排序方式"
-                      value={sortBy}
-                      onChange={(e) => setSortBy(e.target.value as 'createdAt' | 'updatedAt')}
-                      className="rounded border border-slate-200 bg-transparent px-1.5 py-0.5 text-[11px] dark:border-slate-700"
-                    >
-                      <option value="createdAt">按收藏时间</option>
-                      <option value="updatedAt">按最近更新</option>
-                    </select>
+                    <div className="inline-flex items-center gap-1">
+                      <select
+                        data-testid="vault-sort-select"
+                        aria-label="排序方式"
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as BookmarkSortBy)}
+                        className="rounded border border-slate-200 bg-transparent px-1.5 py-0.5 text-[11px] dark:border-slate-700"
+                      >
+                        <option value="createdAt">按收藏时间</option>
+                        <option value="postCreatedAt">按发帖时间</option>
+                        <option value="updatedAt">按最近更新</option>
+                      </select>
+                      <button
+                        type="button"
+                        data-testid="vault-sort-order-btn"
+                        data-sort-order={sortOrder}
+                        aria-label={
+                          sortOrder === 'desc'
+                            ? '当前降序（最新在前），点击切为升序'
+                            : '当前升序（最早在前），点击切为降序'
+                        }
+                        title={
+                          sortOrder === 'desc'
+                            ? '降序：最新在前（点击切换为最早在前）'
+                            : '升序：最早在前（点击切换为最新在前）'
+                        }
+                        onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+                        className="inline-flex h-[22px] w-[22px] items-center justify-center rounded border border-slate-200 text-slate-600 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+                      >
+                        {sortOrder === 'desc' ? (
+                          <ArrowDownWideNarrow className="h-3 w-3" />
+                        ) : (
+                          <ArrowUpNarrowWide className="h-3 w-3" />
+                        )}
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -2219,10 +2248,29 @@ export function VaultFullPageApp() {
                                     </span>
                                   )}
                                 </div>
-                                <span className="shrink-0 text-[11px] opacity-75">
+                                <span
+                                  className="shrink-0 text-[11px] opacity-75"
+                                  title={
+                                    isTrashView && item.deletedAt
+                                      ? `删除于 ${new Date(item.deletedAt).toLocaleString('zh-CN')}`
+                                      : sortBy === 'postCreatedAt'
+                                        ? item.postCreatedAt
+                                          ? `发帖于 ${new Date(item.postCreatedAt).toLocaleString('zh-CN')}`
+                                          : '暂未获取原帖发帖时间，回退按收藏时间展示'
+                                        : sortBy === 'updatedAt'
+                                          ? `更新于 ${new Date(item.updatedAt).toLocaleString('zh-CN')}`
+                                          : `收藏于 ${new Date(item.createdAt).toLocaleString('zh-CN')}`
+                                  }
+                                >
                                   {isTrashView && item.deletedAt
                                     ? `删于 ${formatRelativeTime(item.deletedAt)}`
-                                    : formatRelativeTime(item.createdAt)}
+                                    : sortBy === 'postCreatedAt'
+                                      ? item.postCreatedAt
+                                        ? `发于 ${formatRelativeTime(item.postCreatedAt)}`
+                                        : `藏于 ${formatRelativeTime(item.createdAt)}`
+                                      : sortBy === 'updatedAt'
+                                        ? `更于 ${formatRelativeTime(item.updatedAt)}`
+                                        : formatRelativeTime(item.createdAt)}
                                 </span>
                               </div>
                             </div>
@@ -2718,6 +2766,14 @@ export function VaultFullPageApp() {
                     <span>作者：@{activeBookmark.author}</span>
                     {activeBookmark.discourseCategory && (
                       <span>原板块：{activeBookmark.discourseCategory}</span>
+                    )}
+                    {activeBookmark.postCreatedAt && (
+                      <span
+                        data-testid="reader-post-created-at"
+                        title={new Date(activeBookmark.postCreatedAt).toLocaleString('zh-CN')}
+                      >
+                        发帖于 {formatShortDate(activeBookmark.postCreatedAt)}
+                      </span>
                     )}
                     <span>收藏于 {new Date(activeBookmark.createdAt).toLocaleString('zh-CN')}</span>
                     {activeBookmark.hasSnapshot && (

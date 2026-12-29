@@ -55,6 +55,7 @@ const server = setupServer(
       id: 9001,
       topic_id: 3001,
       post_number: 5,
+      created_at: '2025-04-18T12:34:56.000Z',
       cooked: '<p>精准第 5 楼完整正文</p><pre><code>echo ok</code></pre>',
     }),
   ),
@@ -230,6 +231,7 @@ describe('Discourse 原生书签分页导入与存活巡检 (discourse-import)',
     expect(ok.status).toBe('ok');
     if (ok.status === 'ok') {
       expect(ok.cookedHtml).toContain('精准第 5 楼完整正文');
+      expect(ok.postCreatedAt).toBe(Date.parse('2025-04-18T12:34:56.000Z'));
     }
 
     expect(

@@ -53,6 +53,7 @@ export function registerBackgroundHandlers(): void {
       author: data.author,
       discourseCategory: data.discourseCategory,
       discourseTags: data.discourseTags,
+      postCreatedAt: data.postCreatedAt,
       snapshotMarkdown,
       aiStatus: shouldTriggerAi ? 'pending' : 'skipped',
     });

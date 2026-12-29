@@ -1,4 +1,6 @@
 import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
   Command as CommandIcon,
   FileSearch,
   FolderPlus,
@@ -25,7 +27,7 @@ import {
 import { sendMessage } from '@/core/messaging/protocol';
 import { BookmarkSearchEngine } from '@/core/search/engine';
 import { patchSettings } from '@/core/settings/store';
-import type { BookmarkRecord } from '@/types';
+import type { BookmarkRecord, BookmarkSortBy } from '@/types';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
 import { Badge, Button, FolderIcon, Input } from '@/ui/components/ui/primitives';
@@ -38,7 +40,7 @@ import {
   useVaultFolders,
   useVaultStats,
 } from '@/ui/hooks/useVaultData';
-import { cn, formatBytes } from '@/ui/lib/utils';
+import { cn, formatBytes, sortBookmarks } from '@/ui/lib/utils';
 import { useUiStore } from '@/ui/stores/ui-store';
 
 export function SidePanelApp() {
@@ -53,6 +55,8 @@ export function SidePanelApp() {
     readFilter,
     aiFilter,
     starredOnly,
+    sortBy,
+    sortOrder,
     searchQuery,
     fullTextSearch,
     activeSnapshotBookmarkId,
@@ -62,6 +66,8 @@ export function SidePanelApp() {
     setReadFilter,
     setAiFilter,
     setStarredOnly,
+    setSortBy,
+    toggleSortOrder,
     setSearchQuery,
     setFullTextSearch,
     setActiveSnapshotBookmarkId,
@@ -144,7 +150,7 @@ export function SidePanelApp() {
       base = base.filter((b) => matchedIds.has(b.id));
     }
     const selectedTagLower = selectedTag?.toLowerCase();
-    return base.filter((b) => {
+    const filtered = base.filter((b) => {
       if (selectedFolderId !== 'all' && b.folderId !== selectedFolderId) return false;
       if (
         selectedTagLower &&
@@ -158,6 +164,7 @@ export function SidePanelApp() {
       if (starredOnly && !b.starred) return false;
       return true;
     });
+    return sortBookmarks(filtered, sortBy, sortOrder, { useStarredAt: starredOnly });
   }, [
     bookmarks,
     searchQuery,
@@ -167,6 +174,8 @@ export function SidePanelApp() {
     readFilter,
     aiFilter,
     starredOnly,
+    sortBy,
+    sortOrder,
   ]);
 
   const activeSnapshotBookmark = useMemo(
@@ -488,19 +497,55 @@ export function SidePanelApp() {
             )}
           </div>
 
-          {(selectedTag ||
-            selectedFolderId !== 'all' ||
-            readFilter !== 'all' ||
-            aiFilter !== 'all' ||
-            starredOnly) && (
+          <div className="flex items-center gap-1">
+            {(selectedTag ||
+              selectedFolderId !== 'all' ||
+              readFilter !== 'all' ||
+              aiFilter !== 'all' ||
+              starredOnly) && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="mr-1 text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+              >
+                {selectedTag ? `清除 #${selectedTag}` : '重置'}
+              </button>
+            )}
+            <select
+              data-testid="sidepanel-sort-select"
+              aria-label="排序方式"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as BookmarkSortBy)}
+              className="rounded border border-slate-200 bg-transparent px-1 py-0.5 text-[11px] text-slate-600 dark:border-slate-700 dark:text-slate-300"
+            >
+              <option value="createdAt">按收藏</option>
+              <option value="postCreatedAt">按发帖</option>
+              <option value="updatedAt">按更新</option>
+            </select>
             <button
               type="button"
-              onClick={resetFilters}
-              className="text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+              data-testid="sidepanel-sort-order-btn"
+              data-sort-order={sortOrder}
+              aria-label={
+                sortOrder === 'desc'
+                  ? '当前降序（最新在前），点击切为升序'
+                  : '当前升序（最早在前），点击切为降序'
+              }
+              title={
+                sortOrder === 'desc'
+                  ? '降序：最新在前（点击切换为最早在前）'
+                  : '升序：最早在前（点击切换为最新在前）'
+              }
+              onClick={toggleSortOrder}
+              className="inline-flex h-[22px] w-[22px] items-center justify-center rounded border border-slate-200 text-slate-600 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
             >
-              {selectedTag ? `清除 #${selectedTag}` : '重置筛选'}
+              {sortOrder === 'desc' ? (
+                <ArrowDownWideNarrow className="h-3 w-3" />
+              ) : (
+                <ArrowUpNarrowWide className="h-3 w-3" />
+              )}
             </button>
-          )}
+          </div>
         </div>
       </div>
 
@@ -519,6 +564,7 @@ export function SidePanelApp() {
         <VirtualBookmarkList
           bookmarks={filteredBookmarks}
           foldersMap={foldersMap}
+          sortBy={sortBy}
           pendingDeleteIds={pendingDeleteIds}
           deleteDelayMs={deleteDelayMs}
           onOpenSnapshot={(id) => setActiveSnapshotBookmarkId(id)}

@@ -130,6 +130,7 @@ export async function maybeRunPiggybackSync(): Promise<void> {
         excerpt: item.excerpt,
         note: item.note,
         isPrivateMessage: item.isPrivateMessage,
+        postCreatedAt: item.postCreatedAt,
         createdAt: item.createdAt,
       };
 
@@ -146,6 +147,7 @@ export async function maybeRunPiggybackSync(): Promise<void> {
           if (cooked.status === 'ok') {
             baseItem.cookedHtml = cooked.cookedHtml;
             baseItem.postId = cooked.postId ?? baseItem.postId;
+            baseItem.postCreatedAt = cooked.postCreatedAt ?? baseItem.postCreatedAt;
             baseItem.fetchStatus = 'ok';
           } else {
             baseItem.fetchStatus = cooked.status;

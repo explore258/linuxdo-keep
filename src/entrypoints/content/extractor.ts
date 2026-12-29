@@ -6,6 +6,7 @@ export interface ExtractedPostData {
   author: string;
   discourseCategory: string;
   discourseTags: string[];
+  postCreatedAt?: number;
   rawHtml: string;
 }
 
@@ -156,6 +157,46 @@ function resolvePostNumber(article: HTMLElement): number {
   return 1;
 }
 
+const MIN_VALID_POST_TS = Date.UTC(2000, 0, 1);
+
+function parseEpochOrDateString(raw: string | null | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  if (/^\d{10,14}$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) return undefined;
+    const ms = trimmed.length <= 10 ? num * 1000 : num;
+    return ms >= MIN_VALID_POST_TS ? ms : undefined;
+  }
+
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) && parsed >= MIN_VALID_POST_TS ? parsed : undefined;
+}
+
+/** 零网络请求从 Discourse 帖子节点解析真实发布时间（兼容 data-time / time[datetime] / title） */
+export function resolvePostCreatedAt(article: HTMLElement): number | undefined {
+  const dataTimeEl = article.querySelector<HTMLElement>(
+    '.post-date .relative-date[data-time], a.post-date [data-time], .post-info.post-date [data-time], .topic-meta-data .relative-date[data-time]',
+  );
+  const fromDataTime = parseEpochOrDateString(
+    dataTimeEl?.dataset.time ?? dataTimeEl?.getAttribute('data-time'),
+  );
+  if (fromDataTime !== undefined) return fromDataTime;
+
+  const timeEl = article.querySelector<HTMLTimeElement>(
+    '.post-date time[datetime], .topic-meta-data time[datetime], time[datetime]',
+  );
+  const fromDatetime = parseEpochOrDateString(timeEl?.getAttribute('datetime'));
+  if (fromDatetime !== undefined) return fromDatetime;
+
+  const titledEl = article.querySelector<HTMLElement>(
+    '.post-date .relative-date[title], a.post-date[title], .post-info.post-date a[title]',
+  );
+  return parseEpochOrDateString(titledEl?.getAttribute('title'));
+}
+
 /**
  * 精准提取纯净帖子正文 HTML：
  * 1. 严格优先匹配 .cooked，避免误命中其祖先容器 .regular.contents（该容器包含点赞/表情/回复与小尾巴）
@@ -251,6 +292,7 @@ export function extractPostFromArticle(
   ).trim();
 
   const rawHtml = extractCleanBodyHtml(article, loc.origin);
+  const postCreatedAt = resolvePostCreatedAt(article);
 
   const baseUrl = `${loc.origin}/t/topic/${topicId}`;
   const url = postNumber > 1 ? `${baseUrl}/${postNumber}` : baseUrl;
@@ -263,6 +305,7 @@ export function extractPostFromArticle(
     author,
     discourseCategory,
     discourseTags: Array.from(new Set(discourseTags)),
+    postCreatedAt,
     rawHtml,
   };
 }

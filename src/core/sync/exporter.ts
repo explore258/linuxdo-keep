@@ -160,6 +160,7 @@ export function exportBookmarksToCsv(bookmarks: BookmarkRecord[], folders: Folde
     '作者',
     '原板块',
     '状态',
+    '发帖时间',
     '收藏时间',
   ];
   const rows = bookmarks.map((b) =>
@@ -176,6 +177,7 @@ export function exportBookmarksToCsv(bookmarks: BookmarkRecord[], folders: Folde
       b.author,
       b.discourseCategory,
       b.aliveStatus,
+      b.postCreatedAt ? new Date(b.postCreatedAt).toISOString() : '',
       new Date(b.createdAt).toISOString(),
     ]
       .map((cell) => escapeCsvCell(String(cell ?? '')))
@@ -208,8 +210,11 @@ export async function exportBookmarksToObsidianMarkdown(
     const snap = b.hasSnapshot ? await getSnapshotMarkdown(b.id, db) : null;
 
     sections.push(`## ${b.starred ? '⭐ ' : ''}[${b.title}](${b.url})`);
+    const postDatePart = b.postCreatedAt
+      ? ` | **发帖时间**：${new Date(b.postCreatedAt).toISOString().slice(0, 10)}`
+      : '';
     sections.push(
-      `- **分类**：${folderName} | **作者**：@${b.author} | **板块**：${b.discourseCategory || '未知'}`,
+      `- **分类**：${folderName} | **作者**：@${b.author} | **板块**：${b.discourseCategory || '未知'}${postDatePart}`,
     );
     if (tagsInline) sections.push(`- **标签**：${tagsInline}`);
     if (b.summary) sections.push(`- **AI 摘要**：${b.summary}`);

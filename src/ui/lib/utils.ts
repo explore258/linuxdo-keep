@@ -1,6 +1,6 @@
 import { type ClassValue, clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import type { ContentType, FolderRecord } from '@/types';
+import type { BookmarkRecord, BookmarkSortBy, ContentType, FolderRecord, SortOrder } from '@/types';
 
 const DEFAULT_FOLDER_COLORS: Record<string, string> = {
   inbox: '#94a3b8',
@@ -55,6 +55,45 @@ export function formatRelativeTime(timestamp: number): string {
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
   if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)} 天前`;
   return new Date(timestamp).toLocaleDateString('zh-CN');
+}
+
+export function formatShortDate(timestamp: number): string {
+  const d = new Date(timestamp);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/** 统一收藏列表排序器：支持按收藏时间、原帖发帖时间（缺省时温和回退至收藏时间）与最近更新，及升/降序 */
+export function sortBookmarks(
+  items: BookmarkRecord[],
+  sortBy: BookmarkSortBy,
+  sortOrder: SortOrder = 'desc',
+  options?: { useStarredAt?: boolean },
+): BookmarkRecord[] {
+  const dir = sortOrder === 'asc' ? 1 : -1;
+
+  const getPrimaryTs = (item: BookmarkRecord): number => {
+    if (options?.useStarredAt && sortBy === 'createdAt') {
+      return item.starredAt ?? item.updatedAt;
+    }
+    if (sortBy === 'postCreatedAt') {
+      return item.postCreatedAt ?? item.createdAt;
+    }
+    if (sortBy === 'updatedAt') {
+      return item.updatedAt;
+    }
+    return item.createdAt;
+  };
+
+  return [...items].sort((a, b) => {
+    const primaryDiff = (getPrimaryTs(a) - getPrimaryTs(b)) * dir;
+    if (primaryDiff !== 0) return primaryDiff;
+    const topicDiff = (a.topicId - b.topicId) * dir;
+    if (topicDiff !== 0) return topicDiff;
+    return (a.postNumber - b.postNumber) * dir;
+  });
 }
 
 export const TRASH_RETENTION_OPTIONS: Array<{ value: number; label: string }> = [

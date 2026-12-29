@@ -268,6 +268,7 @@ export async function runNativeBookmarkImport(params: {
             source: mode === 'incremental' ? 'native-sync' : 'native-import',
             isPrivateMessage: item.isPrivateMessage,
             aiStatus: canUseAi ? 'pending' : 'skipped',
+            postCreatedAt: item.postCreatedAt,
             createdAt: item.createdAt,
             ignoredIds,
           });
@@ -332,6 +333,7 @@ export async function runNativeBookmarkImport(params: {
               discourseCategory: catName,
               discourseTags: cookedRes.tags,
               postId: cookedRes.postId,
+              postCreatedAt: cookedRes.postCreatedAt,
             });
             progress.snapshotDone++;
           }
@@ -533,6 +535,7 @@ export async function runSnapshotBackfillJob(params?: {
             discourseCategory: catName,
             discourseTags: cookedRes.tags,
             postId: cookedRes.postId,
+            postCreatedAt: cookedRes.postCreatedAt,
           });
           progress.snapshotDone++;
           if (canUseAi && (target.aiStatus === 'pending' || target.aiStatus === 'skipped')) {
@@ -625,6 +628,7 @@ export async function handleIngestPiggybackBookmarks(data: {
       source: 'native-sync',
       isPrivateMessage: item.isPrivateMessage,
       aiStatus: canUseAi ? 'pending' : 'skipped',
+      postCreatedAt: item.postCreatedAt,
       createdAt: item.createdAt,
       ignoredIds,
     });
@@ -635,7 +639,10 @@ export async function handleIngestPiggybackBookmarks(data: {
     if (item.fetchStatus === 'ok' && item.cookedHtml?.trim()) {
       const cleanMd = htmlToCleanMarkdown(item.cookedHtml, data.baseOrigin);
       if (cleanMd.trim()) {
-        await saveBackfilledSnapshot(res.bookmark.id, cleanMd, { postId: item.postId });
+        await saveBackfilledSnapshot(res.bookmark.id, cleanMd, {
+          postId: item.postId,
+          postCreatedAt: item.postCreatedAt,
+        });
         snapshotsFetched++;
       }
       if (canUseAi) toQueueAi.push(res.bookmark.id);

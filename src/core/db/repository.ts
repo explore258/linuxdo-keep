@@ -35,6 +35,7 @@ export interface UpsertBookmarkInput {
   isPrivateMessage?: boolean;
   aiStatus?: AiStatus;
   starred?: boolean;
+  postCreatedAt?: number;
   createdAt?: number;
 }
 
@@ -79,6 +80,7 @@ export async function upsertBookmarkWithSnapshot(
           discourseTags:
             input.discourseTags.length > 0 ? input.discourseTags : existing.discourseTags,
           deletedAt: undefined,
+          postCreatedAt: input.postCreatedAt ?? existing.postCreatedAt,
           hasSnapshot: Boolean(compressedSnapshot) || existing.hasSnapshot,
           snapshotSizeBytes: snapshotBytes,
           updatedAt: now,
@@ -107,6 +109,7 @@ export async function upsertBookmarkWithSnapshot(
           discoursePostId: input.discoursePostId,
           source: input.source ?? 'inpage',
           isPrivateMessage: input.isPrivateMessage,
+          postCreatedAt: input.postCreatedAt,
           hasSnapshot: Boolean(compressedSnapshot),
           snapshotSizeBytes: snapshotBytes,
           createdAt: input.createdAt ?? now,
@@ -146,6 +149,7 @@ export async function importNativeBookmarkRecord(
     source: 'native-import' | 'native-sync';
     isPrivateMessage?: boolean;
     aiStatus: AiStatus;
+    postCreatedAt?: number;
     createdAt: number;
     ignoredIds?: Set<string>;
   },
@@ -173,6 +177,9 @@ export async function importNativeBookmarkRecord(
       }
       if (!existing.note && input.note?.trim()) {
         patch.note = input.note.trim();
+      }
+      if (!existing.postCreatedAt && input.postCreatedAt) {
+        patch.postCreatedAt = input.postCreatedAt;
       }
       if (Object.keys(patch).length > 0) {
         await db.bookmarks.update(id, patch);
@@ -204,6 +211,7 @@ export async function importNativeBookmarkRecord(
       starred: false,
       source: input.source,
       isPrivateMessage: input.isPrivateMessage,
+      postCreatedAt: input.postCreatedAt,
       hasSnapshot: false,
       snapshotSizeBytes: 0,
       createdAt: input.createdAt,
@@ -218,7 +226,12 @@ export async function importNativeBookmarkRecord(
 export async function saveBackfilledSnapshot(
   bookmarkId: string,
   snapshotMarkdown: string,
-  extra?: { discourseCategory?: string; discourseTags?: string[]; postId?: number },
+  extra?: {
+    discourseCategory?: string;
+    discourseTags?: string[];
+    postId?: number;
+    postCreatedAt?: number;
+  },
   db: VaultDatabase = vaultDb,
 ): Promise<{ snapshotBytes: number } | null> {
   const cleaned = snapshotMarkdown.trim();
@@ -245,6 +258,7 @@ export async function saveBackfilledSnapshot(
       aliveStatus: 'alive',
       lastCheckedAt: now,
       discoursePostId: existing.discoursePostId ?? extra?.postId,
+      postCreatedAt: extra?.postCreatedAt ?? existing.postCreatedAt,
       discourseCategory: existing.discourseCategory || extra?.discourseCategory || '',
       discourseTags:
         existing.discourseTags.length > 0

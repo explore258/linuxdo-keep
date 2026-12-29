@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AiStatus, ReadStatus } from '@/types';
+import type { AiStatus, BookmarkSortBy, ReadStatus, SortOrder } from '@/types';
 
 interface UiState {
   selectedFolderId: string; // 'all' | folderId
@@ -7,6 +7,8 @@ interface UiState {
   readFilter: 'all' | ReadStatus;
   aiFilter: 'all' | AiStatus;
   starredOnly: boolean;
+  sortBy: BookmarkSortBy;
+  sortOrder: SortOrder;
   searchQuery: string;
   fullTextSearch: boolean;
   activeSnapshotBookmarkId: string | null;
@@ -17,6 +19,9 @@ interface UiState {
   setReadFilter: (filter: 'all' | ReadStatus) => void;
   setAiFilter: (filter: 'all' | AiStatus) => void;
   setStarredOnly: (starredOnly: boolean) => void;
+  setSortBy: (sortBy: BookmarkSortBy) => void;
+  setSortOrder: (sortOrder: SortOrder) => void;
+  toggleSortOrder: () => void;
   setSearchQuery: (q: string) => void;
   setFullTextSearch: (enabled: boolean) => void;
   setActiveSnapshotBookmarkId: (id: string | null) => void;
@@ -30,6 +35,8 @@ export const useUiStore = create<UiState>((set) => ({
   readFilter: 'all',
   aiFilter: 'all',
   starredOnly: false,
+  sortBy: 'createdAt',
+  sortOrder: 'desc',
   searchQuery: '',
   fullTextSearch: false,
   activeSnapshotBookmarkId: null,
@@ -40,6 +47,10 @@ export const useUiStore = create<UiState>((set) => ({
   setReadFilter: (readFilter) => set({ readFilter }),
   setAiFilter: (aiFilter) => set({ aiFilter }),
   setStarredOnly: (starredOnly) => set({ starredOnly }),
+  setSortBy: (sortBy) => set({ sortBy }),
+  setSortOrder: (sortOrder) => set({ sortOrder }),
+  toggleSortOrder: () =>
+    set((state) => ({ sortOrder: state.sortOrder === 'desc' ? 'asc' : 'desc' })),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
   setFullTextSearch: (fullTextSearch) => set({ fullTextSearch }),
   setActiveSnapshotBookmarkId: (activeSnapshotBookmarkId) => set({ activeSnapshotBookmarkId }),

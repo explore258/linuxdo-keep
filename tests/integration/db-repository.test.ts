@@ -704,6 +704,45 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
     await markSnapshotBackfillUnavailable('811:1', 'deleted', db);
     expect((await db.bookmarks.get('811:1'))?.aliveStatus).toBe('deleted');
     expect(await getBookmarksNeedingSnapshotBackfill(10, db)).toHaveLength(0);
+
+    // 6. 补抓快照同步写入真实原帖发帖时间 postCreatedAt，且再次导入不会覆盖已有 postCreatedAt
+    const postTs = Date.parse('2025-02-20T09:30:00.000Z');
+    await importNativeBookmarkRecord(
+      {
+        topicId: 812,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/812',
+        title: '带发帖时间的补抓验证帖',
+        author: 'carol',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        readStatus: 'read',
+        source: 'native-import',
+        aiStatus: 'skipped',
+        createdAt: 1700000002000,
+      },
+      db,
+    );
+    await saveBackfilledSnapshot('812:1', '# 补抓正文更新', { postCreatedAt: postTs }, db);
+    expect((await db.bookmarks.get('812:1'))?.postCreatedAt).toBe(postTs);
+    await importNativeBookmarkRecord(
+      {
+        topicId: 812,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/812',
+        title: '带发帖时间的补抓验证帖',
+        author: 'carol',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        readStatus: 'unread',
+        source: 'native-sync',
+        aiStatus: 'skipped',
+        postCreatedAt: Date.parse('2026-01-01T00:00:00.000Z'),
+        createdAt: 1700000002000,
+      },
+      db,
+    );
+    expect((await db.bookmarks.get('812:1'))?.postCreatedAt).toBe(postTs);
   });
 
   it('【性能压测】5,000 条热表收藏读取与中文全文检索保持毫秒级响应', async () => {

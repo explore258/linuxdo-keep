@@ -920,5 +920,30 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await forumPage.goto(`${mockServer.origin}/t/topic/123456`);
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(3, { timeout: 10_000 });
     await expect(vaultPage.getByTestId('nav-unread')).toContainText('2');
+
+    // 8. 验证排序方式与升降序切换：按收藏时间（默认降序/升序）vs 按发帖时间（postCreatedAt）+ 阅读区展示发帖日期
+    const listItems = vaultPage.getByTestId('vault-list-item');
+    await expect(listItems.nth(0)).toContainText('顺风车静默自动同步的新书签');
+    await expect(listItems.nth(2)).toContainText('手机 App 收藏的 Caddy 反代实战');
+
+    // 切升序（最早收藏在前）
+    await vaultPage.getByTestId('vault-sort-order-btn').click();
+    await expect(vaultPage.getByTestId('vault-sort-order-btn')).toHaveAttribute(
+      'data-sort-order',
+      'asc',
+    );
+    await expect(listItems.nth(0)).toContainText('手机 App 收藏的 Caddy 反代实战');
+
+    // 切回降序并切换为「按发帖时间」：910001 (2026-12-18) > 910004 (2026-06-15) > 910003 (2025-05-01)
+    await vaultPage.getByTestId('vault-sort-order-btn').click();
+    await vaultPage.getByTestId('vault-sort-select').selectOption('postCreatedAt');
+    await expect(listItems.nth(0)).toContainText('手机 App 收藏的 Caddy 反代实战');
+    await expect(listItems.nth(1)).toContainText('顺风车静默自动同步的新书签');
+    await expect(listItems.nth(2)).toContainText('手机端刚收藏的 Docker 网络调优');
+
+    await listItems.nth(0).click();
+    await expect(vaultPage.getByTestId('reader-post-created-at')).toContainText(
+      '发帖于 2026-12-18',
+    );
   });
 });

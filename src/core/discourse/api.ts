@@ -22,6 +22,7 @@ export interface NativeDiscourseBookmark {
   note?: string;
   pinned?: boolean;
   isPrivateMessage?: boolean;
+  postCreatedAt?: number;
   createdAt: number;
 }
 
@@ -42,6 +43,8 @@ interface RawBookmarkItem {
   archetype?: string;
   user?: { username?: string };
   created_at?: string;
+  post_created_at?: string;
+  topic_created_at?: string;
 }
 
 interface RawBookmarksResponse {
@@ -60,16 +63,24 @@ interface RawPostJson {
   id?: number;
   topic_id?: number;
   post_number?: number;
+  created_at?: string;
   cooked?: string;
 }
 
 interface RawTopicJson {
   id?: number;
+  created_at?: string;
   category_id?: number;
   tags?: string[];
   post_stream?: {
     posts?: RawPostJson[];
   };
+}
+
+function parseIsoTimestamp(raw: string | null | undefined): number | undefined {
+  if (!raw) return undefined;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined;
 }
 
 function makeHttpError(
@@ -348,7 +359,8 @@ export async function fetchNativeBookmarksPaged(params: {
         note: item.name?.trim() || undefined,
         pinned: Boolean(item.pinned),
         isPrivateMessage: item.archetype === 'private_message',
-        createdAt: item.created_at ? Date.parse(item.created_at) || Date.now() : Date.now(),
+        postCreatedAt: parseIsoTimestamp(item.post_created_at ?? item.topic_created_at),
+        createdAt: parseIsoTimestamp(item.created_at) ?? Date.now(),
       };
 
       const bookmarkId = `${topicId}:${postNumber}`;
@@ -417,6 +429,7 @@ export type FetchPostCookedResult =
       status: 'ok';
       cookedHtml: string;
       postId?: number;
+      postCreatedAt?: number;
       categoryId?: number;
       tags?: string[];
     }
@@ -477,6 +490,7 @@ export async function fetchPostCookedHtml(params: {
         status: 'ok',
         cookedHtml: post.cooked,
         postId: post.id ?? params.postId,
+        postCreatedAt: parseIsoTimestamp(post.created_at),
       };
     }
     return { status: 'deleted' };
@@ -502,6 +516,9 @@ export async function fetchPostCookedHtml(params: {
     status: 'ok',
     cookedHtml: exactPost.cooked,
     postId: exactPost.id,
+    postCreatedAt: parseIsoTimestamp(
+      exactPost.created_at ?? (params.postNumber === 1 ? topic.created_at : undefined),
+    ),
     categoryId: topic.category_id,
     tags: Array.isArray(topic.tags) ? topic.tags : undefined,
   };
