@@ -8,6 +8,8 @@ import {
   CheckCheck,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Circle,
   Clock,
   Command as CommandIcon,
@@ -203,6 +205,7 @@ export function VaultFullPageApp() {
   const [readerMoreOpen, setReaderMoreOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [noteExpanded, setNoteExpanded] = useState(false);
+  const [metaDetailsExpanded, setMetaDetailsExpanded] = useState(false);
   const [noteSaveState, setNoteSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const readerScrollRef = useRef<HTMLDivElement>(null);
   const readerMoreRef = useRef<HTMLDivElement>(null);
@@ -1180,6 +1183,7 @@ export function VaultFullPageApp() {
       noteDraftRef.current = activeBookmarkNote;
       setNoteDraft(activeBookmarkNote);
       setNoteExpanded(Boolean(activeBookmarkNote));
+      setMetaDetailsExpanded(false);
       setNoteSaveState('idle');
       setReadProgress(0);
       setTocOpen(false);
@@ -2888,102 +2892,177 @@ export function VaultFullPageApp() {
                     )}
                   </div>
 
-                  {/* 原帖辅助标签（点击一键转为个人标签） */}
+                  {/* 可折叠区：原帖标签、提取外链与个人批注（默认折叠，点击展开，保持精读首屏清爽） */}
                   {(() => {
                     const promotable = getPromotableDiscourseTags(activeBookmark);
-                    if (promotable.length === 0) return null;
+                    const linkCount = activeBookmark.extractedLinks.length;
+                    const trimmedNote = noteDraft.trim();
+                    const hasOnlyNote = promotable.length === 0 && linkCount === 0;
+
                     return (
-                      <div
-                        data-testid="reader-discourse-tags"
-                        className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400"
-                      >
-                        <span>原帖标签：</span>
-                        {promotable.map((tag) => (
-                          <button
-                            key={`promote-${tag}`}
-                            type="button"
-                            data-testid="promote-discourse-tag"
-                            title="点击转为个人标签（自动大小写归一化）"
-                            onClick={() => void handlePromoteDiscourseTag(activeBookmark, tag)}
-                            className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-slate-300 bg-white/70 px-1.5 py-0.5 text-[11px] text-slate-500 transition hover:border-teal-500 hover:bg-teal-50 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+                      <div className="border-t border-[var(--border-subtle)] pt-2">
+                        <button
+                          type="button"
+                          data-testid="reader-meta-toggle"
+                          aria-expanded={metaDetailsExpanded}
+                          onClick={() => {
+                            const next = !metaDetailsExpanded;
+                            setMetaDetailsExpanded(next);
+                            if (next && hasOnlyNote) {
+                              setNoteExpanded(true);
+                            }
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-md py-0.5 text-[11px] text-[var(--text-muted)] transition-colors duration-120 hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <span className="flex min-w-0 items-center gap-2 truncate">
+                            {promotable.length > 0 && (
+                              <span className="shrink-0">原帖标签 {promotable.length}</span>
+                            )}
+                            {linkCount > 0 && (
+                              <span className="shrink-0">提取外链 {linkCount}</span>
+                            )}
+                            {trimmedNote ? (
+                              <span className="inline-flex min-w-0 items-center gap-1 truncate text-[var(--accent-text)]">
+                                <StickyNote className="h-3 w-3 shrink-0" />
+                                <span className="truncate">批注：{trimmedNote}</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex shrink-0 items-center gap-1">
+                                <StickyNote className="h-3 w-3 shrink-0 opacity-70" />
+                                个人批注
+                              </span>
+                            )}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium">
+                            {metaDetailsExpanded ? (
+                              <>
+                                收起
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              </>
+                            ) : (
+                              <>
+                                展开
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              </>
+                            )}
+                          </span>
+                        </button>
+
+                        {metaDetailsExpanded && (
+                          <div
+                            data-testid="reader-meta-details"
+                            className="mt-2.5 space-y-2.5 border-t border-[var(--border-subtle)]/70 pt-2.5"
                           >
-                            <Plus className="h-2.5 w-2.5" />#{tag}
-                          </button>
-                        ))}
+                            {/* 原帖辅助标签（点击一键转为个人标签） */}
+                            {promotable.length > 0 && (
+                              <div
+                                data-testid="reader-discourse-tags"
+                                className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400"
+                              >
+                                <span>原帖标签：</span>
+                                {promotable.map((tag) => (
+                                  <button
+                                    key={`promote-${tag}`}
+                                    type="button"
+                                    data-testid="promote-discourse-tag"
+                                    title="点击转为个人标签（自动大小写归一化）"
+                                    onClick={() =>
+                                      void handlePromoteDiscourseTag(activeBookmark, tag)
+                                    }
+                                    className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-slate-300 bg-white/70 px-1.5 py-0.5 text-[11px] text-slate-500 transition hover:border-teal-500 hover:bg-teal-50 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+                                  >
+                                    <Plus className="h-2.5 w-2.5" />#{tag}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* 提取的高价值外链 */}
+                            {linkCount > 0 && (
+                              <div className="flex flex-wrap gap-2">
+                                {activeBookmark.extractedLinks.map((link) => (
+                                  <a
+                                    key={link.url}
+                                    href={link.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-teal-700 hover:border-teal-500 dark:border-slate-700 dark:bg-slate-900 dark:text-teal-400"
+                                  >
+                                    <Link2 className="h-3.5 w-3.5" />
+                                    <span>{link.label}</span>
+                                  </a>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* 个人批注 / 心得备注 */}
+                            <div
+                              className={cn(
+                                (promotable.length > 0 || linkCount > 0) &&
+                                  'border-t border-[var(--border-subtle)]/70 pt-2.5',
+                              )}
+                            >
+                              {!noteExpanded && !trimmedNote ? (
+                                <button
+                                  type="button"
+                                  data-testid="reader-add-note-btn"
+                                  onClick={() => setNoteExpanded(true)}
+                                  className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] transition-colors duration-120 hover:text-[var(--accent-text)] cursor-pointer"
+                                >
+                                  <StickyNote className="h-3.5 w-3.5" />
+                                  <span>
+                                    添加个人批注（记录收藏原因、实操备忘，支持搜索与导出）…
+                                  </span>
+                                </button>
+                              ) : (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                                      <StickyNote className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                                      个人批注
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                      {noteSaveState === 'saving' && <span>保存中…</span>}
+                                      {noteSaveState === 'saved' && (
+                                        <span className="text-emerald-600 dark:text-emerald-400">
+                                          已保存
+                                        </span>
+                                      )}
+                                      {!trimmedNote && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setNoteExpanded(false)}
+                                          className="hover:text-[var(--text-primary)] cursor-pointer"
+                                        >
+                                          收起
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <textarea
+                                    data-testid="reader-note-input"
+                                    aria-label="个人批注"
+                                    rows={2}
+                                    value={noteDraft}
+                                    onChange={(e) =>
+                                      handleNoteChange(activeBookmark.id, e.target.value)
+                                    }
+                                    onBlur={() => {
+                                      if (noteDirtyRef.current) {
+                                        void persistNoteNow(activeBookmark.id, noteDraft);
+                                      }
+                                    }}
+                                    placeholder="记下收藏原因、配置修改点或避坑备忘…"
+                                    className="w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })()}
-
-                  {/* 提取的高价值外链 */}
-                  {activeBookmark.extractedLinks.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {activeBookmark.extractedLinks.map((link) => (
-                        <a
-                          key={link.url}
-                          href={link.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-teal-700 hover:border-teal-500 dark:border-slate-700 dark:bg-slate-900 dark:text-teal-400"
-                        >
-                          <Link2 className="h-3.5 w-3.5" />
-                          <span>{link.label}</span>
-                        </a>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* 个人批注 / 心得备注（为空时轻巧折叠，输入自动防抖保存且参与搜索导出） */}
-                  <div className="border-t border-[var(--border-subtle)] pt-2.5">
-                    {!noteExpanded && !noteDraft.trim() ? (
-                      <button
-                        type="button"
-                        data-testid="reader-add-note-btn"
-                        onClick={() => setNoteExpanded(true)}
-                        className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] transition-colors duration-120 hover:text-[var(--accent-text)] cursor-pointer"
-                      >
-                        <StickyNote className="h-3.5 w-3.5" />
-                        <span>添加个人批注（记录收藏原因、实操备忘，支持搜索与导出）…</span>
-                      </button>
-                    ) : (
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-                            <StickyNote className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                            个人批注
-                          </span>
-                          <div className="flex items-center gap-2">
-                            {noteSaveState === 'saving' && <span>保存中…</span>}
-                            {noteSaveState === 'saved' && (
-                              <span className="text-emerald-600 dark:text-emerald-400">已保存</span>
-                            )}
-                            {!noteDraft.trim() && (
-                              <button
-                                type="button"
-                                onClick={() => setNoteExpanded(false)}
-                                className="hover:text-[var(--text-primary)] cursor-pointer"
-                              >
-                                收起
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        <textarea
-                          data-testid="reader-note-input"
-                          aria-label="个人批注"
-                          rows={2}
-                          value={noteDraft}
-                          onChange={(e) => handleNoteChange(activeBookmark.id, e.target.value)}
-                          onBlur={() => {
-                            if (noteDirtyRef.current) {
-                              void persistNoteNow(activeBookmark.id, noteDraft);
-                            }
-                          }}
-                          placeholder="记下收藏原因、配置修改点或避坑备忘…"
-                          className="w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-                        />
-                      </div>
-                    )}
-                  </div>
                 </div>
 
                 {/* 离线正文快照主体 */}

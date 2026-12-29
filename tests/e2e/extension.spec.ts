@@ -307,6 +307,9 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
 
     const reader = vaultPage.getByTestId('vault-reader-pane');
+    // 阅读区信息卡默认折叠原帖标签/外链/批注，点击展开后可一键转为个人标签
+    await expect(reader.getByTestId('reader-discourse-tags')).toHaveCount(0);
+    await reader.getByTestId('reader-meta-toggle').click();
     await expect(reader.getByTestId('reader-discourse-tags')).toBeVisible();
     await reader.getByTestId('promote-discourse-tag').filter({ hasText: '#discourse' }).click();
     await expect(reader).toContainText('#discourse');
@@ -736,14 +739,24 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
 
-    // 1. 添加个人批注并验证刷新后持久化 + 列表与 Alt+K 均可搜到批注内容
-    await vaultPage.getByTestId('reader-add-note-btn').click();
+    // 1. 展开信息卡添加个人批注，验证折叠态显示批注预览且刷新后持久化 + 列表与 Alt+K 均可搜到批注内容
+    await expect(vaultPage.getByTestId('reader-meta-details')).toHaveCount(0);
+    await vaultPage.getByTestId('reader-meta-toggle').click();
+    const addNoteBtn = vaultPage.getByTestId('reader-add-note-btn');
+    if (await addNoteBtn.isVisible()) {
+      await addNoteBtn.click();
+    }
     const noteInput = vaultPage.getByTestId('reader-note-input');
     await noteInput.fill('上线前记得修改反代端口 8443');
     await noteInput.blur();
     await expect(vaultPage.getByText('已保存')).toBeVisible();
 
     await vaultPage.reload();
+    // 刷新后默认折叠，但折叠条上会直接透出个人批注预览；点击展开可编辑全文
+    await expect(vaultPage.getByTestId('reader-meta-toggle')).toContainText(
+      '批注：上线前记得修改反代端口 8443',
+    );
+    await vaultPage.getByTestId('reader-meta-toggle').click();
     await expect(vaultPage.getByTestId('reader-note-input')).toHaveValue(
       '上线前记得修改反代端口 8443',
     );
@@ -824,6 +837,10 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     const reader = vaultPage.getByTestId('vault-reader-pane');
     await expect(reader).toContainText('原板块：开发调优');
     await expect(reader).toContainText('补抓完整离线正文 #910001');
+    await expect(vaultPage.getByTestId('reader-meta-toggle')).toContainText(
+      '批注：回家电脑照着改端口',
+    );
+    await vaultPage.getByTestId('reader-meta-toggle').click();
     await expect(vaultPage.getByTestId('reader-note-input')).toHaveValue('回家电脑照着改端口');
 
     // 5. 将已失效帖移入回收站并永久删除（进入防复活忽略名单）
