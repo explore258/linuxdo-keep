@@ -3,6 +3,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  color-scheme: light;
   /* 浅色四级明暗层次：左栏 base → 中栏 canvas → 阅读区/卡片 surface → 弹窗/浮层 elevated */
   --bg-base: #f1f5f9;
   --bg-canvas: #f8fafc;
@@ -31,6 +32,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   /* 深色四级逐级提亮：无需粗线条也能清晰区分三栏层次 */
   --bg-base: #090c12;
   --bg-canvas: #0d1117;
@@ -52,6 +54,10 @@
   --accent-soft: rgba(20, 184, 166, 0.14);
   --accent-text: #2dd4bf;
   --accent-fg: #ffffff;
+}
+
+html {
+  background-color: var(--bg-canvas);
 }
 
 body {

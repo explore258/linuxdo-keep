@@ -786,6 +786,26 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
       '上线前记得修改反代端口 8443',
     );
 
+    // 1.5 验证暗色模式下刷新零白屏闪烁：切换暗色后同步写入 localStorage，重载在 domcontentloaded 首帧即挂上 .dark 与深色背景
+    await vaultPage.getByRole('button', { name: '切换明暗主题' }).click();
+    await expect
+      .poll(() => vaultPage.evaluate(() => document.documentElement.classList.contains('dark')))
+      .toBe(true);
+    await expect
+      .poll(() => vaultPage.evaluate(() => window.localStorage.getItem('dokeep_theme_v1')))
+      .toBe('dark');
+    await vaultPage.reload({ waitUntil: 'domcontentloaded' });
+    const firstPaintDark = await vaultPage.evaluate(() => ({
+      hasDarkClass: document.documentElement.classList.contains('dark'),
+      bg: document.documentElement.style.backgroundColor,
+      colorScheme: document.documentElement.style.colorScheme,
+    }));
+    expect(firstPaintDark).toEqual({
+      hasDarkClass: true,
+      bg: 'rgb(13, 17, 23)',
+      colorScheme: 'dark',
+    });
+
     // 通过 Alt+K 搜索批注关键词直达该帖
     await vaultPage.keyboard.press('Alt+k');
     const cmdDialog = vaultPage.getByTestId('command-search-dialog');

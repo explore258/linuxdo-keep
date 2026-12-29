@@ -7,18 +7,32 @@ import { getSettings, mergeSettings } from '@/core/settings/store';
 import { type AppSettings, DEFAULT_SETTINGS, type StorageStats } from '@/types';
 
 const SETTINGS_STORAGE_KEY = 'dokeep_settings_v1';
+const THEME_SYNC_CACHE_KEY = 'dokeep_theme_v1';
 // 模块级内存缓存：弹窗等子组件再次挂载 useAppSettings 时零延迟拿到真实配置，彻底杜绝闪黑屏
 let cachedSettings: AppSettings | null = null;
 
+function readSyncThemeCache(): AppSettings['theme'] | null {
+  try {
+    const raw = window.localStorage.getItem(THEME_SYNC_CACHE_KEY);
+    if (raw === 'dark' || raw === 'light' || raw === 'system') return raw;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function applyDocumentTheme(mode: AppSettings['theme']): void {
   const root = document.documentElement;
-  if (mode === 'dark') {
-    root.classList.add('dark');
-  } else if (mode === 'light') {
-    root.classList.remove('dark');
-  } else {
-    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-    root.classList.toggle('dark', Boolean(prefersDark));
+  const isDark =
+    mode === 'dark' ||
+    (mode !== 'light' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
+  root.classList.toggle('dark', isDark);
+  root.style.colorScheme = isDark ? 'dark' : 'light';
+  root.style.backgroundColor = isDark ? '#0d1117' : '#f8fafc';
+  try {
+    window.localStorage.setItem(THEME_SYNC_CACHE_KEY, mode);
+  } catch {
+    // 忽略受限存储环境
   }
 }
 
@@ -68,9 +82,11 @@ export function useVaultStats(): StorageStats {
 }
 
 export function useAppSettings() {
-  const [settings, setSettingsState] = useState<AppSettings>(
-    () => cachedSettings ?? DEFAULT_SETTINGS,
-  );
+  const [settings, setSettingsState] = useState<AppSettings>(() => {
+    if (cachedSettings) return cachedSettings;
+    const syncTheme = readSyncThemeCache();
+    return syncTheme ? { ...DEFAULT_SETTINGS, theme: syncTheme } : DEFAULT_SETTINGS;
+  });
   const [loaded, setLoaded] = useState(() => cachedSettings !== null);
 
   const setSettings = (next: AppSettings) => {
@@ -110,10 +126,18 @@ export function useAppSettings() {
     };
   }, []);
 
-  // 仅在真实配置加载完成后才应用主题，避免新挂载弹窗先用默认 'system' 抢刷导致浅色模式下瞬间闪黑
+  // 仅在真实配置加载完成后才应用并镜像主题，避免新挂载弹窗抢刷，同时响应系统深浅色切换
   useEffect(() => {
     if (!loaded) return;
     applyDocumentTheme(settings.theme);
+
+    if (settings.theme !== 'system' || !window.matchMedia) return;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystemThemeChange = () => applyDocumentTheme('system');
+    media.addEventListener?.('change', onSystemThemeChange);
+    return () => {
+      media.removeEventListener?.('change', onSystemThemeChange);
+    };
   }, [loaded, settings.theme]);
 
   return { settings, setSettings, loaded };
