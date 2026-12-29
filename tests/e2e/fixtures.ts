@@ -211,8 +211,9 @@ async function startMockServer(): Promise<MockServerHandle> {
       req.on('data', (chunk) => {
         body += chunk;
       });
-      req.on('end', () => {
+      req.on('end', async () => {
         llmRequests.push({ body, auth: req.headers.authorization });
+        if (body.includes('restart-test')) await new Promise((resolve) => setTimeout(resolve, 500));
         const isPing = body.includes('"ping"');
         const responseData = isPing
           ? { choices: [{ message: { content: 'OK' } }] }
@@ -244,6 +245,18 @@ async function startMockServer(): Promise<MockServerHandle> {
   };
 }
 
+export function launchExtension(userDataDir: string) {
+  return chromium.launchPersistentContext(userDataDir, {
+    channel: 'chromium',
+    headless: true,
+    args: [
+      `--disable-extensions-except=${EXTENSION_PATH}`,
+      `--load-extension=${EXTENSION_PATH}`,
+      '--no-sandbox',
+    ],
+  });
+}
+
 export const test = base.extend<{
   mockServer: MockServerHandle;
   context: BrowserContext;
@@ -259,15 +272,7 @@ export const test = base.extend<{
   // biome-ignore lint/correctness/noEmptyPattern: Playwright fixture signature requires object destructuring
   context: async ({}, use) => {
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dokeep-e2e-'));
-    const context = await chromium.launchPersistentContext(userDataDir, {
-      channel: 'chromium',
-      headless: true,
-      args: [
-        `--disable-extensions-except=${EXTENSION_PATH}`,
-        `--load-extension=${EXTENSION_PATH}`,
-        '--no-sandbox',
-      ],
-    });
+    const context = await launchExtension(userDataDir);
     await use(context);
     await context.close();
     fs.rmSync(userDataDir, { recursive: true, force: true });
