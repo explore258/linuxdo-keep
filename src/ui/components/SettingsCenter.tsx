@@ -793,7 +793,7 @@ export function SettingsCenter({
                   </label>
 
                   <label className="space-y-1 text-xs">
-                    <span className="font-medium">单帖正文最大输入字数（控成本）</span>
+                    <span className="font-medium">单帖正文最大输入字数（建议 1200~1600）</span>
                     <Input
                       type="number"
                       min={500}
@@ -802,9 +802,27 @@ export function SettingsCenter({
                       onChange={(e) =>
                         setSettings({
                           ...settings,
-                          llm: { ...settings.llm, maxInputChars: Number(e.target.value) || 2200 },
+                          llm: { ...settings.llm, maxInputChars: Number(e.target.value) || 1400 },
                         })
                       }
+                    />
+                  </label>
+
+                  <label className="space-y-1 text-xs">
+                    <span className="font-medium">批量 AI 并发数（1~5，推荐 3）</span>
+                    <Input
+                      data-testid="llm-concurrency"
+                      type="number"
+                      min={1}
+                      max={5}
+                      value={settings.llm.concurrency ?? 3}
+                      onChange={(e) => {
+                        const val = Math.min(5, Math.max(1, Number(e.target.value) || 3));
+                        setSettings({
+                          ...settings,
+                          llm: { ...settings.llm, concurrency: val },
+                        });
+                      }}
                     />
                   </label>
 

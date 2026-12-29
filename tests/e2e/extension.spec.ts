@@ -77,6 +77,11 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
 
     const cards = sidePanel.locator('[data-testid="bookmark-card"]');
+    // 默认开启按原帖合并：123456 (#1 + #2) 合并为 1 张 2楼 卡片 + 999999 = 共 2 张卡片
+    await expect(cards).toHaveCount(2);
+    await expect(sidePanel.getByTestId('card-group-floor-badge')).toHaveText('2楼');
+    // 一键切回按楼层平铺：恢复展示 3 张独立卡片并显示 #2楼
+    await sidePanel.getByTestId('sidepanel-group-toggle').click();
     await expect(cards).toHaveCount(3);
     await expect(sidePanel.getByText('#2楼')).toBeVisible();
 
@@ -200,11 +205,15 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(sidebarNavItem).toHaveCount(1);
     await navOpenedVault.close();
 
-    // 2. 打开独立全屏阅读页 vault.html 并定位到 #post_1
+    // 2. 打开独立全屏阅读页 vault.html 并定位到 #post_1（默认按原帖合并为 1 张 2楼 卡片并连读两楼）
     const vaultPage = await context.newPage();
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html#id=556677:1`);
 
     await expect(vaultPage.getByTestId('vault-fullpage')).toBeVisible();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+    await expect(vaultPage.getByTestId('vault-group-floor-badge')).toHaveText('2楼');
+    // 切换为按楼层平铺模式以分别验证单楼精读与星标精选页
+    await vaultPage.getByTestId('vault-group-toggle').click();
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
 
     const reader = vaultPage.getByTestId('vault-reader-pane');
@@ -311,9 +320,10 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
       'true',
     );
 
-    // 2. 进入大屏「未读待看」视图：验证原帖兜底标签展示 + 3 秒精读自动已读防跳动 + 全部标为已读
+    // 2. 进入大屏「未读待看」视图：切平铺模式验证原帖兜底标签展示 + 3 秒精读自动已读防跳动 + 全部标为已读
     const vaultPage = await context.newPage();
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html#view=unread`);
+    await vaultPage.getByTestId('vault-group-toggle').click();
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
     await expect(vaultPage.getByTestId('vault-discourse-fallback-tag').first()).toBeVisible();
     await expect(vaultPage.getByTestId('nav-unread')).toContainText('2');
@@ -448,10 +458,11 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
         .toBe(true);
     };
 
-    // 2. 在真实窄侧边栏宽度（360px）验证快照阅读器顶栏不重叠、不竖排挤字
+    // 2. 在真实窄侧边栏宽度（360px）切平铺模式验证 3 张卡片不重叠及快照阅读器顶栏不挤压
     const sidePanel = await context.newPage();
     await sidePanel.setViewportSize({ width: 360, height: 760 });
     await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+    await sidePanel.getByTestId('sidepanel-group-toggle').click();
     const cards = sidePanel.locator('[data-testid="bookmark-card"]');
     await expectNoVerticalOverlap(cards, 3);
 
@@ -563,6 +574,8 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
 
     const vaultPage = await context.newPage();
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
+    // 切换为平铺模式验证单楼粒度的全套批量多选流程（同帖合并态批量去重由独立用例覆盖）
+    await vaultPage.getByTestId('vault-group-toggle').click();
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
     // 默认无复选框干扰
     await expect(vaultPage.getByTestId('vault-item-checkbox')).toHaveCount(0);
@@ -762,7 +775,12 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
 
     const vaultPage = await context.newPage();
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
-    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    // 同帖 #1 与 #2 默认合并为 1 张 2楼 聚合卡片
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+    await expect(vaultPage.getByTestId('vault-list-item').first()).toHaveAttribute(
+      'data-floor-count',
+      '2',
+    );
 
     // 1. 展开信息卡添加个人批注，验证折叠态显示批注预览且刷新后持久化 + 列表与 Alt+K 均可搜到批注内容
     await expect(vaultPage.getByTestId('reader-meta-details')).toHaveCount(0);
@@ -1022,6 +1040,141 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('reader-post-created-at')).toContainText(
       '发帖于 2026-12-18',
     );
+  });
+
+  test('同帖多楼层聚合闭环：默认按帖合并、大屏纵向连读与单楼操作、新楼自动继承分类、跨分类一键统一与批量打开去重', async ({
+    context,
+    extensionId,
+    mockServer,
+  }) => {
+    // 1. 先收藏主楼 #1，在大屏将其归类到「开源工具」
+    const topicPage = await context.newPage();
+    await topicPage.goto(`${mockServer.origin}/t/glimmer-real-topic/556677`);
+    await topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+
+    const vaultPage = await context.newPage();
+    await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+    await vaultPage.getByLabel('修改当前帖子所属分类').selectOption('tools');
+    await expect(vaultPage.getByTestId('vault-list-item').first()).toContainText('开源工具');
+
+    // 2. 回到原帖再点击收藏 #14 楼 → 自动直接继承归入「开源工具」，并在大屏合并为 1 张 2楼 卡片
+    await topicPage.locator('#post_14 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_14 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+    await expect(vaultPage.getByTestId('vault-group-floor-badge')).toHaveText('2楼');
+    await expect(vaultPage.getByTestId('vault-group-floors-brief')).toContainText('主楼 · #14');
+    // 确认 #14 未掉入「待整理」，「开源工具」数量为 2
+    await expect(
+      vaultPage.locator('aside').getByRole('button', { name: '待整理' }).locator('..'),
+    ).toContainText('0');
+    await expect(
+      vaultPage.locator('aside').getByRole('button', { name: '开源工具' }).locator('..'),
+    ).toContainText('2');
+
+    // 3. 验证大屏纵向连读视图：吸顶导航 + 两楼正文同时可见 + 单楼加星与单楼批注持久化
+    const reader = vaultPage.getByTestId('vault-reader-pane');
+    await expect(reader.getByTestId('reader-floor-nav')).toContainText('连读 2 楼');
+    await expect(reader.getByTestId('reader-floor-section')).toHaveCount(2);
+    await expect(reader).toContainText("console.log('hello linux.do vault');");
+    await expect(reader).toContainText('第 14 楼大佬补充的完整避坑指南');
+
+    const floor14Section = reader.locator(
+      '[data-testid="reader-floor-section"][data-post-number="14"]',
+    );
+    await floor14Section.getByTestId('floor-star-btn').click();
+    await expect(floor14Section.getByTestId('floor-star-btn')).toHaveAttribute(
+      'data-starred',
+      'true',
+    );
+    await expect(vaultPage.getByTestId('nav-starred')).toContainText('1');
+
+    await floor14Section.getByTestId('floor-note-btn').click();
+    const floor14Note = floor14Section.getByTestId('floor-note-input');
+    await floor14Note.fill('14楼命令实测有效');
+    await floor14Note.blur();
+    await expect(vaultPage.getByTestId('vault-notice')).toContainText('已保存楼层批注');
+
+    await vaultPage.reload();
+    await expect(
+      vaultPage
+        .locator('[data-testid="reader-floor-section"][data-post-number="14"]')
+        .getByTestId('floor-note-input'),
+    ).toHaveValue('14楼命令实测有效');
+
+    // 4. 仅移出单楼层 #14 → 主楼保留在列表且变回单楼；点击 Toast 撤销瞬间恢复连读 2 楼
+    await vaultPage
+      .locator('[data-testid="reader-floor-section"][data-post-number="14"]')
+      .getByTestId('floor-delete-btn')
+      .click();
+    await expect(vaultPage.getByTestId('vault-group-floor-badge')).toHaveCount(0);
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('1');
+    await vaultPage.getByTestId('vault-undo-bulk-delete').click();
+    await expect(vaultPage.getByTestId('vault-group-floor-badge')).toHaveText('2楼');
+    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+
+    // 5. 再收藏另一篇 123456 主楼，验证多选后台打开自动按 topicId 去重（2 帖 3 条 → 仅开 2 个新标签页）
+    await topicPage.goto(`${mockServer.origin}/t/topic/123456`);
+    await topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]').click();
+    await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveAttribute(
+      'data-saved',
+      'true',
+    );
+
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
+    await vaultPage.getByTestId('vault-bulk-toggle').click();
+    await vaultPage.getByTestId('vault-bulk-select-all').click();
+    await expect(vaultPage.getByTestId('vault-bulk-header')).toContainText('已选 2 / 2 帖（3 条）');
+    await expect(vaultPage.getByTestId('bulk-open-btn')).toHaveText('后台打开 2 篇原帖');
+
+    const pagesBefore = context.pages().length;
+    await vaultPage.getByTestId('bulk-open-btn').click();
+    await expect(vaultPage.getByTestId('vault-notice')).toContainText('已在后台打开 2 篇原帖');
+    await expect.poll(() => context.pages().length).toBe(pagesBefore + 2);
+    await vaultPage.getByTestId('vault-bulk-exit').click();
+
+    // 6. 聚合卡片整帖 3 秒延迟删除与撤销，以及侧边栏多楼快照连读同步
+    const groupedCard = vaultPage.locator('[data-testid="vault-list-item"][data-floor-count="2"]');
+    await groupedCard.getByTestId('vault-item-delete-btn').click();
+    await expect(vaultPage.getByTestId('pending-delete-card')).toContainText(
+      '即将移入回收站（共 2 个楼层）',
+    );
+    await vaultPage.getByTestId('inline-undo-delete-btn').click();
+    await expect(groupedCard).toBeVisible();
+
+    const sidePanel = await context.newPage();
+    await sidePanel.setViewportSize({ width: 380, height: 760 });
+    await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+    await expect(sidePanel.locator('[data-testid="bookmark-card"]')).toHaveCount(2);
+    const spGroupedCard = sidePanel
+      .locator('[data-testid="bookmark-card"]')
+      .filter({ has: sidePanel.getByTestId('card-group-floor-badge') });
+    await spGroupedCard.getByLabel('查看离线快照').click();
+    await expect(sidePanel.getByTestId('snapshot-viewer-floor-section')).toHaveCount(2);
+    await sidePanel.getByLabel('关闭快照阅读器').click();
+
+    // 7. 切平铺将 #14 单独移至「资料资源」模拟历史跨分类 → 切回按帖合并后点进「开源工具」一键统一归入
+    await vaultPage.getByTestId('vault-group-toggle').click();
+    await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(3);
+    await vaultPage.getByTestId('vault-list-item').filter({ hasText: '#14' }).click();
+    await vaultPage.getByLabel('修改当前帖子所属分类').selectOption('resources');
+
+    await vaultPage.getByTestId('vault-group-toggle').click();
+    await vaultPage.locator('aside').getByRole('button', { name: '开源工具' }).click();
+    await expect(vaultPage.getByTestId('reader-cross-folder-banner')).toContainText(
+      '该帖另有 1 个收藏楼层位于其他分类',
+    );
+    await vaultPage.getByTestId('unify-topic-folder-btn').click();
+    await expect(vaultPage.getByTestId('reader-cross-folder-banner')).toHaveCount(0);
+    await expect(vaultPage.getByTestId('vault-group-floor-badge')).toHaveText('2楼');
   });
 });
 

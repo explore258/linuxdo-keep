@@ -194,4 +194,43 @@ describe('BulkActionBar 中间栏吸底批量操作组件', () => {
     await user.click(screen.getByTestId('bulk-confirm-perm-delete-btn'));
     expect(onPermanentDelete).toHaveBeenCalledTimes(1);
   });
+
+  it('开启 dedupeOpenByTopic 时后台打开原帖自动按 topicId 去重同帖多楼层', async () => {
+    const user = userEvent.setup();
+    const onOpenOriginals = vi.fn().mockResolvedValue(undefined);
+    const sameTopicItems = [
+      makeBookmark('10:1', ['A']),
+      { ...makeBookmark('10:14', ['B']), topicId: 10, postNumber: 14 },
+      makeBookmark('20:1', ['C']),
+    ];
+
+    render(
+      <BulkActionBar
+        mode="normal"
+        selectedBookmarks={sameTopicItems}
+        folders={folders}
+        topTags={[]}
+        dedupeOpenByTopic
+        onOpenOriginals={onOpenOriginals}
+        onMoveFolder={vi.fn()}
+        onAddTags={vi.fn()}
+        onRemoveTags={vi.fn()}
+        onSetReadStatus={vi.fn()}
+        onSetStarred={vi.fn()}
+        onAiClassify={vi.fn()}
+        onExportMarkdown={vi.fn()}
+        onSoftDelete={vi.fn()}
+        onRestore={vi.fn()}
+        onPermanentDelete={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('bulk-open-btn')).toHaveTextContent('后台打开 2 篇原帖');
+    await user.click(screen.getByTestId('bulk-open-btn'));
+    expect(onOpenOriginals).toHaveBeenCalledTimes(1);
+    expect(onOpenOriginals.mock.calls[0]?.[0].map((b: BookmarkRecord) => b.id)).toEqual([
+      '10:1',
+      '20:1',
+    ]);
+  });
 });

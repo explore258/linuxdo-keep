@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { BookmarkRecord, FolderRecord } from '@/types';
 import { BookmarkCard } from '@/ui/components/BookmarkCard';
+import { groupBookmarksByTopic } from '@/ui/lib/topic-grouping';
 
 const sampleFolder: FolderRecord = {
   id: 'deals',
@@ -111,5 +112,36 @@ describe('BookmarkCard 组件渲染与交互', () => {
     extLink.addEventListener('click', (e) => e.preventDefault());
     await user.click(extLink);
     expect(onOpenExternal).toHaveBeenCalledTimes(1);
+  });
+
+  it('传入多楼层聚合 group 时展示楼层数徽标、楼层概览、合并标签与连读按钮', () => {
+    const op: BookmarkRecord = {
+      ...sampleBookmark,
+      id: '200102:1',
+      postNumber: 1,
+      tags: ['主楼标'],
+      starred: false,
+      readStatus: 'read',
+    };
+    const [group] = groupBookmarksByTopic([sampleBookmark, op], { groupByTopic: true });
+    expect(group).toBeDefined();
+
+    render(
+      <BookmarkCard
+        bookmark={group!.primary}
+        group={group}
+        folder={sampleFolder}
+        onOpenSnapshot={vi.fn()}
+        onToggleRead={vi.fn()}
+        onReclassify={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('card-group-floor-badge')).toHaveTextContent('2楼');
+    expect(screen.getByTestId('card-group-floors-brief')).toHaveTextContent('主楼 · #14');
+    expect(screen.getByText('#主楼标')).toBeInTheDocument();
+    expect(screen.getByText('#GPU')).toBeInTheDocument();
+    expect(screen.getByLabelText('查看离线快照')).toHaveTextContent('连读');
   });
 });

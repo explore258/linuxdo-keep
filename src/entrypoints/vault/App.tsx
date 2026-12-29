@@ -21,7 +21,9 @@ import {
   Image as ImageIcon,
   ImageOff,
   Inbox,
+  Layers,
   Link2,
+  List,
   ListChecks,
   ListTree,
   Maximize2,
@@ -66,8 +68,8 @@ import {
   softDeleteBookmark,
   softDeleteBookmarksBatch,
   toggleBookmarkStar,
+  unifyTopicBookmarksFolder,
   updateBookmarkNote,
-  updateBookmarkReadStatus,
   updateBookmarksReadStatusBatch,
   updateBookmarksStarBatch,
   updateBookmarksTagsBatch,
@@ -81,6 +83,7 @@ import type { BookmarkRecord, BookmarkSortBy, ReadStatus, SortOrder } from '@/ty
 import { BulkActionBar } from '@/ui/components/BulkActionBar';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { extractMarkdownHeadings, MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
+import { MultiFloorReader } from '@/ui/components/MultiFloorReader';
 import { PendingDeleteCard } from '@/ui/components/PendingDeleteCard';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
@@ -103,6 +106,13 @@ import {
   useVaultStats,
   useVaultTrash,
 } from '@/ui/hooks/useVaultData';
+import {
+  buildCombinedTopicMarkdown,
+  buildFloorLabel,
+  formatGroupFloorsBrief,
+  groupBookmarksByTopic,
+  type TopicBookmarkGroup,
+} from '@/ui/lib/topic-grouping';
 import {
   CONTENT_TYPE_LABELS,
   cn,
@@ -196,7 +206,7 @@ export function VaultFullPageApp() {
   const [newTagText, setNewTagText] = useState('');
   const [addingTag, setAddingTag] = useState(false);
 
-  const [snapshotMd, setSnapshotMd] = useState<string>('');
+  const [groupSnapshots, setGroupSnapshots] = useState<Record<string, string>>({});
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
@@ -226,19 +236,23 @@ export function VaultFullPageApp() {
   const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [nativeSyncBusy, setNativeSyncBusy] = useState(false);
-  const lastClickedIdRef = useRef<string | null>(null);
+  const lastClickedGroupKeyRef = useRef<string | null>(null);
+  const pendingDeleteTargetsRef = useRef<Map<string, string[]>>(new Map());
+  const pendingScrollFloorIdRef = useRef<string | null>(readHashParam('id'));
 
   const {
-    pendingIds: pendingDeleteIds,
+    pendingIds: pendingDeleteKeys,
     delayMs: deleteDelayMs,
     scheduleDelete,
     cancelDelete,
     commitDelete,
   } = usePendingDeletes({
     delayMs: 3000,
-    onCommit: async (bookmarkId) => {
-      await softDeleteBookmark(bookmarkId);
-      setSelectedId((curr) => (curr === bookmarkId ? null : curr));
+    onCommit: async (pendingKey) => {
+      const ids = pendingDeleteTargetsRef.current.get(pendingKey) ?? [pendingKey];
+      pendingDeleteTargetsRef.current.delete(pendingKey);
+      await softDeleteBookmarksBatch(ids);
+      setSelectedId((curr) => (curr && ids.includes(curr) ? null : curr));
     },
   });
 
@@ -252,6 +266,15 @@ export function VaultFullPageApp() {
     if (!settingsLoaded) return;
     void purgeExpiredTrash(settings.trashRetentionDays);
   }, [settingsLoaded, settings.trashRetentionDays]);
+
+  // 检测因 MV3 Service Worker 休眠遗留的待整理任务，打开大屏时自动静默唤醒续跑一次
+  const aiAutoWakeRef = useRef(false);
+  useEffect(() => {
+    if (!settingsLoaded || aiAutoWakeRef.current || stats.pendingAiCount <= 0) return;
+    if (!isLlmConfigured(settings.llm)) return;
+    aiAutoWakeRef.current = true;
+    void sendMessage('processAiQueue', undefined).catch(() => undefined);
+  }, [settingsLoaded, stats.pendingAiCount, settings.llm]);
 
   // 监听 URL Hash 跳转（从侧边栏或 Toast 跳转到指定帖子、星标页或直接弹出设置弹窗）
   useEffect(() => {
@@ -273,6 +296,7 @@ export function VaultFullPageApp() {
       }
       if (targetId) {
         setSelectedId(targetId);
+        pendingScrollFloorIdRef.current = targetId;
         if (!targetView) setSmartView('all');
         setSelectedFolderId(null);
         setSelectedTag(null);
@@ -348,12 +372,25 @@ export function VaultFullPageApp() {
       bookmarks.filter((b) => b.aliveStatus === 'deleted' || b.aliveStatus === 'forbidden').length,
     [bookmarks],
   );
+  const aiProgressStats = useMemo(() => {
+    let processing = 0;
+    let queued = 0;
+    for (const b of bookmarks) {
+      if (b.aiStatus === 'processing') processing++;
+      else if (b.aiStatus === 'pending') queued++;
+    }
+    return { processing, queued, total: processing + queued };
+  }, [bookmarks]);
+
+  const searchMatchedIds = useMemo(() => {
+    if (!searchQuery.trim()) return undefined;
+    return new Set(searchEngine.searchIds(searchQuery));
+  }, [searchQuery, searchEngine]);
 
   const filteredBookmarks = useMemo(() => {
     let base = isTrashView ? trashBookmarks : bookmarks;
-    if (searchQuery.trim()) {
-      const matched = new Set(searchEngine.searchIds(searchQuery));
-      base = base.filter((b) => matched.has(b.id));
+    if (searchMatchedIds) {
+      base = base.filter((b) => searchMatchedIds.has(b.id));
     }
 
     const selectedTagLower = selectedTag?.toLowerCase();
@@ -402,14 +439,56 @@ export function VaultFullPageApp() {
     isTrashView,
     trashBookmarks,
     bookmarks,
-    searchQuery,
-    searchEngine,
+    searchMatchedIds,
     selectedFolderId,
     smartView,
     selectedTag,
     sortBy,
     sortOrder,
     sessionReadIds,
+  ]);
+
+  // 回收站始终单楼平铺，便于精确找回某条回复；普通视图按用户设置决定按帖合并或平铺
+  const effectiveGroupByTopic = !isTrashView && settings.groupByTopic;
+
+  const displayGroups = useMemo<TopicBookmarkGroup[]>(() => {
+    if (isTrashView) {
+      return filteredBookmarks.map((item) => ({
+        key: `trash:${item.id}`,
+        topicId: item.topicId,
+        primary: item,
+        items: [item],
+        isMultiPost: false,
+        mergedTags: item.tags,
+        mergedDiscourseTags: item.discourseTags,
+        mergedExtractedLinks: item.extractedLinks,
+        hasUnread: item.readStatus === 'unread',
+        hasStarred: Boolean(item.starred),
+        hasReview: item.aiStatus === 'review',
+        hasDeletedAlive: item.aliveStatus === 'deleted',
+        hasForbiddenAlive: item.aliveStatus === 'forbidden',
+        hasSnapshot: item.hasSnapshot,
+        totalSnapshotBytes: item.snapshotSizeBytes,
+        latestCreatedAt: item.createdAt,
+        latestUpdatedAt: item.updatedAt,
+        earliestPostCreatedAt: item.postCreatedAt,
+        latestStarredAt: item.starred ? (item.starredAt ?? item.createdAt) : 0,
+      }));
+    }
+    return groupBookmarksByTopic(filteredBookmarks, {
+      groupByTopic: effectiveGroupByTopic,
+      sortBy,
+      sortOrder,
+      useStarredAt: !selectedFolderId && smartView === 'starred',
+    });
+  }, [
+    isTrashView,
+    filteredBookmarks,
+    effectiveGroupByTopic,
+    sortBy,
+    sortOrder,
+    selectedFolderId,
+    smartView,
   ]);
 
   // 统计当前待审核列表的新建目录与已有目录条目，用于顶部一键批量栏
@@ -448,38 +527,89 @@ export function VaultFullPageApp() {
   const inboxClassifiableIds = useMemo(() => {
     if (selectedFolderId !== 'inbox') return [] as string[];
     return filteredBookmarks
-      .filter((b) => b.aiStatus !== 'processing' && b.aiStatus !== 'review')
+      .filter(
+        (b) => b.aiStatus !== 'pending' && b.aiStatus !== 'processing' && b.aiStatus !== 'review',
+      )
       .map((b) => b.id);
   }, [selectedFolderId, filteredBookmarks]);
 
-  // 自动选中当前列表第一篇（若尚未选择或当前选择不在当前过滤视图中）
-  const activeBookmark = useMemo(() => {
+  // 自动选中当前列表第一组（支持 selectedId 命中同帖聚合组内任意楼层）
+  const activeGroup = useMemo<TopicBookmarkGroup | null>(() => {
     if (selectedId) {
-      const inFiltered = filteredBookmarks.find((b) => b.id === selectedId);
-      if (inFiltered) return inFiltered;
-      if (smartView === 'all' && !selectedFolderId && !selectedTag) {
+      const inGroups = displayGroups.find((g) => g.items.some((b) => b.id === selectedId));
+      if (inGroups) return inGroups;
+      if (!isTrashView && smartView === 'all' && !selectedFolderId && !selectedTag) {
         const exact = bookmarks.find((b) => b.id === selectedId);
-        if (exact) return exact;
+        if (exact) {
+          const sameTopic = effectiveGroupByTopic
+            ? bookmarks.filter((b) => b.topicId === exact.topicId)
+            : [exact];
+          return (
+            groupBookmarksByTopic(sameTopic, { groupByTopic: effectiveGroupByTopic })[0] ?? null
+          );
+        }
       }
     }
-    return filteredBookmarks[0] ?? null;
-  }, [selectedId, bookmarks, filteredBookmarks, smartView, selectedFolderId, selectedTag]);
+    return displayGroups[0] ?? null;
+  }, [
+    selectedId,
+    displayGroups,
+    isTrashView,
+    smartView,
+    selectedFolderId,
+    selectedTag,
+    bookmarks,
+    effectiveGroupByTopic,
+  ]);
 
-  // 按需解压当前正在精读帖子的离线快照
+  const activeBookmark = activeGroup?.primary ?? null;
+
+  // 分类筛选模式下检查同帖是否还有其他楼层散落在别的分类（提供一键统一入口）
+  const otherFolderSiblings = useMemo(() => {
+    if (isTrashView || !selectedFolderId || !activeGroup) return [] as BookmarkRecord[];
+    return bookmarks.filter(
+      (b) => b.topicId === activeGroup.topicId && b.folderId !== selectedFolderId,
+    );
+  }, [isTrashView, selectedFolderId, activeGroup, bookmarks]);
+
+  const activeGroupSnapSig = activeGroup
+    ? activeGroup.items
+        .filter((b) => b.hasSnapshot)
+        .map((b) => `${b.id}\u0001${b.snapshotSizeBytes}\u0001${b.updatedAt}`)
+        .join('\u0002')
+    : '';
+
+  // 按需并行解压当前精读帖子（及同帖连读楼层）的离线快照
   useEffect(() => {
-    if (!activeBookmark) {
-      setSnapshotMd('');
+    if (!activeGroupSnapSig) {
+      setGroupSnapshots({});
+      setSnapshotLoading(false);
       return;
     }
-    if (!activeBookmark.hasSnapshot) {
-      setSnapshotMd('');
+    const targetIds = activeGroupSnapSig
+      .split('\u0002')
+      .map((entry) => entry.split('\u0001')[0])
+      .filter((id): id is string => Boolean(id));
+    if (targetIds.length === 0) {
+      setGroupSnapshots({});
+      setSnapshotLoading(false);
       return;
     }
     let active = true;
     setSnapshotLoading(true);
-    void getSnapshotMarkdown(activeBookmark.id)
-      .then((md) => {
-        if (active) setSnapshotMd(md ?? '');
+    void Promise.all(
+      targetIds.map(async (id) => {
+        const md = await getSnapshotMarkdown(id);
+        return [id, md ?? ''] as const;
+      }),
+    )
+      .then((entries) => {
+        if (!active) return;
+        const map: Record<string, string> = {};
+        for (const [id, md] of entries) {
+          map[id] = md;
+        }
+        setGroupSnapshots(map);
       })
       .finally(() => {
         if (active) setSnapshotLoading(false);
@@ -487,21 +617,30 @@ export function VaultFullPageApp() {
     return () => {
       active = false;
     };
-  }, [activeBookmark]);
+  }, [activeGroupSnapSig]);
 
-  // 精读停留 3 秒自动标记已读（仅页面处于前台可见状态计时，回收站内不触发）
+  const snapshotMd = useMemo(() => {
+    if (!activeGroup) return '';
+    return buildCombinedTopicMarkdown(activeGroup.items, groupSnapshots);
+  }, [activeGroup, groupSnapshots]);
+
+  // 精读停留 3 秒自动标记已读（连读模式同步标已读该帖展示的全部未读楼层）
   const activeBookmarkId = activeBookmark?.id ?? null;
-  const activeBookmarkReadStatus = activeBookmark?.readStatus ?? null;
+  const activeGroupKey = activeGroup?.key ?? null;
+  const activeGroupUnreadSig = activeGroup
+    ? activeGroup.items
+        .filter((b) => b.readStatus === 'unread')
+        .map((b) => b.id)
+        .join(',')
+    : '';
+
   useEffect(() => {
-    if (
-      isTrashView ||
-      !settings.autoMarkReadOnOpen ||
-      !activeBookmarkId ||
-      activeBookmarkReadStatus !== 'unread'
-    ) {
+    if (isTrashView || !settings.autoMarkReadOnOpen || !activeGroupKey || !activeGroupUnreadSig) {
       return;
     }
 
+    const idsToMark = activeGroupUnreadSig.split(',').filter(Boolean);
+    if (idsToMark.length === 0) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const clear = () => {
       if (timer !== null) {
@@ -516,13 +655,12 @@ export function VaultFullPageApp() {
       timer = setTimeout(() => {
         if (isUnreadSmartViewRef.current) {
           setSessionReadIds((prev) => {
-            if (prev.has(activeBookmarkId)) return prev;
             const next = new Set(prev);
-            next.add(activeBookmarkId);
+            for (const id of idsToMark) next.add(id);
             return next;
           });
         }
-        void updateBookmarkReadStatus(activeBookmarkId, 'read');
+        void updateBookmarksReadStatusBatch(idsToMark, 'read');
       }, 3000);
     };
 
@@ -540,7 +678,7 @@ export function VaultFullPageApp() {
       clear();
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [isTrashView, activeBookmarkId, activeBookmarkReadStatus, settings.autoMarkReadOnOpen]);
+  }, [isTrashView, activeGroupKey, activeGroupUnreadSig, settings.autoMarkReadOnOpen]);
 
   const visibleSelectedBookmarks = useMemo(
     () => filteredBookmarks.filter((b) => bulkSelectedIds.has(b.id)),
@@ -549,6 +687,10 @@ export function VaultFullPageApp() {
   const visibleSelectedIds = useMemo(
     () => visibleSelectedBookmarks.map((b) => b.id),
     [visibleSelectedBookmarks],
+  );
+  const visibleSelectedGroupCount = useMemo(
+    () => displayGroups.filter((g) => g.items.every((b) => bulkSelectedIds.has(b.id))).length,
+    [displayGroups, bulkSelectedIds],
   );
   const allVisibleSelected =
     filteredBookmarks.length > 0 && visibleSelectedBookmarks.length === filteredBookmarks.length;
@@ -579,25 +721,26 @@ export function VaultFullPageApp() {
 
   const getItemKey = useCallback(
     (index: number) => {
-      const item = filteredBookmarks[index];
-      if (!item) return index;
-      if (isTrashView) return `trash:${item.id}`;
-      return pendingDeleteIds.has(item.id) ? `pending:${item.id}` : item.id;
+      const group = displayGroups[index];
+      if (!group) return index;
+      if (isTrashView) return group.key;
+      return pendingDeleteKeys.has(group.key) ? `pending:${group.key}` : group.key;
     },
-    [filteredBookmarks, isTrashView, pendingDeleteIds],
+    [displayGroups, isTrashView, pendingDeleteKeys],
   );
 
   const estimateItemSize = useCallback(
     (index: number) => {
-      const item = filteredBookmarks[index];
-      if (item && !isTrashView && pendingDeleteIds.has(item.id)) return 72;
+      const group = displayGroups[index];
+      if (group && !isTrashView && pendingDeleteKeys.has(group.key)) return 72;
+      if (group?.isMultiPost) return 144;
       return isTrashView ? 136 : 124;
     },
-    [filteredBookmarks, isTrashView, pendingDeleteIds],
+    [displayGroups, isTrashView, pendingDeleteKeys],
   );
 
   const virtualizer = useVirtualizer({
-    count: filteredBookmarks.length,
+    count: displayGroups.length,
     getScrollElement: () => listParentRef.current,
     getItemKey,
     estimateSize: estimateItemSize,
@@ -619,24 +762,29 @@ export function VaultFullPageApp() {
     setBulkSelectedIds(new Set());
   };
 
-  const handleToggleBulkSelect = (id: string) => {
+  const handleToggleBulkSelectGroup = (group: TopicBookmarkGroup) => {
+    const ids = group.items.map((b) => b.id);
     setBulkSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
+      const allChecked = ids.every((id) => next.has(id));
+      for (const id of ids) {
+        if (allChecked) {
+          next.delete(id);
+        } else {
+          next.add(id);
+        }
       }
       return next;
     });
   };
 
-  const handleCardSelectClick = (e: MouseEvent, item: BookmarkRecord) => {
+  const handleCardSelectClick = (e: MouseEvent, group: TopicBookmarkGroup) => {
+    const item = group.primary;
     if (e.shiftKey) {
       e.preventDefault();
-      const anchorId = lastClickedIdRef.current ?? activeBookmark?.id ?? item.id;
-      const anchorIdx = filteredBookmarks.findIndex((b) => b.id === anchorId);
-      const currentIdx = filteredBookmarks.findIndex((b) => b.id === item.id);
+      const anchorKey = lastClickedGroupKeyRef.current ?? activeGroup?.key ?? group.key;
+      const anchorIdx = displayGroups.findIndex((g) => g.key === anchorKey);
+      const currentIdx = displayGroups.findIndex((g) => g.key === group.key);
       setBulkMode(true);
       if (anchorIdx !== -1 && currentIdx !== -1) {
         const start = Math.min(anchorIdx, currentIdx);
@@ -644,35 +792,43 @@ export function VaultFullPageApp() {
         setBulkSelectedIds((prev) => {
           const next = new Set(prev);
           for (let i = start; i <= end; i++) {
-            const target = filteredBookmarks[i];
-            if (target) next.add(target.id);
+            const targetGroup = displayGroups[i];
+            if (!targetGroup) continue;
+            for (const b of targetGroup.items) next.add(b.id);
           }
           return next;
         });
       } else {
-        handleToggleBulkSelect(item.id);
+        handleToggleBulkSelectGroup(group);
       }
-      lastClickedIdRef.current = item.id;
+      lastClickedGroupKeyRef.current = group.key;
       return;
     }
 
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       setBulkMode(true);
-      handleToggleBulkSelect(item.id);
-      lastClickedIdRef.current = item.id;
+      handleToggleBulkSelectGroup(group);
+      lastClickedGroupKeyRef.current = group.key;
       return;
     }
 
     if (bulkMode) {
-      handleToggleBulkSelect(item.id);
+      handleToggleBulkSelectGroup(group);
       setSelectedId(item.id);
-      lastClickedIdRef.current = item.id;
+      lastClickedGroupKeyRef.current = group.key;
       return;
     }
 
+    // 若当前有搜索词且只命中了该帖非主楼层，点开卡片时自动滚动到首个命中楼层
+    if (group.isMultiPost && searchMatchedIds && !searchMatchedIds.has(item.id)) {
+      const firstMatched = group.items.find((b) => searchMatchedIds.has(b.id));
+      if (firstMatched) {
+        pendingScrollFloorIdRef.current = firstMatched.id;
+      }
+    }
     setSelectedId(item.id);
-    lastClickedIdRef.current = item.id;
+    lastClickedGroupKeyRef.current = group.key;
   };
 
   const handleBulkSelectAllToggle = () => {
@@ -719,7 +875,11 @@ export function VaultFullPageApp() {
       });
       let markedRead = 0;
       if (settings.autoMarkReadOnOpen) {
-        const unreadIds = targets.filter((b) => b.readStatus === 'unread').map((b) => b.id);
+        const targetTopics = new Set(targets.map((b) => b.topicId));
+        const unreadSource = effectiveGroupByTopic
+          ? visibleSelectedBookmarks.filter((b) => targetTopics.has(b.topicId))
+          : targets;
+        const unreadIds = unreadSource.filter((b) => b.readStatus === 'unread').map((b) => b.id);
         if (unreadIds.length > 0) {
           markedRead = await updateBookmarksReadStatusBatch(unreadIds, 'read');
           if (!selectedFolderId && smartView === 'unread') {
@@ -731,8 +891,12 @@ export function VaultFullPageApp() {
           }
         }
       }
-      const readSuffix = markedRead > 0 ? `，并将 ${markedRead} 篇标为已读` : '';
-      flash(`已在后台打开 ${res.opened} 篇原帖${readSuffix}`);
+      const dedupeSuffix =
+        effectiveGroupByTopic && targets.length < visibleSelectedBookmarks.length
+          ? '（同帖已自动去重）'
+          : '';
+      const readSuffix = markedRead > 0 ? `，并将 ${markedRead} 条标为已读` : '';
+      flash(`已在后台打开 ${res.opened} 篇原帖${dedupeSuffix}${readSuffix}`);
     } finally {
       setBulkBusy(false);
     }
@@ -803,9 +967,9 @@ export function VaultFullPageApp() {
         bookmarkIds: visibleSelectedIds,
         mode: 'review',
       });
-      const count = res.queued || visibleSelectedIds.length;
+      const count = res.queued;
       exitBulkMode();
-      flash(`已将所选 ${count} 篇加入 AI 审核队列`);
+      flash(count ? `已将所选 ${count} 篇加入 AI 审核队列` : '所选收藏已在队列中');
     } finally {
       setBulkBusy(false);
     }
@@ -937,6 +1101,12 @@ export function VaultFullPageApp() {
     flash(next.showSnapshotImages ? '已开启在线图片渲染' : '已切换为无图极速模式');
   };
 
+  const toggleGroupByTopic = async () => {
+    const next = await patchSettings({ groupByTopic: !settings.groupByTopic });
+    setSettings(next);
+    flash(next.groupByTopic ? '已切换为按原帖合并楼层' : '已切换为按楼层平铺展示');
+  };
+
   const handleCreateFolder = async () => {
     const trimmed = newFolderName.trim();
     if (!trimmed) return;
@@ -953,9 +1123,26 @@ export function VaultFullPageApp() {
     flash(`已删除分类「${name}」，其下收藏已移回待整理`);
   };
 
-  const handleChangeFolder = async (bookmark: BookmarkRecord, folderId: string) => {
-    await vaultDb.bookmarks.update(bookmark.id, { folderId, updatedAt: Date.now() });
+  const handleChangeGroupFolder = async (group: TopicBookmarkGroup, folderId: string) => {
+    const folderName = foldersMap.get(folderId)?.name ?? folderId;
+    if (group.isMultiPost) {
+      await moveBookmarksFolderBatch(
+        group.items.map((b) => b.id),
+        folderId,
+      );
+      flash(`已将该帖 ${group.items.length} 个楼层移至「${folderName}」`);
+      return;
+    }
+    await vaultDb.bookmarks.update(group.primary.id, { folderId, updatedAt: Date.now() });
     flash('已更新分类');
+  };
+
+  const handleUnifyTopicToFolder = async (topicId: number, folderId: string) => {
+    const moved = await unifyTopicBookmarksFolder(topicId, folderId);
+    const folderName = foldersMap.get(folderId)?.name ?? folderId;
+    if (moved > 0) {
+      flash(`已将该帖其余 ${moved} 个楼层统一归入「${folderName}」`);
+    }
   };
 
   const handleAddTag = async (bookmark: BookmarkRecord) => {
@@ -976,38 +1163,54 @@ export function VaultFullPageApp() {
     }
   };
 
-  const handleRemoveTag = async (bookmark: BookmarkRecord, tagToRemove: string) => {
-    const nextTags = bookmark.tags.filter((t) => t !== tagToRemove);
-    await vaultDb.bookmarks.update(bookmark.id, { tags: nextTags, updatedAt: Date.now() });
+  const handleRemoveGroupTag = async (group: TopicBookmarkGroup, tagToRemove: string) => {
+    if (group.isMultiPost) {
+      await updateBookmarksTagsBatch(
+        group.items.map((b) => b.id),
+        { removeTags: [tagToRemove] },
+      );
+      return;
+    }
+    const nextTags = group.primary.tags.filter((t) => t !== tagToRemove);
+    await vaultDb.bookmarks.update(group.primary.id, { tags: nextTags, updatedAt: Date.now() });
   };
 
-  const handleToggleRead = async (bookmark: BookmarkRecord) => {
-    const next = bookmark.readStatus === 'read' ? 'unread' : 'read';
+  const handleToggleGroupRead = async (group: TopicBookmarkGroup) => {
+    const next: ReadStatus = group.hasUnread ? 'read' : 'unread';
+    const ids = group.items.map((b) => b.id);
     if (!selectedFolderId && smartView === 'unread') {
       setSessionReadIds((prev) => {
         const copy = new Set(prev);
-        if (next === 'read') {
-          copy.add(bookmark.id);
-        } else {
-          copy.delete(bookmark.id);
+        for (const id of ids) {
+          if (next === 'read') {
+            copy.add(id);
+          } else {
+            copy.delete(id);
+          }
         }
         return copy;
       });
     }
-    await updateBookmarkReadStatus(bookmark.id, next);
+    await updateBookmarksReadStatusBatch(ids, next);
   };
 
-  const handleOpenOriginalPost = (bookmark: BookmarkRecord) => {
-    if (!settings.autoMarkReadOnOpen || bookmark.readStatus !== 'unread') return;
-    if (!selectedFolderId && smartView === 'unread') {
-      setSessionReadIds((prev) => {
-        const copy = new Set(prev);
-        copy.add(bookmark.id);
-        return copy;
-      });
-    }
-    void updateBookmarkReadStatus(bookmark.id, 'read');
-  };
+  const handleOpenOriginalPost = useCallback(
+    (bookmark: BookmarkRecord, group?: TopicBookmarkGroup) => {
+      if (!settings.autoMarkReadOnOpen) return;
+      const targets = group ? group.items : [bookmark];
+      const unreadIds = targets.filter((b) => b.readStatus === 'unread').map((b) => b.id);
+      if (unreadIds.length === 0) return;
+      if (!selectedFolderId && smartView === 'unread') {
+        setSessionReadIds((prev) => {
+          const copy = new Set(prev);
+          for (const id of unreadIds) copy.add(id);
+          return copy;
+        });
+      }
+      void updateBookmarksReadStatusBatch(unreadIds, 'read');
+    },
+    [settings.autoMarkReadOnOpen, selectedFolderId, smartView],
+  );
 
   const handleMarkAllRead = async () => {
     const targetIds = filteredBookmarks.filter((b) => b.readStatus === 'unread').map((b) => b.id);
@@ -1065,17 +1268,47 @@ export function VaultFullPageApp() {
       bookmarkIds: inboxClassifiableIds,
       mode: 'review',
     });
-    flash(`已将 ${res.queued || inboxClassifiableIds.length} 条待整理加入 AI 审核队列`);
+    flash(res.queued ? `已将 ${res.queued} 条待整理加入 AI 审核队列` : '所选收藏已在队列中');
   };
 
-  const handleToggleStar = async (bookmark: BookmarkRecord) => {
-    const next = await toggleBookmarkStar(bookmark.id);
-    flash(next ? '已加入星标精选' : '已取消星标');
-  };
+  const handleToggleStar = useCallback(
+    async (bookmark: BookmarkRecord) => {
+      const next = await toggleBookmarkStar(bookmark.id);
+      flash(next ? '已加入星标精选' : '已取消星标');
+    },
+    [flash],
+  );
+
+  const handleToggleGroupStar = useCallback(
+    async (group: TopicBookmarkGroup) => {
+      if (!group.isMultiPost) {
+        await handleToggleStar(group.primary);
+        return;
+      }
+      if (group.hasStarred) {
+        const starredIds = group.items.filter((b) => b.starred).map((b) => b.id);
+        await updateBookmarksStarBatch(starredIds, false);
+        flash('已取消本帖星标');
+      } else {
+        await toggleBookmarkStar(group.primary.id);
+        flash('已加入星标精选');
+      }
+    },
+    [flash, handleToggleStar],
+  );
 
   const handleReclassify = async (bookmarkId: string) => {
-    await sendMessage('enqueueAiClassify', { bookmarkIds: [bookmarkId], mode: 'auto' });
-    flash('已加入 AI 分类队列');
+    const { queued } = await sendMessage('enqueueAiClassify', {
+      bookmarkIds: [bookmarkId],
+      mode: 'auto',
+    });
+    flash(queued ? '已加入 AI 分类队列' : '已在 AI 队列中');
+  };
+
+  const handleReclassifyGroup = async (group: TopicBookmarkGroup) => {
+    const ids = group.items.map((b) => b.id);
+    const { queued } = await sendMessage('enqueueAiClassify', { bookmarkIds: ids, mode: 'auto' });
+    flash(queued ? `已将本帖 ${queued} 个楼层加入 AI 分类队列` : '已在 AI 队列中');
   };
 
   const handleApproveInlineSuggestion = async (bookmark: BookmarkRecord) => {
@@ -1086,8 +1319,27 @@ export function VaultFullPageApp() {
     flash('已采纳 AI 分类建议');
   };
 
-  const handleSoftDeleteBookmark = (bookmarkId: string) => {
-    scheduleDelete(bookmarkId);
+  const handleSoftDeleteGroup = (group: TopicBookmarkGroup) => {
+    pendingDeleteTargetsRef.current.set(
+      group.key,
+      group.items.map((b) => b.id),
+    );
+    scheduleDelete(group.key);
+  };
+
+  const handleCancelGroupDelete = (groupKey: string) => {
+    pendingDeleteTargetsRef.current.delete(groupKey);
+    cancelDelete(groupKey);
+  };
+
+  const handleDeleteSingleFloor = async (floor: BookmarkRecord) => {
+    await softDeleteBookmark(floor.id);
+    flash(`已将 ${buildFloorLabel(floor.postNumber)} 移入回收站`, [floor.id]);
+  };
+
+  const handleSaveFloorNote = async (floorId: string, note: string) => {
+    await updateBookmarkNote(floorId, note);
+    flash('已保存楼层批注');
   };
 
   const handleRestoreBookmark = async (bookmarkId: string) => {
@@ -1240,6 +1492,28 @@ export function VaultFullPageApp() {
     container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
   };
 
+  const handleJumpToFloor = useCallback((floorId: string) => {
+    const container = readerScrollRef.current;
+    const target = document.getElementById(`dokeep-floor-${floorId}`);
+    if (!container || !target) return;
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const nextTop = container.scrollTop + (targetRect.top - containerRect.top) - 56;
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+  }, []);
+
+  // 通过 Hash 跳指定楼层或搜索命中非主楼层时，快照加载完自动平滑滚动到目标楼层
+  useEffect(() => {
+    const targetFloorId = pendingScrollFloorIdRef.current;
+    if (!targetFloorId || snapshotLoading || !activeGroup?.isMultiPost) return;
+    if (!activeGroup.items.some((b) => b.id === targetFloorId)) return;
+    pendingScrollFloorIdRef.current = null;
+    if (targetFloorId === activeGroup.primary.id) return;
+    requestAnimationFrame(() => {
+      handleJumpToFloor(targetFloorId);
+    });
+  }, [activeGroup, snapshotLoading, handleJumpToFloor]);
+
   const persistNoteNow = useCallback(async (bookmarkId: string, value: string) => {
     if (noteDebounceRef.current !== null) {
       clearTimeout(noteDebounceRef.current);
@@ -1315,59 +1589,52 @@ export function VaultFullPageApp() {
       }
 
       if (lower === 'j' || e.key === 'ArrowDown') {
-        if (filteredBookmarks.length === 0) return;
+        if (displayGroups.length === 0) return;
         e.preventDefault();
-        const idx = activeBookmark
-          ? filteredBookmarks.findIndex((b) => b.id === activeBookmark.id)
-          : -1;
-        const nextIdx = Math.min(filteredBookmarks.length - 1, idx + 1);
-        const nextItem = filteredBookmarks[nextIdx];
-        if (nextItem) {
-          setSelectedId(nextItem.id);
+        const idx = activeGroup ? displayGroups.findIndex((g) => g.key === activeGroup.key) : -1;
+        const nextIdx = Math.min(displayGroups.length - 1, idx + 1);
+        const nextGroup = displayGroups[nextIdx];
+        if (nextGroup) {
+          setSelectedId(nextGroup.primary.id);
           virtualizer.scrollToIndex(nextIdx, { align: 'auto' });
         }
         return;
       }
 
       if (lower === 'k' || e.key === 'ArrowUp') {
-        if (filteredBookmarks.length === 0) return;
+        if (displayGroups.length === 0) return;
         e.preventDefault();
-        const idx = activeBookmark
-          ? filteredBookmarks.findIndex((b) => b.id === activeBookmark.id)
-          : 0;
+        const idx = activeGroup ? displayGroups.findIndex((g) => g.key === activeGroup.key) : 0;
         const prevIdx = Math.max(0, idx - 1);
-        const prevItem = filteredBookmarks[prevIdx];
-        if (prevItem) {
-          setSelectedId(prevItem.id);
+        const prevGroup = displayGroups[prevIdx];
+        if (prevGroup) {
+          setSelectedId(prevGroup.primary.id);
           virtualizer.scrollToIndex(prevIdx, { align: 'auto' });
         }
         return;
       }
 
-      if (!activeBookmark || isTrashView) return;
+      if (!activeGroup || !activeBookmark || isTrashView) return;
 
       if (lower === 's') {
         e.preventDefault();
-        void toggleBookmarkStar(activeBookmark.id).then((next) =>
-          flash(next ? '已加入星标精选' : '已取消星标'),
-        );
+        void handleToggleGroupStar(activeGroup);
         return;
       }
 
       if (lower === 'r') {
         e.preventDefault();
-        const nextStatus: ReadStatus = activeBookmark.readStatus === 'read' ? 'unread' : 'read';
-        void updateBookmarkReadStatus(activeBookmark.id, nextStatus).then(() =>
-          flash(nextStatus === 'read' ? '已标记为已读' : '已标记为未读'),
-        );
+        const nextStatus: ReadStatus = activeGroup.hasUnread ? 'read' : 'unread';
+        void updateBookmarksReadStatusBatch(
+          activeGroup.items.map((b) => b.id),
+          nextStatus,
+        ).then(() => flash(nextStatus === 'read' ? '已标记为已读' : '已标记为未读'));
         return;
       }
 
       if (lower === 'o') {
         e.preventDefault();
-        if (settings.autoMarkReadOnOpen && activeBookmark.readStatus === 'unread') {
-          void updateBookmarkReadStatus(activeBookmark.id, 'read');
-        }
+        handleOpenOriginalPost(activeBookmark, activeGroup);
         window.open(activeBookmark.url, '_blank', 'noopener,noreferrer');
       }
     };
@@ -1381,10 +1648,12 @@ export function VaultFullPageApp() {
     readerMoreOpen,
     tocOpen,
     focusMode,
+    activeGroup,
     activeBookmark,
-    filteredBookmarks,
+    displayGroups,
     isTrashView,
-    settings.autoMarkReadOnOpen,
+    handleOpenOriginalPost,
+    handleToggleGroupStar,
     virtualizer,
     flash,
   ]);
@@ -1789,7 +2058,9 @@ export function VaultFullPageApp() {
                 className="flex items-center justify-between gap-2 rounded-lg bg-teal-50/90 px-2.5 py-1.5 text-[11px] dark:bg-teal-500/15"
               >
                 <span className="font-semibold text-teal-800 dark:text-teal-200">
-                  已选 {visibleSelectedBookmarks.length} / {filteredBookmarks.length}
+                  {displayGroups.length < filteredBookmarks.length
+                    ? `已选 ${visibleSelectedGroupCount} / ${displayGroups.length} 帖（${visibleSelectedBookmarks.length} 条）`
+                    : `已选 ${visibleSelectedBookmarks.length} / ${filteredBookmarks.length}`}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -1839,9 +2110,49 @@ export function VaultFullPageApp() {
                       回收站
                     </span>
                   )}
-                  <span>共 {filteredBookmarks.length} 篇</span>
+                  <span>
+                    {displayGroups.length < filteredBookmarks.length
+                      ? `共 ${displayGroups.length} 帖 · ${filteredBookmarks.length} 条`
+                      : `共 ${filteredBookmarks.length} 篇`}
+                  </span>
                 </span>
                 <div className="flex items-center gap-1.5">
+                  {!isTrashView && (
+                    <button
+                      type="button"
+                      data-testid="vault-group-toggle"
+                      data-grouped={settings.groupByTopic ? 'true' : 'false'}
+                      aria-label={
+                        settings.groupByTopic
+                          ? '当前按原帖合并同帖多楼层，点击切为按楼层平铺'
+                          : '当前按单楼层平铺展示，点击切为按原帖合并'
+                      }
+                      title={
+                        settings.groupByTopic
+                          ? '按原帖合并中（点击切为按楼层平铺）'
+                          : '按楼层平铺中（点击切为按原帖合并）'
+                      }
+                      onClick={() => void toggleGroupByTopic()}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition cursor-pointer',
+                        settings.groupByTopic
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                          : 'border-slate-200 text-slate-600 hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300',
+                      )}
+                    >
+                      {settings.groupByTopic ? (
+                        <>
+                          <Layers className="h-3 w-3" />
+                          按帖
+                        </>
+                      ) : (
+                        <>
+                          <List className="h-3 w-3" />
+                          平铺
+                        </>
+                      )}
+                    </button>
+                  )}
                   {filteredBookmarks.length > 0 && (
                     <button
                       type="button"
@@ -1893,6 +2204,33 @@ export function VaultFullPageApp() {
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* 后台 AI 并发整理实时进度提示条 */}
+            {!isTrashView && aiProgressStats.total > 0 && (
+              <div
+                data-testid="ai-queue-progress-bar"
+                className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-indigo-50/75 px-2.5 py-1.5 text-[11px] text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/12 dark:text-indigo-200"
+              >
+                <span className="flex min-w-0 items-center gap-1.5 truncate">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 animate-pulse text-indigo-500 dark:text-indigo-300" />
+                  <span className="truncate">
+                    AI 整理中（进行 {aiProgressStats.processing} · 剩余 {aiProgressStats.total} 篇）
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  data-testid="ai-queue-resume-btn"
+                  title="立即唤醒后台队列继续处理"
+                  onClick={() => {
+                    void sendMessage('processAiQueue', undefined);
+                    flash('已唤醒后台 AI 整理队列');
+                  }}
+                  className="shrink-0 font-medium text-indigo-700 hover:underline dark:text-indigo-300 cursor-pointer"
+                >
+                  续跑
+                </button>
               </div>
             )}
 
@@ -2084,7 +2422,7 @@ export function VaultFullPageApp() {
 
           {/* 虚拟滚动列表 */}
           <div ref={listParentRef} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
-            {filteredBookmarks.length === 0 ? (
+            {displayGroups.length === 0 ? (
               !selectedFolderId && smartView === 'starred' ? (
                 <EmptyState
                   compact
@@ -2115,14 +2453,25 @@ export function VaultFullPageApp() {
                 }}
               >
                 {virtualizer.getVirtualItems().map((row) => {
-                  const item = filteredBookmarks[row.index];
-                  if (!item) return null;
-                  const isSelected = activeBookmark?.id === item.id;
-                  const isBulkChecked = bulkMode && bulkSelectedIds.has(item.id);
+                  const group = displayGroups[row.index];
+                  if (!group) return null;
+                  const item = group.primary;
+                  const isSelected = activeGroup?.key === group.key;
+                  const isBulkChecked =
+                    bulkMode && group.items.every((b) => bulkSelectedIds.has(b.id));
                   const folder = foldersMap.get(item.folderId);
-                  const visibleItemTags = item.tags.slice(0, 3);
-                  const extraItemTagCount = Math.max(0, item.tags.length - visibleItemTags.length);
-                  const isPendingDelete = !isTrashView && pendingDeleteIds.has(item.id);
+                  const visibleItemTags = group.mergedTags.slice(0, 3);
+                  const extraItemTagCount = Math.max(
+                    0,
+                    group.mergedTags.length - visibleItemTags.length,
+                  );
+                  const isPendingDelete = !isTrashView && pendingDeleteKeys.has(group.key);
+                  const floorsBrief = group.isMultiPost ? formatGroupFloorsBrief(group.items) : '';
+                  const matchedFloors =
+                    group.isMultiPost && searchMatchedIds
+                      ? group.items.filter((b) => searchMatchedIds.has(b.id))
+                      : [];
+                  const isGroupRead = !group.hasUnread;
 
                   return (
                     <div
@@ -2141,13 +2490,16 @@ export function VaultFullPageApp() {
                       {isPendingDelete ? (
                         <PendingDeleteCard
                           title={item.title}
+                          count={group.items.length}
                           durationMs={deleteDelayMs}
-                          onUndo={() => cancelDelete(item.id)}
-                          onCommitNow={() => commitDelete(item.id)}
+                          onUndo={() => handleCancelGroupDelete(group.key)}
+                          onCommitNow={() => commitDelete(group.key)}
                         />
                       ) : (
                         <div
                           data-testid="vault-list-item"
+                          data-topic-id={group.topicId}
+                          data-floor-count={group.items.length}
                           data-bulk-checked={isBulkChecked ? 'true' : 'false'}
                           className={cn(
                             'group relative overflow-hidden rounded-xl border transition-colors duration-120 ease-out',
@@ -2175,7 +2527,7 @@ export function VaultFullPageApp() {
 
                           <button
                             type="button"
-                            onClick={(e) => handleCardSelectClick(e, item)}
+                            onClick={(e) => handleCardSelectClick(e, group)}
                             className={cn(
                               'flex w-full items-start gap-2.5 p-3 text-left cursor-pointer',
                               !bulkMode && 'pr-14',
@@ -2211,17 +2563,47 @@ export function VaultFullPageApp() {
                                       ? isTrashView
                                         ? 'text-rose-600 dark:text-rose-300'
                                         : 'text-[var(--accent-text)]'
-                                      : item.readStatus === 'read'
+                                      : isGroupRead
                                         ? 'text-[var(--text-secondary)]'
                                         : 'text-[var(--text-primary)]',
                                   )}
                                 >
                                   {item.title}
                                 </span>
-                                {item.postNumber > 1 && (
-                                  <Badge tone="indigo">#{item.postNumber}</Badge>
+                                {group.isMultiPost ? (
+                                  <span
+                                    data-testid="vault-group-floor-badge"
+                                    title={`已合并同帖 ${group.items.length} 个楼层：${floorsBrief}`}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-text)]"
+                                  >
+                                    <Layers className="h-3 w-3" />
+                                    {group.items.length}楼
+                                  </span>
+                                ) : (
+                                  item.postNumber > 1 && (
+                                    <Badge tone="indigo">#{item.postNumber}</Badge>
+                                  )
                                 )}
                               </div>
+
+                              {group.isMultiPost && (
+                                <div
+                                  data-testid="vault-group-floors-brief"
+                                  className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--accent-text)] opacity-85"
+                                >
+                                  <span className="truncate">{floorsBrief}</span>
+                                  {matchedFloors.length > 0 &&
+                                    matchedFloors.length < group.items.length && (
+                                      <span className="rounded bg-[var(--accent-soft)] px-1 py-0.2 text-[10px]">
+                                        命中{' '}
+                                        {matchedFloors
+                                          .slice(0, 2)
+                                          .map((b) => buildFloorLabel(b.postNumber))
+                                          .join('·')}
+                                      </span>
+                                    )}
+                                </div>
+                              )}
 
                               {item.summary && (
                                 <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
@@ -2244,17 +2626,15 @@ export function VaultFullPageApp() {
                                       )}
                                     </Badge>
                                   )}
-                                  {!isTrashView && item.aiStatus === 'review' && (
+                                  {!isTrashView && group.hasReview && (
                                     <Badge tone="indigo">待审核</Badge>
                                   )}
-                                  {!isTrashView && item.aliveStatus === 'deleted' && (
+                                  {!isTrashView && group.hasDeletedAlive && (
                                     <Badge tone="rose">404</Badge>
                                   )}
-                                  {!selectedFolderId &&
-                                    smartView === 'unread' &&
-                                    item.readStatus === 'read' && (
-                                      <Badge tone="emerald">已读</Badge>
-                                    )}
+                                  {!selectedFolderId && smartView === 'unread' && isGroupRead && (
+                                    <Badge tone="emerald">已读</Badge>
+                                  )}
                                   {visibleItemTags.length > 0
                                     ? visibleItemTags.map((tag) => (
                                         <span
@@ -2264,7 +2644,7 @@ export function VaultFullPageApp() {
                                           #{tag}
                                         </span>
                                       ))
-                                    : item.discourseTags.slice(0, 3).map((tag) => (
+                                    : group.mergedDiscourseTags.slice(0, 3).map((tag) => (
                                         <span
                                           key={`orig-${tag}`}
                                           data-testid="vault-discourse-fallback-tag"
@@ -2286,23 +2666,23 @@ export function VaultFullPageApp() {
                                     isTrashView && item.deletedAt
                                       ? `删除于 ${new Date(item.deletedAt).toLocaleString('zh-CN')}`
                                       : sortBy === 'postCreatedAt'
-                                        ? item.postCreatedAt
-                                          ? `发帖于 ${new Date(item.postCreatedAt).toLocaleString('zh-CN')}`
+                                        ? group.earliestPostCreatedAt
+                                          ? `发帖于 ${new Date(group.earliestPostCreatedAt).toLocaleString('zh-CN')}`
                                           : '暂未获取原帖发帖时间，回退按收藏时间展示'
                                         : sortBy === 'updatedAt'
-                                          ? `更新于 ${new Date(item.updatedAt).toLocaleString('zh-CN')}`
-                                          : `收藏于 ${new Date(item.createdAt).toLocaleString('zh-CN')}`
+                                          ? `更新于 ${new Date(group.latestUpdatedAt).toLocaleString('zh-CN')}`
+                                          : `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')}`
                                   }
                                 >
                                   {isTrashView && item.deletedAt
                                     ? `删于 ${formatRelativeTime(item.deletedAt)}`
                                     : sortBy === 'postCreatedAt'
-                                      ? item.postCreatedAt
-                                        ? `发于 ${formatRelativeTime(item.postCreatedAt)}`
-                                        : `藏于 ${formatRelativeTime(item.createdAt)}`
+                                      ? group.earliestPostCreatedAt
+                                        ? `发于 ${formatRelativeTime(group.earliestPostCreatedAt)}`
+                                        : `藏于 ${formatRelativeTime(group.latestCreatedAt)}`
                                       : sortBy === 'updatedAt'
-                                        ? `更于 ${formatRelativeTime(item.updatedAt)}`
-                                        : formatRelativeTime(item.createdAt)}
+                                        ? `更于 ${formatRelativeTime(group.latestUpdatedAt)}`
+                                        : formatRelativeTime(group.latestCreatedAt)}
                                 </span>
                               </div>
                             </div>
@@ -2345,16 +2725,16 @@ export function VaultFullPageApp() {
                                   <button
                                     type="button"
                                     data-testid="vault-item-star-btn"
-                                    data-starred={item.starred ? 'true' : 'false'}
-                                    aria-label={item.starred ? '取消星标' : '加星标'}
-                                    title={item.starred ? '取消星标' : '加入星标精选'}
+                                    data-starred={group.hasStarred ? 'true' : 'false'}
+                                    aria-label={group.hasStarred ? '取消星标' : '加星标'}
+                                    title={group.hasStarred ? '取消星标' : '加入星标精选'}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      void handleToggleStar(item);
+                                      void handleToggleGroupStar(group);
                                     }}
                                     className={cn(
                                       'rounded-lg p-1 transition-all duration-120 cursor-pointer',
-                                      item.starred
+                                      group.hasStarred
                                         ? 'text-amber-500 hover:bg-amber-500/12'
                                         : cn(
                                             'text-[var(--text-muted)] hover:bg-slate-200/60 hover:text-amber-500 dark:hover:bg-white/[0.06]',
@@ -2367,7 +2747,7 @@ export function VaultFullPageApp() {
                                     <Star
                                       className={cn(
                                         'h-3.5 w-3.5',
-                                        item.starred && 'fill-amber-400 text-amber-500',
+                                        group.hasStarred && 'fill-amber-400 text-amber-500',
                                       )}
                                     />
                                   </button>
@@ -2375,10 +2755,14 @@ export function VaultFullPageApp() {
                                     type="button"
                                     data-testid="vault-item-delete-btn"
                                     aria-label="移入回收站"
-                                    title="移入回收站"
+                                    title={
+                                      group.isMultiPost
+                                        ? `将本帖 ${group.items.length} 个楼层移入回收站`
+                                        : '移入回收站'
+                                    }
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      handleSoftDeleteBookmark(item.id);
+                                      handleSoftDeleteGroup(group);
                                     }}
                                     className={cn(
                                       'rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer',
@@ -2410,6 +2794,7 @@ export function VaultFullPageApp() {
               folders={folders}
               topTags={topTags.map(([tag]) => tag)}
               busy={bulkBusy}
+              dedupeOpenByTopic={effectiveGroupByTopic}
               onOpenOriginals={handleBulkOpenOriginals}
               onMoveFolder={handleBulkMoveFolder}
               onAddTags={handleBulkAddTags}
@@ -2428,7 +2813,7 @@ export function VaultFullPageApp() {
 
       {/* 3. 右侧宽屏精读主区（阅读高光层 --bg-surface） */}
       <main className="relative flex min-w-0 flex-1 flex-col bg-[var(--bg-surface)]">
-        {!activeBookmark ? (
+        {!activeGroup || !activeBookmark ? (
           <div className="flex flex-1 items-center justify-center">
             <EmptyState
               icon={<BookOpen className="h-6 w-6" />}
@@ -2494,7 +2879,7 @@ export function VaultFullPageApp() {
                     <select
                       aria-label="修改当前帖子所属分类"
                       value={activeBookmark.folderId}
-                      onChange={(e) => void handleChangeFolder(activeBookmark, e.target.value)}
+                      onChange={(e) => void handleChangeGroupFolder(activeGroup, e.target.value)}
                       className="h-7 max-w-[160px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 text-xs font-medium text-[var(--text-primary)]"
                     >
                       {folders.map((f) => (
@@ -2508,21 +2893,21 @@ export function VaultFullPageApp() {
 
                     <Button
                       data-testid="reader-star-btn"
-                      data-starred={activeBookmark.starred ? 'true' : 'false'}
+                      data-starred={activeGroup.hasStarred ? 'true' : 'false'}
                       variant="ghost"
                       size="icon"
-                      aria-label={activeBookmark.starred ? '取消星标' : '加星标'}
-                      title={activeBookmark.starred ? '取消星标 (S)' : '加入星标精选 (S)'}
-                      onClick={() => void handleToggleStar(activeBookmark)}
+                      aria-label={activeGroup.hasStarred ? '取消星标' : '加星标'}
+                      title={activeGroup.hasStarred ? '取消星标 (S)' : '加入星标精选 (S)'}
+                      onClick={() => void handleToggleGroupStar(activeGroup)}
                       className={cn(
-                        activeBookmark.starred &&
+                        activeGroup.hasStarred &&
                           'bg-amber-500/12 text-amber-600 hover:bg-amber-500/20 dark:text-amber-300',
                       )}
                     >
                       <Star
                         className={cn(
                           'h-3.5 w-3.5',
-                          activeBookmark.starred && 'fill-amber-400 text-amber-500',
+                          activeGroup.hasStarred && 'fill-amber-400 text-amber-500',
                         )}
                       />
                     </Button>
@@ -2531,19 +2916,14 @@ export function VaultFullPageApp() {
                       data-testid="reader-read-btn"
                       variant="ghost"
                       size="icon"
-                      aria-label={activeBookmark.readStatus === 'read' ? '标为未读' : '标记已读'}
-                      title={
-                        activeBookmark.readStatus === 'read'
-                          ? '已读 · 点击改未读 (R)'
-                          : '标记已读 (R)'
-                      }
-                      onClick={() => void handleToggleRead(activeBookmark)}
+                      aria-label={!activeGroup.hasUnread ? '标为未读' : '标记已读'}
+                      title={!activeGroup.hasUnread ? '已读 · 点击改未读 (R)' : '标记已读 (R)'}
+                      onClick={() => void handleToggleGroupRead(activeGroup)}
                       className={cn(
-                        activeBookmark.readStatus === 'read' &&
-                          'text-emerald-600 dark:text-emerald-400',
+                        !activeGroup.hasUnread && 'text-emerald-600 dark:text-emerald-400',
                       )}
                     >
-                      {activeBookmark.readStatus === 'read' ? (
+                      {!activeGroup.hasUnread ? (
                         <CheckCircle2 className="h-3.5 w-3.5" />
                       ) : (
                         <Circle className="h-3.5 w-3.5" />
@@ -2584,11 +2964,11 @@ export function VaultFullPageApp() {
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                {!isTrashView && pendingDeleteIds.has(activeBookmark.id) && (
+                {!isTrashView && pendingDeleteKeys.has(activeGroup.key) && (
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => cancelDelete(activeBookmark.id)}
+                    onClick={() => handleCancelGroupDelete(activeGroup.key)}
                     className="border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
@@ -2601,7 +2981,7 @@ export function VaultFullPageApp() {
                   target="_blank"
                   rel="noopener noreferrer"
                   title="打开原帖 (O)"
-                  onClick={() => handleOpenOriginalPost(activeBookmark)}
+                  onClick={() => handleOpenOriginalPost(activeBookmark, activeGroup)}
                   className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-2xs transition-all duration-120 ease-out active:scale-[0.97] hover:bg-[var(--accent-hover)]"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
@@ -2677,13 +3057,17 @@ export function VaultFullPageApp() {
                             role="menuitem"
                             data-testid="reader-reclassify-btn"
                             onClick={() => {
-                              void handleReclassify(activeBookmark.id);
+                              void handleReclassifyGroup(activeGroup);
                               setReaderMoreOpen(false);
                             }}
                             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-surface-hover)] cursor-pointer"
                           >
                             <RefreshCw className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                            <span>重新 AI 分类</span>
+                            <span>
+                              {activeGroup.isMultiPost
+                                ? `重新 AI 分类 (${activeGroup.items.length} 楼)`
+                                : '重新 AI 分类'}
+                            </span>
                           </button>
 
                           <div className="my-1 h-px bg-[var(--border-subtle)]" />
@@ -2693,13 +3077,17 @@ export function VaultFullPageApp() {
                             role="menuitem"
                             data-testid="reader-trash-btn"
                             onClick={() => {
-                              handleSoftDeleteBookmark(activeBookmark.id);
+                              handleSoftDeleteGroup(activeGroup);
                               setReaderMoreOpen(false);
                             }}
                             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 transition-colors duration-120 hover:bg-rose-500/10 dark:text-rose-400 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
-                            <span>移入回收站</span>
+                            <span>
+                              {activeGroup.isMultiPost
+                                ? `整帖移入回收站 (${activeGroup.items.length} 楼)`
+                                : '移入回收站'}
+                            </span>
                           </button>
                         </>
                       )}
@@ -2766,8 +3154,15 @@ export function VaultFullPageApp() {
                 {/* 标题与元信息 */}
                 <div className="space-y-3 border-b border-[var(--border-subtle)] pb-5">
                   <div className="flex flex-wrap items-center gap-2">
-                    {activeBookmark.postNumber > 1 && (
-                      <Badge tone="indigo">第 #{activeBookmark.postNumber} 楼回复</Badge>
+                    {activeGroup.isMultiPost ? (
+                      <Badge tone="teal">
+                        <Layers className="h-3 w-3" />
+                        已合并 {activeGroup.items.length} 个收藏楼层
+                      </Badge>
+                    ) : (
+                      activeBookmark.postNumber > 1 && (
+                        <Badge tone="indigo">第 #{activeBookmark.postNumber} 楼回复</Badge>
+                      )
                     )}
                     {activeBookmark.contentType !== 'other' && (
                       <Badge tone="neutral">
@@ -2780,15 +3175,13 @@ export function VaultFullPageApp() {
                         限时内容
                       </Badge>
                     )}
-                    {activeBookmark.aliveStatus === 'deleted' && (
+                    {activeGroup.hasDeletedAlive && (
                       <Badge tone="rose">
                         <AlertTriangle className="h-3 w-3" />
                         原帖已 404（离线快照保护中）
                       </Badge>
                     )}
-                    {activeBookmark.aliveStatus === 'forbidden' && (
-                      <Badge tone="amber">原帖无权限访问</Badge>
-                    )}
+                    {activeGroup.hasForbiddenAlive && <Badge tone="amber">原帖无权限访问</Badge>}
                   </div>
 
                   <h1 className="text-2xl font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
@@ -2800,23 +3193,70 @@ export function VaultFullPageApp() {
                     {activeBookmark.discourseCategory && (
                       <span>原板块：{activeBookmark.discourseCategory}</span>
                     )}
-                    {activeBookmark.postCreatedAt && (
+                    {activeGroup.earliestPostCreatedAt && (
                       <span
                         data-testid="reader-post-created-at"
-                        title={new Date(activeBookmark.postCreatedAt).toLocaleString('zh-CN')}
+                        title={new Date(activeGroup.earliestPostCreatedAt).toLocaleString('zh-CN')}
                       >
-                        发帖于 {formatShortDate(activeBookmark.postCreatedAt)}
+                        发帖于 {formatShortDate(activeGroup.earliestPostCreatedAt)}
                       </span>
                     )}
-                    <span>收藏于 {new Date(activeBookmark.createdAt).toLocaleString('zh-CN')}</span>
-                    {activeBookmark.hasSnapshot && (
+                    <span>
+                      收藏于 {new Date(activeGroup.latestCreatedAt).toLocaleString('zh-CN')}
+                    </span>
+                    {activeGroup.hasSnapshot && (
                       <span>
-                        快照 {formatBytes(activeBookmark.snapshotSizeBytes)} · 约 {estimatedMinutes}{' '}
+                        快照 {formatBytes(activeGroup.totalSnapshotBytes)} · 约 {estimatedMinutes}{' '}
                         分钟阅读
                       </span>
                     )}
                   </div>
                 </div>
+
+                {/* 同帖跨分类温和提示：帮助一键将历史拆散在多分类的同帖楼层归拢 */}
+                {otherFolderSiblings.length > 0 && selectedFolderId && (
+                  <div
+                    data-testid="reader-cross-folder-banner"
+                    className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200/80 bg-teal-50/70 px-3.5 py-2 text-xs text-teal-900 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200"
+                  >
+                    <span>
+                      该帖另有 <strong>{otherFolderSiblings.length}</strong>{' '}
+                      个收藏楼层位于其他分类（
+                      {Array.from(
+                        new Set(
+                          otherFolderSiblings.map(
+                            (b) => foldersMap.get(b.folderId)?.name ?? '待整理',
+                          ),
+                        ),
+                      ).join('、')}
+                      ）
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        data-testid="unify-topic-folder-btn"
+                        variant="primary"
+                        size="xs"
+                        onClick={() =>
+                          void handleUnifyTopicToFolder(activeGroup.topicId, selectedFolderId)
+                        }
+                      >
+                        全部归入当前分类
+                      </Button>
+                      <Button
+                        data-testid="view-all-topic-floors-btn"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => {
+                          setSelectedFolderId(null);
+                          setSmartView('all');
+                          setSelectedId(activeBookmark.id);
+                        }}
+                      >
+                        查看全部楼层
+                      </Button>
+                    </div>
+                  </div>
+                )}
 
                 {/* AI 摘要、待审核提示、外链与标签编辑卡片 */}
                 <div className="my-5 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
@@ -2849,7 +3289,7 @@ export function VaultFullPageApp() {
                   {/* 个人标签管理 */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Tag className="h-3.5 w-3.5 text-slate-400" />
-                    {activeBookmark.tags.map((tag) => (
+                    {activeGroup.mergedTags.map((tag) => (
                       <span
                         key={tag}
                         className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 text-xs text-slate-700 shadow-2xs ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700"
@@ -2858,7 +3298,7 @@ export function VaultFullPageApp() {
                         <button
                           type="button"
                           aria-label={`移除标签 ${tag}`}
-                          onClick={() => void handleRemoveTag(activeBookmark, tag)}
+                          onClick={() => void handleRemoveGroupTag(activeGroup, tag)}
                           className="text-slate-400 hover:text-rose-500 cursor-pointer"
                         >
                           <X className="h-3 w-3" />
@@ -2894,8 +3334,11 @@ export function VaultFullPageApp() {
 
                   {/* 可折叠区：原帖标签、提取外链与个人批注（默认折叠，点击展开，保持精读首屏清爽） */}
                   {(() => {
-                    const promotable = getPromotableDiscourseTags(activeBookmark);
-                    const linkCount = activeBookmark.extractedLinks.length;
+                    const promotable = getPromotableDiscourseTags({
+                      tags: activeGroup.mergedTags,
+                      discourseTags: activeGroup.mergedDiscourseTags,
+                    });
+                    const linkCount = activeGroup.mergedExtractedLinks.length;
                     const trimmedNote = noteDraft.trim();
                     const hasOnlyNote = promotable.length === 0 && linkCount === 0;
 
@@ -2980,7 +3423,7 @@ export function VaultFullPageApp() {
                             {/* 提取的高价值外链 */}
                             {linkCount > 0 && (
                               <div className="flex flex-wrap gap-2">
-                                {activeBookmark.extractedLinks.map((link) => (
+                                {activeGroup.mergedExtractedLinks.map((link) => (
                                   <a
                                     key={link.url}
                                     href={link.url}
@@ -3065,9 +3508,27 @@ export function VaultFullPageApp() {
                   })()}
                 </div>
 
-                {/* 离线正文快照主体 */}
+                {/* 离线正文快照主体（多楼层启用连读与楼层快速跳转，单楼层保持原汁精读） */}
                 <section className="pt-2">
-                  {snapshotLoading ? (
+                  {activeGroup.isMultiPost ? (
+                    <MultiFloorReader
+                      items={activeGroup.items}
+                      primaryId={activeBookmark.id}
+                      primarySummary={activeBookmark.summary}
+                      snapshotsById={groupSnapshots}
+                      loading={snapshotLoading}
+                      hideImages={!settings.showSnapshotImages}
+                      isTrashView={isTrashView}
+                      matchedIds={searchMatchedIds}
+                      onToggleFloorStar={handleToggleStar}
+                      onDeleteFloor={handleDeleteSingleFloor}
+                      onApproveFloorSuggestion={handleApproveInlineSuggestion}
+                      onReclassifyFloor={handleReclassify}
+                      onSaveFloorNote={handleSaveFloorNote}
+                      onOpenFloorOriginal={(floor) => handleOpenOriginalPost(floor)}
+                      onJumpFloor={handleJumpToFloor}
+                    />
+                  ) : snapshotLoading ? (
                     <SnapshotSkeleton />
                   ) : snapshotMd ? (
                     <MarkdownRenderer
@@ -3113,7 +3574,10 @@ export function VaultFullPageApp() {
         onOpenChange={setCommandOpen}
         bookmarks={bookmarks}
         folders={folders}
-        onSelectBookmark={(b) => setSelectedId(b.id)}
+        onSelectBookmark={(b) => {
+          pendingScrollFloorIdRef.current = b.id;
+          setSelectedId(b.id);
+        }}
         onSelectFolder={(folderId) => {
           setSelectedFolderId(folderId);
           setSessionReadIds(new Set());

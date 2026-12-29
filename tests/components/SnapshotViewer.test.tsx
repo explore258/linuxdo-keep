@@ -57,4 +57,29 @@ describe('SnapshotViewer 侧边栏快照阅读器', () => {
     expect(onDelete).toHaveBeenCalledWith('9001:1');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('传入同帖多个楼层 groupItems 时渲染楼层导航条并纵向连读各楼层正文', async () => {
+    const floor14: BookmarkRecord = {
+      ...sampleBookmark,
+      id: '9001:14',
+      postNumber: 14,
+      author: 'helper',
+      url: 'https://linux.do/t/topic/9001/14',
+    };
+
+    render(
+      <SnapshotViewer
+        bookmark={sampleBookmark}
+        groupItems={[floor14, sampleBookmark]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('snapshot-viewer-floor-section')).toHaveLength(2);
+    });
+    expect(screen.getByText(/离线快照 · 2楼/)).toBeInTheDocument();
+    expect(screen.getByTestId('snapshot-viewer-floor-nav')).toHaveTextContent('主楼');
+    expect(screen.getByTestId('snapshot-viewer-floor-nav')).toHaveTextContent('#14');
+  });
 });

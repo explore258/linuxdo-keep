@@ -1,14 +1,17 @@
-import { Check, Copy, ExternalLink, FileText, Maximize2, Trash2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Check, Copy, ExternalLink, FileText, Layers, Maximize2, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getSnapshotMarkdown } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
 import type { BookmarkRecord } from '@/types';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
+import { buildCombinedTopicMarkdown, buildFloorLabel } from '@/ui/lib/topic-grouping';
 import { formatBytes } from '@/ui/lib/utils';
 
 export interface SnapshotViewerProps {
   bookmark: BookmarkRecord | null;
+  /** 可选：同一帖的多个收藏楼层（>1 条时自动启用连读与楼层快速跳转） */
+  groupItems?: BookmarkRecord[];
   hideImages?: boolean;
   onOpenExternal?: (bookmark: BookmarkRecord) => void;
   onDelete?: (bookmarkId: string) => void;
@@ -17,22 +20,61 @@ export interface SnapshotViewerProps {
 
 export function SnapshotViewer({
   bookmark,
+  groupItems,
   hideImages = false,
   onOpenExternal,
   onDelete,
   onClose,
 }: SnapshotViewerProps) {
-  const [markdown, setMarkdown] = useState<string>('');
+  const [snapshotsById, setSnapshotsById] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const items = useMemo(() => {
+    if (!bookmark) return [] as BookmarkRecord[];
+    if (groupItems && groupItems.length > 0) {
+      return [...groupItems].sort((a, b) => a.postNumber - b.postNumber);
+    }
+    return [bookmark];
+  }, [bookmark, groupItems]);
+
+  const isMultiPost = items.length > 1;
+  const snapIdsSig = items
+    .filter((i) => i.hasSnapshot)
+    .map((i) => `${i.id}\u0001${i.updatedAt}`)
+    .join('\u0002');
 
   useEffect(() => {
-    if (!bookmark) return;
+    if (!snapIdsSig) {
+      setSnapshotsById({});
+      setLoading(false);
+      return;
+    }
+    const targetIds = snapIdsSig
+      .split('\u0002')
+      .map((entry) => entry.split('\u0001')[0])
+      .filter((id): id is string => Boolean(id));
+    if (targetIds.length === 0) {
+      setSnapshotsById({});
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
-    void getSnapshotMarkdown(bookmark.id)
-      .then((md) => {
-        if (active) setMarkdown(md ?? '（该收藏暂无正文快照）');
+    void Promise.all(
+      targetIds.map(async (id) => {
+        const md = await getSnapshotMarkdown(id);
+        return [id, md ?? ''] as const;
+      }),
+    )
+      .then((entries) => {
+        if (!active) return;
+        const next: Record<string, string> = {};
+        for (const [id, md] of entries) {
+          next[id] = md;
+        }
+        setSnapshotsById(next);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -40,18 +82,37 @@ export function SnapshotViewer({
     return () => {
       active = false;
     };
-  }, [bookmark]);
+  }, [snapIdsSig]);
 
   if (!bookmark) return null;
 
+  const combinedMarkdown = isMultiPost
+    ? buildCombinedTopicMarkdown(items, snapshotsById)
+    : snapshotsById[bookmark.id] || '（该收藏暂无正文快照）';
+
+  const totalBytes = items.reduce((sum, item) => sum + item.snapshotSizeBytes, 0);
+  const totalChars = items.reduce((sum, item) => sum + (snapshotsById[item.id]?.length ?? 0), 0);
+
   const handleCopyAll = async () => {
     try {
-      await navigator.clipboard.writeText(markdown);
+      await navigator.clipboard.writeText(combinedMarkdown);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
       // 忽略剪贴板权限限制
     }
+  };
+
+  const handleJumpFloor = (floorId: string) => {
+    const container = scrollRef.current;
+    const target = document.getElementById(`dokeep-sp-floor-${floorId}`);
+    if (!container || !target) return;
+    const cRect = container.getBoundingClientRect();
+    const tRect = target.getBoundingClientRect();
+    container.scrollTo({
+      top: Math.max(0, container.scrollTop + (tRect.top - cRect.top) - 10),
+      behavior: 'smooth',
+    });
   };
 
   return (
@@ -88,10 +149,21 @@ export function SnapshotViewer({
         {/* 第 2 行：元信息（单行不折行）+ 紧凑工具按钮，超窄屏自动换行绝不重叠 */}
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
           <div className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400">
-            <Badge tone="teal">离线快照</Badge>
-            <span>{formatBytes(bookmark.snapshotSizeBytes)}</span>
+            <Badge tone="teal">
+              {isMultiPost ? (
+                <>
+                  <Layers className="h-3 w-3" />
+                  离线快照 · {items.length}楼
+                </>
+              ) : (
+                '离线快照'
+              )}
+            </Badge>
+            <span>{formatBytes(totalBytes)}</span>
             <span className="text-slate-300 dark:text-slate-700">·</span>
-            <span>约 {markdown.length.toLocaleString()} 字</span>
+            <span>
+              约 {(isMultiPost ? totalChars : combinedMarkdown.length).toLocaleString()} 字
+            </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
@@ -123,7 +195,7 @@ export function SnapshotViewer({
                 variant="ghost"
                 size="icon"
                 aria-label="移入回收站"
-                title="移入回收站"
+                title={isMultiPost ? `将本帖 ${items.length} 个楼层移入回收站` : '移入回收站'}
                 onClick={() => {
                   onDelete(bookmark.id);
                   onClose();
@@ -135,13 +207,75 @@ export function SnapshotViewer({
             )}
           </div>
         </div>
+
+        {/* 多楼层快速锚点条 */}
+        {isMultiPost && (
+          <div
+            data-testid="snapshot-viewer-floor-nav"
+            className="dokeep-no-scrollbar flex items-center gap-1 overflow-x-auto pt-0.5"
+          >
+            {items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleJumpFloor(item.id)}
+                className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
+              >
+                {buildFloorLabel(item.postNumber)}
+                <span className="ml-1 opacity-60">@{item.author}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </header>
 
-      <div className="flex-1 overflow-y-auto px-4 py-3">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3">
         {loading ? (
           <SnapshotSkeleton compact />
+        ) : isMultiPost ? (
+          <div className="space-y-4">
+            {items.map((item, idx) => {
+              const md = snapshotsById[item.id];
+              return (
+                <section
+                  key={item.id}
+                  id={`dokeep-sp-floor-${item.id}`}
+                  data-testid="snapshot-viewer-floor-section"
+                  className={idx > 0 ? 'border-t border-[var(--border-subtle)] pt-4' : undefined}
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                    <div className="flex items-center gap-1.5">
+                      <Badge tone={item.postNumber <= 1 ? 'teal' : 'indigo'}>
+                        {item.postNumber <= 1 ? '主楼' : `#${item.postNumber}楼`}
+                      </Badge>
+                      <span className="font-medium text-[var(--text-secondary)]">
+                        @{item.author}
+                      </span>
+                    </div>
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => onOpenExternal?.(item)}
+                      className="inline-flex items-center gap-0.5 hover:text-[var(--accent-text)]"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      原楼
+                    </a>
+                  </div>
+                  {md ? (
+                    <MarkdownRenderer markdown={md} compact hideImages={hideImages} />
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-[var(--border-strong)] p-3 text-center text-[11px] text-[var(--text-muted)]">
+                      该楼层暂无离线正文快照
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
         ) : (
-          <MarkdownRenderer markdown={markdown} compact hideImages={hideImages} />
+          <MarkdownRenderer markdown={combinedMarkdown} compact hideImages={hideImages} />
         )}
       </div>
     </div>

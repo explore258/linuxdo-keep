@@ -1,31 +1,38 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useCallback, useRef } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import type { BookmarkRecord, BookmarkSortBy, FolderRecord } from '@/types';
+import { groupBookmarksByTopic, type TopicBookmarkGroup } from '@/ui/lib/topic-grouping';
 import { BookmarkCard, EmptyBookmarksState } from './BookmarkCard';
 import { PendingDeleteCard } from './PendingDeleteCard';
 
 export interface VirtualBookmarkListProps {
   bookmarks: BookmarkRecord[];
+  /** 可选：已按原帖聚合好的列表；不传时按 bookmarks 单条平铺渲染 */
+  groups?: TopicBookmarkGroup[];
   foldersMap: Map<string, FolderRecord>;
   sortBy?: BookmarkSortBy;
+  pendingDeleteKeys?: Set<string>;
+  /** 兼容旧调用方的单条挂起集合 */
   pendingDeleteIds?: Set<string>;
   deleteDelayMs?: number;
   onOpenSnapshot: (bookmarkId: string) => void;
-  onToggleRead: (bookmark: BookmarkRecord) => void;
-  onToggleStar: (bookmark: BookmarkRecord) => void;
-  onOpenExternal?: (bookmark: BookmarkRecord) => void;
-  onReclassify: (bookmarkId: string) => void;
-  onDelete: (bookmarkId: string) => void;
-  onUndoDelete?: (bookmarkId: string) => void;
-  onCommitDeleteNow?: (bookmarkId: string) => void;
+  onToggleRead: (bookmark: BookmarkRecord, group?: TopicBookmarkGroup) => void;
+  onToggleStar: (bookmark: BookmarkRecord, group?: TopicBookmarkGroup) => void;
+  onOpenExternal?: (bookmark: BookmarkRecord, group?: TopicBookmarkGroup) => void;
+  onReclassify: (bookmarkId: string, group?: TopicBookmarkGroup) => void;
+  onDelete: (keyOrBookmarkId: string, group?: TopicBookmarkGroup) => void;
+  onUndoDelete?: (keyOrBookmarkId: string) => void;
+  onCommitDeleteNow?: (keyOrBookmarkId: string) => void;
   onTagClick: (tag: string) => void;
   onOpenOptions: () => void;
 }
 
 export function VirtualBookmarkList({
   bookmarks,
+  groups,
   foldersMap,
   sortBy = 'createdAt',
+  pendingDeleteKeys,
   pendingDeleteIds,
   deleteDelayMs = 3000,
   onOpenSnapshot,
@@ -41,33 +48,49 @@ export function VirtualBookmarkList({
 }: VirtualBookmarkListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
 
+  const effectiveGroups = useMemo(
+    () =>
+      groups ??
+      groupBookmarksByTopic(bookmarks, {
+        groupByTopic: false,
+        sortBy,
+      }),
+    [groups, bookmarks, sortBy],
+  );
+
+  const isRowPending = useCallback(
+    (group: TopicBookmarkGroup) =>
+      Boolean(pendingDeleteKeys?.has(group.key) || pendingDeleteIds?.has(group.primary.id)),
+    [pendingDeleteKeys, pendingDeleteIds],
+  );
+
   const getItemKey = useCallback(
     (index: number) => {
-      const item = bookmarks[index];
-      if (!item) return index;
-      return pendingDeleteIds?.has(item.id) ? `pending:${item.id}` : item.id;
+      const group = effectiveGroups[index];
+      if (!group) return index;
+      return isRowPending(group) ? `pending:${group.key}` : group.key;
     },
-    [bookmarks, pendingDeleteIds],
+    [effectiveGroups, isRowPending],
   );
 
   const estimateItemSize = useCallback(
     (index: number) => {
-      const item = bookmarks[index];
-      if (item && pendingDeleteIds?.has(item.id)) return 72;
-      return 152;
+      const group = effectiveGroups[index];
+      if (group && isRowPending(group)) return 72;
+      return group?.isMultiPost ? 170 : 152;
     },
-    [bookmarks, pendingDeleteIds],
+    [effectiveGroups, isRowPending],
   );
 
   const virtualizer = useVirtualizer({
-    count: bookmarks.length,
+    count: effectiveGroups.length,
     getScrollElement: () => parentRef.current,
     getItemKey,
     estimateSize: estimateItemSize,
     overscan: 6,
   });
 
-  if (bookmarks.length === 0) {
+  if (effectiveGroups.length === 0) {
     return (
       <div className="p-3">
         <EmptyBookmarksState onOpenOptions={onOpenOptions} />
@@ -89,9 +112,12 @@ export function VirtualBookmarkList({
         }}
       >
         {virtualizer.getVirtualItems().map((virtualRow) => {
-          const item = bookmarks[virtualRow.index];
-          if (!item) return null;
-          const isPendingDelete = Boolean(pendingDeleteIds?.has(item.id));
+          const group = effectiveGroups[virtualRow.index];
+          if (!group) return null;
+          const item = group.primary;
+          const isPendingDelete = isRowPending(group);
+          const pendingKey = pendingDeleteKeys?.has(group.key) ? group.key : item.id;
+
           return (
             <div
               key={virtualRow.key}
@@ -109,21 +135,23 @@ export function VirtualBookmarkList({
               {isPendingDelete ? (
                 <PendingDeleteCard
                   title={item.title}
+                  count={group.items.length}
                   durationMs={deleteDelayMs}
-                  onUndo={() => onUndoDelete?.(item.id)}
-                  onCommitNow={() => onCommitDeleteNow?.(item.id)}
+                  onUndo={() => onUndoDelete?.(pendingKey)}
+                  onCommitNow={() => onCommitDeleteNow?.(pendingKey)}
                 />
               ) : (
                 <BookmarkCard
                   bookmark={item}
+                  group={group}
                   folder={foldersMap.get(item.folderId)}
                   sortBy={sortBy}
                   onOpenSnapshot={onOpenSnapshot}
-                  onToggleRead={onToggleRead}
-                  onToggleStar={onToggleStar}
-                  onOpenExternal={onOpenExternal}
-                  onReclassify={onReclassify}
-                  onDelete={onDelete}
+                  onToggleRead={(b) => onToggleRead(b, group)}
+                  onToggleStar={(b) => onToggleStar(b, group)}
+                  onOpenExternal={(b) => onOpenExternal?.(b, group)}
+                  onReclassify={(id) => onReclassify(id, group)}
+                  onDelete={(id) => onDelete(id, group)}
                   onTagClick={onTagClick}
                 />
               )}

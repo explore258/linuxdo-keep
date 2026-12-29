@@ -6,6 +6,7 @@ import {
   Clock,
   ExternalLink,
   FileText,
+  Layers,
   Link2,
   RefreshCw,
   Sparkles,
@@ -14,10 +15,13 @@ import {
 } from 'lucide-react';
 import type { BookmarkRecord, BookmarkSortBy, FolderRecord } from '@/types';
 import { Badge, Button, EmptyState, FolderChip } from '@/ui/components/ui/primitives';
+import { formatGroupFloorsBrief, type TopicBookmarkGroup } from '@/ui/lib/topic-grouping';
 import { CONTENT_TYPE_LABELS, cn, formatBytes, formatRelativeTime } from '@/ui/lib/utils';
 
 export interface BookmarkCardProps {
   bookmark: BookmarkRecord;
+  /** 可选：同帖多楼层聚合信息（传入且 isMultiPost 为真时以合并卡片形态展示） */
+  group?: TopicBookmarkGroup;
   folder?: FolderRecord;
   sortBy?: BookmarkSortBy;
   onOpenSnapshot: (bookmarkId: string) => void;
@@ -31,6 +35,7 @@ export interface BookmarkCardProps {
 
 export function BookmarkCard({
   bookmark,
+  group,
   folder,
   sortBy = 'createdAt',
   onOpenSnapshot,
@@ -41,12 +46,30 @@ export function BookmarkCard({
   onDelete,
   onTagClick,
 }: BookmarkCardProps) {
-  const isRead = bookmark.readStatus === 'read';
-  const isStarred = Boolean(bookmark.starred);
-  const visibleTags = bookmark.tags.slice(0, 3);
-  const hiddenTagCount = Math.max(0, bookmark.tags.length - visibleTags.length);
+  const isMultiPost = Boolean(group?.isMultiPost);
+  const isRead = group ? !group.hasUnread : bookmark.readStatus === 'read';
+  const isStarred = group ? group.hasStarred : Boolean(bookmark.starred);
+  const effectiveTags = group ? group.mergedTags : bookmark.tags;
+  const effectiveDiscourseTags = group ? group.mergedDiscourseTags : bookmark.discourseTags;
+  const effectiveLinks = group ? group.mergedExtractedLinks : bookmark.extractedLinks;
+  const effectiveHasSnapshot = group ? group.hasSnapshot : bookmark.hasSnapshot;
+  const effectiveSnapshotBytes = group ? group.totalSnapshotBytes : bookmark.snapshotSizeBytes;
+  const effectiveCreatedAt = group ? group.latestCreatedAt : bookmark.createdAt;
+  const effectiveUpdatedAt = group ? group.latestUpdatedAt : bookmark.updatedAt;
+  const effectivePostCreatedAt = group ? group.earliestPostCreatedAt : bookmark.postCreatedAt;
+  const hasReview = group ? group.hasReview : bookmark.aiStatus === 'review';
+  const reviewItem = group
+    ? group.items.find((i) => i.aiStatus === 'review' && i.aiSuggestion)
+    : bookmark.aiStatus === 'review' && bookmark.aiSuggestion
+      ? bookmark
+      : undefined;
+  const hasDeletedAlive = group ? group.hasDeletedAlive : bookmark.aliveStatus === 'deleted';
+  const hasForbiddenAlive = group ? group.hasForbiddenAlive : bookmark.aliveStatus === 'forbidden';
+  const visibleTags = effectiveTags.slice(0, 3);
+  const hiddenTagCount = Math.max(0, effectiveTags.length - visibleTags.length);
   const fallbackDiscourseTags =
-    bookmark.tags.length === 0 ? bookmark.discourseTags.slice(0, 3) : [];
+    effectiveTags.length === 0 ? effectiveDiscourseTags.slice(0, 3) : [];
+  const floorsBrief = group && isMultiPost ? formatGroupFloorsBrief(group.items) : '';
 
   return (
     <article
@@ -72,7 +95,18 @@ export function BookmarkCard({
           {bookmark.title}
         </a>
         <div className="flex shrink-0 items-center gap-0.5">
-          {bookmark.postNumber > 1 && <Badge tone="indigo">#{bookmark.postNumber}楼</Badge>}
+          {isMultiPost && group ? (
+            <span
+              data-testid="card-group-floor-badge"
+              title={`已合并同帖 ${group.items.length} 个楼层：${floorsBrief}`}
+              className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-text)]"
+            >
+              <Layers className="h-3 w-3" />
+              {group.items.length}楼
+            </span>
+          ) : (
+            bookmark.postNumber > 1 && <Badge tone="indigo">#{bookmark.postNumber}楼</Badge>
+          )}
           {onToggleStar && (
             <button
               type="button"
@@ -104,6 +138,16 @@ export function BookmarkCard({
         </div>
       </div>
 
+      {/* 多楼层聚合概览条 */}
+      {isMultiPost && floorsBrief && (
+        <div
+          data-testid="card-group-floors-brief"
+          className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--accent-text)] opacity-85"
+        >
+          <span className="truncate">已收楼层：{floorsBrief}</span>
+        </div>
+      )}
+
       {/* AI 一句话摘要 */}
       {bookmark.summary && (
         <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
@@ -112,12 +156,12 @@ export function BookmarkCard({
       )}
 
       {/* AI 错误或待审核提示 */}
-      {bookmark.aiStatus === 'review' && bookmark.aiSuggestion && (
+      {hasReview && reviewItem?.aiSuggestion && (
         <div className="mt-2 flex items-center justify-between rounded-lg bg-amber-50/90 px-2 py-1 text-[11px] text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
           <span className="truncate">
-            AI 建议归入「{bookmark.aiSuggestion.folderName}」
-            {bookmark.aiSuggestion.isNewFolder ? '（新分类）' : ''} · 置信度{' '}
-            {Math.round(bookmark.aiSuggestion.confidence * 100)}%
+            AI 建议归入「{reviewItem.aiSuggestion.folderName}」
+            {reviewItem.aiSuggestion.isNewFolder ? '（新分类）' : ''} · 置信度{' '}
+            {Math.round(reviewItem.aiSuggestion.confidence * 100)}%
           </span>
         </div>
       )}
@@ -154,14 +198,14 @@ export function BookmarkCard({
           </Badge>
         ) : null}
 
-        {bookmark.aliveStatus === 'deleted' && (
+        {hasDeletedAlive && (
           <Badge tone="rose">
             <AlertTriangle className="h-3 w-3" />
             404 已删
           </Badge>
         )}
 
-        {bookmark.aliveStatus === 'forbidden' && (
+        {hasForbiddenAlive && (
           <Badge tone="amber">
             <AlertTriangle className="h-3 w-3" />
             无权限
@@ -200,9 +244,9 @@ export function BookmarkCard({
       </div>
 
       {/* 提取的核心外链 */}
-      {bookmark.extractedLinks.length > 0 && (
+      {effectiveLinks.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1.5">
-          {bookmark.extractedLinks.slice(0, 3).map((link) => (
+          {effectiveLinks.slice(0, 3).map((link) => (
             <a
               key={link.url}
               href={link.url}
@@ -227,35 +271,39 @@ export function BookmarkCard({
           <span
             title={
               sortBy === 'postCreatedAt'
-                ? bookmark.postCreatedAt
-                  ? `发帖于 ${new Date(bookmark.postCreatedAt).toLocaleString('zh-CN')}`
+                ? effectivePostCreatedAt
+                  ? `发帖于 ${new Date(effectivePostCreatedAt).toLocaleString('zh-CN')}`
                   : '暂未获取原帖发帖时间，回退按收藏时间展示'
                 : sortBy === 'updatedAt'
-                  ? `更新于 ${new Date(bookmark.updatedAt).toLocaleString('zh-CN')}`
-                  : `收藏于 ${new Date(bookmark.createdAt).toLocaleString('zh-CN')}`
+                  ? `更新于 ${new Date(effectiveUpdatedAt).toLocaleString('zh-CN')}`
+                  : `收藏于 ${new Date(effectiveCreatedAt).toLocaleString('zh-CN')}`
             }
           >
             {sortBy === 'postCreatedAt'
-              ? bookmark.postCreatedAt
-                ? `发于 ${formatRelativeTime(bookmark.postCreatedAt)}`
-                : `藏于 ${formatRelativeTime(bookmark.createdAt)}`
+              ? effectivePostCreatedAt
+                ? `发于 ${formatRelativeTime(effectivePostCreatedAt)}`
+                : `藏于 ${formatRelativeTime(effectiveCreatedAt)}`
               : sortBy === 'updatedAt'
-                ? `更于 ${formatRelativeTime(bookmark.updatedAt)}`
-                : formatRelativeTime(bookmark.createdAt)}
+                ? `更于 ${formatRelativeTime(effectiveUpdatedAt)}`
+                : formatRelativeTime(effectiveCreatedAt)}
           </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5 opacity-65 transition-opacity duration-120 group-hover:opacity-100 group-focus-within:opacity-100">
-          {bookmark.hasSnapshot && (
+          {effectiveHasSnapshot && (
             <Button
               variant="ghost"
               size="xs"
               aria-label="查看离线快照"
               onClick={() => onOpenSnapshot(bookmark.id)}
-              title={`离线 Markdown 快照 (${formatBytes(bookmark.snapshotSizeBytes)})`}
+              title={
+                isMultiPost && group
+                  ? `连读本帖 ${group.items.length} 个楼层离线快照 (${formatBytes(effectiveSnapshotBytes)})`
+                  : `离线 Markdown 快照 (${formatBytes(effectiveSnapshotBytes)})`
+              }
             >
               <FileText className="h-3.5 w-3.5" />
-              <span>快照</span>
+              <span>{isMultiPost ? '连读' : '快照'}</span>
             </Button>
           )}
 

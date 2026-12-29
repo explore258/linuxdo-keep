@@ -3,6 +3,8 @@ import { Button } from '@/ui/components/ui/primitives';
 
 export interface PendingDeleteCardProps {
   title: string;
+  /** 聚合整帖删除时展示所含楼层数量（>1 时提示） */
+  count?: number;
   durationMs?: number;
   onUndo: () => void;
   onCommitNow: () => void;
@@ -14,6 +16,7 @@ export interface PendingDeleteCardProps {
  */
 export function PendingDeleteCard({
   title,
+  count,
   durationMs = 3000,
   onUndo,
   onCommitNow,
@@ -29,7 +32,9 @@ export function PendingDeleteCard({
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300">
             <Trash2 className="h-3.5 w-3.5 shrink-0" />
-            <span>即将移入回收站</span>
+            <span>
+              {count && count > 1 ? `即将移入回收站（共 ${count} 个楼层）` : '即将移入回收站'}
+            </span>
           </div>
           <p className="truncate text-[11px] text-slate-500 dark:text-slate-400" title={title}>
             {title}

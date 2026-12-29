@@ -4,6 +4,8 @@ import {
   Command as CommandIcon,
   FileSearch,
   FolderPlus,
+  Layers,
+  List,
   Maximize2,
   Moon,
   Search,
@@ -14,15 +16,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { isLlmConfigured } from '@/core/ai/client';
 import { vaultDb } from '@/core/db';
 import {
   createFolder,
   getSnapshotMarkdown,
   purgeExpiredTrash,
-  softDeleteBookmark,
+  softDeleteBookmarksBatch,
   toggleBookmarkStar,
   updateBookmarkReadStatus,
+  updateBookmarksReadStatusBatch,
+  updateBookmarksStarBatch,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
 import { BookmarkSearchEngine } from '@/core/search/engine';
@@ -40,6 +45,7 @@ import {
   useVaultFolders,
   useVaultStats,
 } from '@/ui/hooks/useVaultData';
+import { groupBookmarksByTopic, type TopicBookmarkGroup } from '@/ui/lib/topic-grouping';
 import { cn, formatBytes, sortBookmarks } from '@/ui/lib/utils';
 import { useUiStore } from '@/ui/stores/ui-store';
 
@@ -79,17 +85,20 @@ export function SidePanelApp() {
   const [newFolderName, setNewFolderName] = useState('');
   const [snapshotsTextMap, setSnapshotsTextMap] = useState<Map<string, string> | undefined>();
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const pendingDeleteTargetsRef = useRef<Map<string, string[]>>(new Map());
 
   const {
-    pendingIds: pendingDeleteIds,
+    pendingIds: pendingDeleteKeys,
     delayMs: deleteDelayMs,
     scheduleDelete,
     cancelDelete,
     commitDelete,
   } = usePendingDeletes({
     delayMs: 3000,
-    onCommit: async (bookmarkId) => {
-      await softDeleteBookmark(bookmarkId);
+    onCommit: async (pendingKey) => {
+      const ids = pendingDeleteTargetsRef.current.get(pendingKey) ?? [pendingKey];
+      pendingDeleteTargetsRef.current.delete(pendingKey);
+      await softDeleteBookmarksBatch(ids);
     },
   });
 
@@ -98,6 +107,15 @@ export function SidePanelApp() {
     if (!settingsLoaded) return;
     void purgeExpiredTrash(settings.trashRetentionDays);
   }, [settingsLoaded, settings.trashRetentionDays]);
+
+  // 若后台有因 MV3 Service Worker 休眠遗留的待处理 AI 任务，打开侧边栏时自动唤醒续跑一次
+  const aiAutoWakeRef = useRef(false);
+  useEffect(() => {
+    if (!settingsLoaded || aiAutoWakeRef.current || stats.pendingAiCount <= 0) return;
+    if (!isLlmConfigured(settings.llm)) return;
+    aiAutoWakeRef.current = true;
+    void sendMessage('processAiQueue', undefined).catch(() => undefined);
+  }, [settingsLoaded, stats.pendingAiCount, settings.llm]);
 
   // 按需解压冷表快照，仅在用户勾选“搜全文”时加载
   useEffect(() => {
@@ -178,10 +196,35 @@ export function SidePanelApp() {
     sortOrder,
   ]);
 
-  const activeSnapshotBookmark = useMemo(
-    () => bookmarks.find((b) => b.id === activeSnapshotBookmarkId) ?? null,
-    [bookmarks, activeSnapshotBookmarkId],
+  const displayGroups = useMemo(
+    () =>
+      groupBookmarksByTopic(filteredBookmarks, {
+        groupByTopic: settings.groupByTopic,
+        sortBy,
+        sortOrder,
+        useStarredAt: starredOnly,
+      }),
+    [filteredBookmarks, settings.groupByTopic, sortBy, sortOrder, starredOnly],
   );
+
+  const activeSnapshotGroup = useMemo(() => {
+    if (!activeSnapshotBookmarkId) return null;
+    const matchedGroup = displayGroups.find((g) =>
+      g.items.some((item) => item.id === activeSnapshotBookmarkId),
+    );
+    if (matchedGroup) return matchedGroup;
+    const exact = bookmarks.find((b) => b.id === activeSnapshotBookmarkId);
+    if (!exact) return null;
+    if (settings.groupByTopic) {
+      const sameTopic = bookmarks
+        .filter((b) => b.topicId === exact.topicId)
+        .sort((a, b) => a.postNumber - b.postNumber);
+      return groupBookmarksByTopic(sameTopic, { groupByTopic: true })[0] ?? null;
+    }
+    return groupBookmarksByTopic([exact], { groupByTopic: false })[0] ?? null;
+  }, [activeSnapshotBookmarkId, displayGroups, bookmarks, settings.groupByTopic]);
+
+  const activeSnapshotBookmark = activeSnapshotGroup?.primary ?? null;
 
   const openFullPageSettings = () => {
     void sendMessage('openFullPage', {
@@ -195,32 +238,71 @@ export function SidePanelApp() {
     setSettings(next);
   };
 
-  const handleToggleRead = async (bookmark: BookmarkRecord) => {
+  const toggleGroupByTopic = async () => {
+    const next = await patchSettings({ groupByTopic: !settings.groupByTopic });
+    setSettings(next);
+  };
+
+  const handleToggleRead = async (bookmark: BookmarkRecord, group?: TopicBookmarkGroup) => {
+    if (group?.isMultiPost) {
+      const next = group.hasUnread ? 'read' : 'unread';
+      await updateBookmarksReadStatusBatch(
+        group.items.map((b) => b.id),
+        next,
+      );
+      return;
+    }
     const next = bookmark.readStatus === 'read' ? 'unread' : 'read';
     await updateBookmarkReadStatus(bookmark.id, next);
   };
 
-  const handleToggleStar = async (bookmark: BookmarkRecord) => {
+  const handleToggleStar = async (bookmark: BookmarkRecord, group?: TopicBookmarkGroup) => {
+    if (group?.isMultiPost) {
+      if (group.hasStarred) {
+        const starredIds = group.items.filter((b) => b.starred).map((b) => b.id);
+        await updateBookmarksStarBatch(starredIds, false);
+      } else {
+        await toggleBookmarkStar(group.primary.id);
+      }
+      return;
+    }
     await toggleBookmarkStar(bookmark.id);
   };
 
-  const handleOpenExternal = (bookmark: BookmarkRecord) => {
-    if (settings.autoMarkReadOnOpen && bookmark.readStatus === 'unread') {
+  const handleOpenExternal = (bookmark: BookmarkRecord, group?: TopicBookmarkGroup) => {
+    if (!settings.autoMarkReadOnOpen) return;
+    if (group?.isMultiPost) {
+      const unreadIds = group.items.filter((b) => b.readStatus === 'unread').map((b) => b.id);
+      if (unreadIds.length > 0) {
+        void updateBookmarksReadStatusBatch(unreadIds, 'read');
+      }
+      return;
+    }
+    if (bookmark.readStatus === 'unread') {
       void updateBookmarkReadStatus(bookmark.id, 'read');
     }
   };
 
-  const handleReclassify = async (bookmarkId: string) => {
-    await sendMessage('enqueueAiClassify', { bookmarkIds: [bookmarkId], mode: 'auto' });
-    setStatusBanner('已加入 AI 分类队列');
+  const handleReclassify = async (bookmarkId: string, group?: TopicBookmarkGroup) => {
+    const ids = group?.isMultiPost ? group.items.map((b) => b.id) : [bookmarkId];
+    const { queued } = await sendMessage('enqueueAiClassify', { bookmarkIds: ids, mode: 'auto' });
+    setStatusBanner(queued ? `已将本帖 ${queued} 个楼层加入 AI 队列` : '已在 AI 队列中');
     setTimeout(() => setStatusBanner(null), 2200);
   };
 
-  const handleDelete = (bookmarkId: string) => {
-    if (activeSnapshotBookmarkId === bookmarkId) {
+  const handleDelete = (bookmarkId: string, group?: TopicBookmarkGroup) => {
+    const key = group ? group.key : bookmarkId;
+    const ids = group ? group.items.map((b) => b.id) : [bookmarkId];
+    if (activeSnapshotBookmarkId && ids.includes(activeSnapshotBookmarkId)) {
       setActiveSnapshotBookmarkId(null);
     }
-    scheduleDelete(bookmarkId);
+    pendingDeleteTargetsRef.current.set(key, ids);
+    scheduleDelete(key);
+  };
+
+  const handleCancelDelete = (key: string) => {
+    pendingDeleteTargetsRef.current.delete(key);
+    cancelDelete(key);
   };
 
   const handleCreateFolder = async () => {
@@ -245,11 +327,13 @@ export function SidePanelApp() {
       setTimeout(() => setStatusBanner(null), 2200);
       return;
     }
-    await sendMessage('enqueueAiClassify', {
+    const { queued } = await sendMessage('enqueueAiClassify', {
       bookmarkIds: targets.map((t) => t.id),
       mode: 'review',
     });
-    setStatusBanner(`已排队 ${targets.length} 条进入 AI 分类（可在审核台查看）`);
+    setStatusBanner(
+      queued ? `已排队 ${queued} 条进入 AI 分类（可在审核台查看）` : '已在 AI 队列中',
+    );
     setTimeout(() => setStatusBanner(null), 3000);
   };
 
@@ -511,6 +595,34 @@ export function SidePanelApp() {
                 {selectedTag ? `清除 #${selectedTag}` : '重置'}
               </button>
             )}
+            <button
+              type="button"
+              data-testid="sidepanel-group-toggle"
+              data-grouped={settings.groupByTopic ? 'true' : 'false'}
+              aria-label={
+                settings.groupByTopic
+                  ? '当前按原帖合并同帖多楼层，点击切为按楼层平铺'
+                  : '当前按单楼层平铺展示，点击切为按原帖合并'
+              }
+              title={
+                settings.groupByTopic
+                  ? '按原帖合并中（点击切为按楼层平铺）'
+                  : '按楼层平铺中（点击切为按原帖合并）'
+              }
+              onClick={() => void toggleGroupByTopic()}
+              className={cn(
+                'inline-flex h-[22px] items-center gap-0.5 rounded border px-1 text-[11px] transition cursor-pointer',
+                settings.groupByTopic
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'border-slate-200 text-slate-600 hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300',
+              )}
+            >
+              {settings.groupByTopic ? (
+                <Layers className="h-3 w-3" />
+              ) : (
+                <List className="h-3 w-3" />
+              )}
+            </button>
             <select
               data-testid="sidepanel-sort-select"
               aria-label="排序方式"
@@ -563,18 +675,19 @@ export function SidePanelApp() {
       <main className="min-h-0 flex-1">
         <VirtualBookmarkList
           bookmarks={filteredBookmarks}
+          groups={displayGroups}
           foldersMap={foldersMap}
           sortBy={sortBy}
-          pendingDeleteIds={pendingDeleteIds}
+          pendingDeleteKeys={pendingDeleteKeys}
           deleteDelayMs={deleteDelayMs}
           onOpenSnapshot={(id) => setActiveSnapshotBookmarkId(id)}
-          onToggleRead={(b) => void handleToggleRead(b)}
-          onToggleStar={(b) => void handleToggleStar(b)}
-          onOpenExternal={handleOpenExternal}
-          onReclassify={(id) => void handleReclassify(id)}
-          onDelete={(id) => handleDelete(id)}
-          onUndoDelete={(id) => cancelDelete(id)}
-          onCommitDeleteNow={(id) => commitDelete(id)}
+          onToggleRead={(b, group) => void handleToggleRead(b, group)}
+          onToggleStar={(b, group) => void handleToggleStar(b, group)}
+          onOpenExternal={(b, group) => handleOpenExternal(b, group)}
+          onReclassify={(id, group) => void handleReclassify(id, group)}
+          onDelete={(id, group) => handleDelete(id, group)}
+          onUndoDelete={(key) => handleCancelDelete(key)}
+          onCommitDeleteNow={(key) => commitDelete(key)}
           onTagClick={(tag) => setSelectedTag(selectedTag === tag ? null : tag)}
           onOpenOptions={openFullPageSettings}
         />
@@ -582,8 +695,17 @@ export function SidePanelApp() {
 
       {/* 底栏空间与批量整理 */}
       <footer className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
-        <span>
-          快照 {stats.snapshotCount} 份 · 压缩占用 {formatBytes(stats.snapshotCompressedBytes)}
+        <span className="truncate">
+          {stats.pendingAiCount > 0 ? (
+            <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-300">
+              <Sparkles className="h-3 w-3 animate-pulse" />
+              AI 整理中（剩 {stats.pendingAiCount} 篇）
+            </span>
+          ) : (
+            <>
+              快照 {stats.snapshotCount} 份 · 压缩占用 {formatBytes(stats.snapshotCompressedBytes)}
+            </>
+          )}
         </span>
         <Button variant="ghost" size="xs" onClick={() => void handleBatchClassifyInbox()}>
           <Sparkles className="h-3 w-3 text-teal-600 dark:text-teal-400" />
@@ -591,12 +713,13 @@ export function SidePanelApp() {
         </Button>
       </footer>
 
-      {/* 离线快照抽屉 */}
+      {/* 离线快照抽屉（支持同帖多楼层连读） */}
       <SnapshotViewer
         bookmark={activeSnapshotBookmark}
+        groupItems={activeSnapshotGroup?.items}
         hideImages={!settings.showSnapshotImages}
-        onOpenExternal={handleOpenExternal}
-        onDelete={(id) => handleDelete(id)}
+        onOpenExternal={(b) => handleOpenExternal(b, activeSnapshotGroup ?? undefined)}
+        onDelete={(id) => handleDelete(id, activeSnapshotGroup ?? undefined)}
         onClose={() => setActiveSnapshotBookmarkId(null)}
       />
 

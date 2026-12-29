@@ -20,6 +20,7 @@ import { useMemo, useState } from 'react';
 import { computeTagStats } from '@/core/tags/normalize';
 import type { BookmarkRecord, FolderRecord, ReadStatus } from '@/types';
 import { Button, FolderIcon, Input } from '@/ui/components/ui/primitives';
+import { dedupeBookmarksByTopic } from '@/ui/lib/topic-grouping';
 import { cn } from '@/ui/lib/utils';
 
 type BulkPanel = 'none' | 'confirmOpen' | 'folder' | 'tags' | 'more' | 'confirmPermDelete';
@@ -33,6 +34,8 @@ export interface BulkActionBarProps {
   topTags: string[];
   busy?: boolean;
   openConfirmThreshold?: number;
+  /** 按帖合并模式下，后台打开原帖按 topicId 去重，避免同一帖弹出多个标签页 */
+  dedupeOpenByTopic?: boolean;
   onOpenOriginals: (targets: BookmarkRecord[]) => Promise<void>;
   onMoveFolder: (folderId: string) => Promise<void>;
   onAddTags: (tags: string[]) => Promise<void>;
@@ -53,6 +56,7 @@ export function BulkActionBar({
   topTags,
   busy = false,
   openConfirmThreshold = DEFAULT_OPEN_CONFIRM_THRESHOLD,
+  dedupeOpenByTopic = false,
   onOpenOriginals,
   onMoveFolder,
   onAddTags,
@@ -70,6 +74,11 @@ export function BulkActionBar({
   const [tagInput, setTagInput] = useState('');
 
   const count = selectedBookmarks.length;
+  const openTargets = useMemo(
+    () => (dedupeOpenByTopic ? dedupeBookmarksByTopic(selectedBookmarks) : selectedBookmarks),
+    [dedupeOpenByTopic, selectedBookmarks],
+  );
+  const openCount = openTargets.length;
   const allStarred = count > 0 && selectedBookmarks.every((b) => Boolean(b.starred));
   const selectedTagStats = useMemo(() => computeTagStats(selectedBookmarks), [selectedBookmarks]);
 
@@ -80,12 +89,12 @@ export function BulkActionBar({
   };
 
   const handleOpenClick = async () => {
-    if (count > openConfirmThreshold) {
+    if (openCount > openConfirmThreshold) {
       togglePanel('confirmOpen');
       return;
     }
     setPanel('none');
-    await onOpenOriginals(selectedBookmarks);
+    await onOpenOriginals(openTargets);
   };
 
   const handleCommitAddTags = async () => {
@@ -114,7 +123,9 @@ export function BulkActionBar({
           <div className="flex items-start gap-1.5">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              即将后台打开 <strong>{count}</strong> 个原帖标签页，较多标签可能占内存或触发论坛限流
+              即将后台打开 <strong>{openCount}</strong> 个原帖标签页
+              {openCount < count ? `（已自动合并同帖 ${count} 个楼层）` : ''}
+              ，较多标签可能占内存或触发论坛限流
             </span>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -125,7 +136,7 @@ export function BulkActionBar({
               disabled={busy}
               onClick={async () => {
                 setPanel('none');
-                await onOpenOriginals(selectedBookmarks.slice(0, openConfirmThreshold));
+                await onOpenOriginals(openTargets.slice(0, openConfirmThreshold));
               }}
             >
               仅打开前 {openConfirmThreshold} 篇
@@ -137,10 +148,10 @@ export function BulkActionBar({
               disabled={busy}
               onClick={async () => {
                 setPanel('none');
-                await onOpenOriginals(selectedBookmarks);
+                await onOpenOriginals(openTargets);
               }}
             >
-              全部打开 ({count})
+              全部打开 ({openCount})
             </Button>
             <Button variant="ghost" size="xs" onClick={() => setPanel('none')}>
               取消
@@ -460,11 +471,15 @@ export function BulkActionBar({
               size="sm"
               disabled={busy}
               onClick={() => void handleOpenClick()}
-              title={`在后台新标签页打开所选 ${count} 篇原帖`}
+              title={
+                openCount < count
+                  ? `在后台新标签页打开 ${openCount} 篇原帖（已自动去重同帖 ${count} 条楼层）`
+                  : `在后台新标签页打开所选 ${openCount} 篇原帖`
+              }
               className="w-full font-semibold"
             >
               <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-              后台打开 {count} 篇原帖
+              后台打开 {openCount} 篇原帖
             </Button>
 
             {/* 第二排：4 等宽高频快捷操作（智能星标、AI、更多整理、删除） */}
