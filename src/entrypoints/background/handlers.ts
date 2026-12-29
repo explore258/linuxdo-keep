@@ -52,6 +52,7 @@ export function registerBackgroundHandlers(): void {
       title: data.title,
       author: data.author,
       discourseCategory: data.discourseCategory,
+      isPrivateMessage: data.isPrivateMessage,
       discourseTags: data.discourseTags,
       postCreatedAt: data.postCreatedAt,
       snapshotMarkdown,

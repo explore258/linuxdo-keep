@@ -11,6 +11,7 @@ export interface SaveBookmarkPayload {
   discourseTags: string[];
   postCreatedAt?: number;
   rawHtml: string;
+  isPrivateMessage?: boolean;
   triggerAi?: boolean;
 }
 

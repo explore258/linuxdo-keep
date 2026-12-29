@@ -8,6 +8,7 @@ export interface ExtractedPostData {
   discourseTags: string[];
   postCreatedAt?: number;
   rawHtml: string;
+  isPrivateMessage?: boolean;
 }
 
 const NOISE_SELECTORS = [
@@ -307,5 +308,10 @@ export function extractPostFromArticle(
     discourseTags: Array.from(new Set(discourseTags)),
     postCreatedAt,
     rawHtml,
+    isPrivateMessage: Boolean(
+      doc.querySelector(
+        '.archetype-private_message, #topic-title .private-message-glyph, [data-archetype="private_message"]',
+      ),
+    ),
   };
 }

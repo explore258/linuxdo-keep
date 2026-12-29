@@ -24,6 +24,7 @@ export function resolvePrivacyDecision(
 ): PrivacyDecision {
   const isPrivate =
     forcePrivate ||
+    !discourseCategory.trim() || // 板块未知时不能排除私信或受限帖子
     isPrivateDiscourseCategory(discourseCategory, settings.privacy.privateCategories);
 
   if (!isPrivate) {

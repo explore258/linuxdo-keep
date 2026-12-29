@@ -7,9 +7,9 @@ import llmFixtures from '../fixtures/llm-responses.json';
 describe('AI Prompt 构建与结构化 JSON 容错解析', () => {
   const folders = DEFAULT_FOLDERS.map((f) => ({ ...f, createdAt: 1 }));
 
-  it('Prompt 注入现有目录树与高频标签，且隐私模式下绝不泄露正文', () => {
+  it('普通模式复用分类和标签，隐私模式仅附带标题与原标签', () => {
     const secretBody = '绝密内板讨论内容_SECRET_BODY_XYZ';
-    const prompt = buildClassifyPrompt({
+    const input = {
       bookmark: {
         title: '某内部折腾记录',
         author: 'tester',
@@ -23,13 +23,15 @@ describe('AI Prompt 构建与结构化 JSON 容错解析', () => {
       existingTags: ['Cloudflare', 'Docker'],
       maxInputChars: 2000,
       allowBody: false,
-    });
-
-    expect(prompt.system).toContain('教程攻略');
-    expect(prompt.system).toContain('开源工具');
-    expect(prompt.system).toContain('Cloudflare');
-    expect(prompt.user).not.toContain(secretBody);
-    expect(prompt.user).toContain('隐私脱敏模式');
+    };
+    const normal = buildClassifyPrompt({ ...input, allowBody: true });
+    expect(normal.system).toContain('教程攻略');
+    expect(normal.system).toContain('Cloudflare');
+    const prompt = buildClassifyPrompt(input);
+    expect(prompt.user).toBe('标题：某内部折腾记录\n原标签：折腾');
+    expect(prompt.system).not.toMatch(
+      /教程攻略|开源工具|Cloudflare|Docker|tester|深海|SECRET_BODY/,
+    );
     expect(prompt.estimatedTokens).toBeGreaterThan(100);
   });
 

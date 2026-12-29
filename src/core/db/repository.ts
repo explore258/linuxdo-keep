@@ -77,6 +77,7 @@ export async function upsertBookmarkWithSnapshot(
           title: input.title || existing.title,
           author: input.author || existing.author,
           discourseCategory: input.discourseCategory || existing.discourseCategory,
+          isPrivateMessage: existing.isPrivateMessage || input.isPrivateMessage,
           discourseTags:
             input.discourseTags.length > 0 ? input.discourseTags : existing.discourseTags,
           deletedAt: undefined,
@@ -168,6 +169,7 @@ export async function importNativeBookmarkRecord(
     if (existing) {
       // 仅对缺失的元数据做无损补齐（不复活回收站、不改用户分类/标签/已读/手写批注）
       const patch: Partial<BookmarkRecord> = {};
+      if (input.isPrivateMessage && !existing.isPrivateMessage) patch.isPrivateMessage = true;
       if (!existing.discoursePostId && input.postId) patch.discoursePostId = input.postId;
       if (!existing.discourseCategory && input.discourseCategory) {
         patch.discourseCategory = input.discourseCategory;

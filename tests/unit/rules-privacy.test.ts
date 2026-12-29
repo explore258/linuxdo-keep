@@ -33,6 +33,7 @@ describe('隐私板块防线与前置本地规则', () => {
     expect(localOnly.effectiveLlm.baseUrl).toBe('http://127.0.0.1:11434/v1');
     expect(localOnly.effectiveLlm.apiKey).toBe('');
 
+    expect(resolvePrivacyDecision('  ', DEFAULT_SETTINGS).allowBody).toBe(false);
     const normal = resolvePrivacyDecision('开发调优', DEFAULT_SETTINGS);
     expect(normal.action).toBe('normal');
     expect(normal.allowBody).toBe(true);

@@ -15,6 +15,16 @@ const glimmerHtml = fs.readFileSync(
 );
 
 describe('真实 Linux.do Glimmer DOM 识别与元数据提取 (extractor)', () => {
+  it('贴内收藏从主题标记识别私信', () => {
+    document.documentElement.innerHTML = glimmerHtml;
+    const post = findPostElements(document)[0]!;
+    const loc = { origin: 'https://linux.do', pathname: '/t/topic/556677' } as Location;
+    expect(extractPostFromArticle(post, document, loc)?.isPrivateMessage).toBeFalsy();
+    document.body.classList.add('archetype-private_message');
+    expect(extractPostFromArticle(post, document, loc)?.isPrivateMessage).toBe(true);
+    document.body.classList.remove('archetype-private_message');
+  });
+
   it('能从各种 Discourse 帖子路径准确解析 topicId', () => {
     expect(extractTopicIdFromUrl('/t/topic/123456')).toBe(123456);
     expect(extractTopicIdFromUrl('/t/glimmer-real-topic/556677')).toBe(556677);

@@ -84,11 +84,14 @@ export async function mergeBackupPayload(
   let importedSnapshots = 0;
 
   await db.transaction('rw', [db.folders, db.bookmarks, db.snapshots], async () => {
+    const aliases = new Map<string, string>();
     for (const folder of payload.folders ?? []) {
       const existing = await db.folders.get(folder.id);
       if (!existing) {
         const sameName = await db.folders.where('name').equalsIgnoreCase(folder.name).first();
-        if (!sameName) {
+        if (sameName) {
+          aliases.set(folder.id, sameName.id);
+        } else {
           await db.folders.put(folder);
           importedFolders++;
         }
@@ -113,10 +116,21 @@ export async function mergeBackupPayload(
       }
     }
 
+    const folderIds = new Set(await db.folders.toCollection().primaryKeys());
     for (const bookmark of payload.bookmarks ?? []) {
       const existing = await db.bookmarks.get(bookmark.id);
-      if (!existing || bookmark.updatedAt > existing.updatedAt) {
-        await db.bookmarks.put(bookmark);
+      // 时间戳决定内容归属，分类引用始终以本机为准，旧数据也可在下次合并时修复。
+      const winner = !existing || bookmark.updatedAt > existing.updatedAt ? bookmark : existing;
+      const mapped = aliases.get(winner.folderId) ?? winner.folderId;
+      const folderId = folderIds.has(mapped) ? mapped : 'inbox';
+      const isPrivateMessage =
+        existing?.isPrivateMessage || bookmark.isPrivateMessage ? true : winner.isPrivateMessage;
+      if (
+        winner !== existing ||
+        folderId !== winner.folderId ||
+        isPrivateMessage !== winner.isPrivateMessage
+      ) {
+        await db.bookmarks.put({ ...winner, folderId, isPrivateMessage });
         importedBookmarks++;
       }
     }

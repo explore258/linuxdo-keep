@@ -1024,3 +1024,29 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     );
   });
 });
+
+test('贴内收藏私信后，后台保存私信标记', async ({ context, extensionId, mockServer }) => {
+  const topic = await context.newPage();
+  await topic.goto(`${mockServer.origin}/t/glimmer-real-topic/556677`);
+  await topic.evaluate(() => document.body.classList.add('archetype-private_message'));
+  const save = topic.locator('#post_14 button[data-dokeep-save-btn="1"]');
+  await save.click();
+  await expect(save).toHaveAttribute('data-saved', 'true');
+  const vault = await context.newPage();
+  await vault.goto(`chrome-extension://${extensionId}/vault.html`);
+  const privateFlag = await vault.evaluate(
+    () =>
+      new Promise<boolean>((resolve, reject) => {
+        const request = indexedDB.open('dokeep_db');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const record = db.transaction('bookmarks').objectStore('bookmarks').get('556677:14');
+          record.onsuccess = () => resolve(record.result?.isPrivateMessage);
+          record.onerror = () => reject(record.error);
+          db.close();
+        };
+      }),
+  );
+  expect(privateFlag).toBe(true);
+});

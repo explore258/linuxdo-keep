@@ -56,6 +56,58 @@ describe('脱敏导出、冲突合并与 WebDAV/Gist 云同步 (sync-export)', (
   let dbA: VaultDatabase;
   let dbB: VaultDatabase;
 
+  it('同名异 ID 分类双向映射，修复旧悬空引用并保留本机新批注和私信标记', async () => {
+    const { bookmark } = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 911,
+        postNumber: 1,
+        title: '测试',
+        author: 'user',
+        url: 'https://linux.do/t/topic/911',
+        discourseCategory: '开发',
+        discourseTags: [],
+      },
+      dbA,
+    );
+    const payload = await buildSanitizedBackupPayload({ db: dbA });
+    await mergeBackupPayload(payload, dbB);
+    const folder = { ...payload.folders[0]!, isSystem: false, id: 'remote', name: 'MyNotes' };
+    await dbA.folders.put(folder);
+    await dbB.folders.put({ ...folder, id: 'local', name: 'mynotes' });
+    await dbA.bookmarks.update(bookmark.id, {
+      folderId: 'remote',
+      updatedAt: bookmark.updatedAt + 1,
+    });
+    const incoming = await buildSanitizedBackupPayload({ db: dbA });
+    await mergeBackupPayload(incoming, dbB);
+    expect((await dbB.bookmarks.get(bookmark.id))?.folderId).toBe('local');
+    await dbB.bookmarks.update(bookmark.id, {
+      folderId: 'remote',
+      note: '保留',
+      updatedAt: bookmark.updatedAt + 2,
+      isPrivateMessage: true,
+    });
+    await mergeBackupPayload(incoming, dbB);
+    expect(await dbB.bookmarks.get(bookmark.id)).toMatchObject({ folderId: 'local', note: '保留' });
+    await mergeBackupPayload(await buildSanitizedBackupPayload({ db: dbB }), dbA);
+    expect(await dbA.bookmarks.get(bookmark.id)).toMatchObject({
+      folderId: 'remote',
+      note: '保留',
+      isPrivateMessage: true,
+    });
+    await mergeBackupPayload(
+      {
+        ...incoming,
+        bookmarks: [{ ...bookmark, folderId: 'missing', updatedAt: bookmark.updatedAt + 3 }],
+      },
+      dbA,
+    );
+    expect(await dbA.bookmarks.get(bookmark.id)).toMatchObject({
+      folderId: 'inbox',
+      isPrivateMessage: true,
+    });
+  });
+
   beforeAll(() => server.listen());
   afterAll(() => server.close());
 

@@ -3,7 +3,7 @@ import { HttpResponse, http } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createVaultDb, type VaultDatabase } from '@/core/db';
-import { upsertBookmarkWithSnapshot } from '@/core/db/repository';
+import { importNativeBookmarkRecord, upsertBookmarkWithSnapshot } from '@/core/db/repository';
 import { AiQueueWorker } from '@/entrypoints/background/ai-worker';
 import { type AppSettings, DEFAULT_SETTINGS } from '@/types';
 import llmFixtures from '../fixtures/llm-responses.json';
@@ -161,6 +161,49 @@ describe('AI 异步队列、隐私脱敏防线与崩溃恢复 (ai-worker)', () =
     expect(capturedPayloads).toHaveLength(1);
     expect(capturedPayloads[0]!.body).not.toContain(secretPayload);
     expect(capturedPayloads[0]!.body).toContain('普通讨论标题');
+    expect(capturedPayloads[0]!.body).not.toMatch(/insider|深海|教程攻略|主楼/);
+  });
+
+  it('原生导入补齐私信标记，重复收藏不会降级，继承目录不进入请求', async () => {
+    const item = {
+      topicId: 913,
+      postNumber: 1,
+      title: '共享标题',
+      url: 'https://linux.do/t/topic/913',
+      author: 'privateAuthor',
+      discourseCategory: '开发调优',
+      discourseTags: ['共享标签'],
+      snapshotMarkdown: 'privateBody',
+    };
+    await upsertBookmarkWithSnapshot({ ...item, folderId: 'guides' }, db);
+    const reply = { ...item, postNumber: 2 };
+    await upsertBookmarkWithSnapshot(reply, db);
+    await importNativeBookmarkRecord(
+      {
+        ...reply,
+        isPrivateMessage: true,
+        readStatus: 'read',
+        source: 'native-import',
+        aiStatus: 'pending',
+        createdAt: Date.now(),
+      },
+      db,
+    );
+    await upsertBookmarkWithSnapshot({ ...reply, isPrivateMessage: false }, db);
+    expect((await db.bookmarks.get('913:2'))?.isPrivateMessage).toBe(true);
+    const worker = new AiQueueWorker({
+      db,
+      getSettingsFn: async () => baseSettings,
+      intervalMs: 0,
+      sleepFn: async () => undefined,
+    });
+    await worker.enqueue(['913:2'], 'auto');
+    await worker.processAll();
+    expect(capturedPayloads).toHaveLength(1);
+    const body = capturedPayloads[0]!.body;
+    expect(body).toContain('共享标题');
+    expect(body).toContain('共享标签');
+    expect(body).not.toMatch(/privateAuthor|privateBody|开发调优|教程攻略|913|#2楼/);
   });
 
   it('命中 skipAi 本地前置规则时零 API 调用直接完成分类', async () => {

@@ -1,6 +1,9 @@
 import { truncateForLlm } from '@/core/discourse/markdown';
 import type { AiTagMode, BookmarkRecord, FolderRecord } from '@/types';
 
+const JSON_SCHEMA_LINE =
+  '{"folder":"现有分类名","isNewFolderSuggestion":false,"tags":["标签1","标签2"],"summary":"一句话核心摘要","contentType":"guide|tool|deal|api|discussion|resource|other","timeliness":"evergreen|time-sensitive","extractedLinks":[{"label":"名称","url":"https://..."}],"confidence":0.9}';
+
 export interface ClassifyPromptMessages {
   system: string;
   user: string;
@@ -34,6 +37,20 @@ export function buildClassifyPrompt(params: {
   allowBody: boolean;
   aiTagMode?: AiTagMode;
 }): ClassifyPromptMessages {
+  // 单独构造白名单请求，避免常规模板中的作者、位置、目录及个人标签进入隐私请求。
+  if (!params.allowBody) {
+    const { title, discourseTags } = params.bookmark;
+    const system = [
+      '只根据标题和原标签分类，给出简短摘要，不猜测正文或链接，extractedLinks 返回 []。仅输出 JSON。',
+      JSON_SCHEMA_LINE,
+    ].join('\n');
+    const user = [
+      `标题：${title}`,
+      ...(discourseTags.length ? [`原标签：${discourseTags.join(', ')}`] : []),
+    ].join('\n');
+    return { system, user, estimatedTokens: estimateTokens(system + user) + 160 };
+  }
+
   const folderListText = params.folders
     .filter((f) => f.id !== 'inbox')
     .map((f) => `- ${f.name}${f.description ? `（${f.description}）` : ''}`)
@@ -65,13 +82,12 @@ export function buildClassifyPrompt(params: {
     '4. timeliness：限时羊毛、邀请码、优惠活动标记为 "time-sensitive"，长期有效教程/工具标记为 "evergreen"。',
     '5. extractedLinks：仅提取正文里真正有价值的外部链接（GitHub、官网、文档），最多 5 条；没有则返回 []。',
     '6. 必须只输出如下 JSON 结构：',
-    '{"folder":"现有分类名","isNewFolderSuggestion":false,"tags":["标签1","标签2"],"summary":"一句话核心摘要","contentType":"guide|tool|deal|api|discussion|resource|other","timeliness":"evergreen|time-sensitive","extractedLinks":[{"label":"名称","url":"https://..."}],"confidence":0.9}',
+    JSON_SCHEMA_LINE,
   ].join('\n');
 
-  const bodySection =
-    params.allowBody && params.markdownBody?.trim()
-      ? truncateForLlm(params.markdownBody, params.maxInputChars)
-      : '（已启用隐私脱敏模式，仅基于标题与元数据分类，不提供正文内容）';
+  const bodySection = params.markdownBody?.trim()
+    ? truncateForLlm(params.markdownBody, params.maxInputChars)
+    : '（暂无正文快照）';
 
   const user = [
     `标题：${params.bookmark.title}`,
