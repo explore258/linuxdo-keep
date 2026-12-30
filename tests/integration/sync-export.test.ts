@@ -327,6 +327,7 @@ describe('脱敏导出、冲突合并与 WebDAV/Gist 云同步 (sync-export)', (
       dbA,
     );
 
+    await dbA.bookmarks.update('502:1', { excerpt: '原站预览文字' });
     await updateBookmarkNote('502:1', '亲测导出需带个人批注字段', dbA);
 
     const bookmarks = await dbA.bookmarks.toArray();
@@ -342,6 +343,9 @@ describe('脱敏导出、冲突合并与 WebDAV/Gist 云同步 (sync-export)', (
     expect(md).toContain('#Obsidian #笔记');
     expect(md).toContain('**个人批注**：亲测导出需带个人批注字段');
     expect(md).toContain('这是离线快照正文。');
+    expect(csv).toContain('原站预览文字');
+    expect(md).not.toContain('原站预览文字');
+    expect(md).toContain('**AI 摘要**：导出格式测试摘要');
   });
 
   it('备份合并按 updatedAt 同步分类改名、自定义图标与排序', async () => {

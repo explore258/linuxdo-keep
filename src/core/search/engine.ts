@@ -5,6 +5,7 @@ interface IndexedBookmarkDoc {
   id: string;
   title: string;
   summary: string;
+  excerpt: string;
   note: string;
   tagsText: string;
   discourseCategory: string;
@@ -57,6 +58,7 @@ export class BookmarkSearchEngine {
         'title',
         'tagsText',
         'summary',
+        'excerpt',
         'note',
         'discourseCategory',
         'author',
@@ -69,6 +71,7 @@ export class BookmarkSearchEngine {
           title: 4,
           tagsText: 3,
           summary: 2.5,
+          excerpt: 1.5,
           note: 2.2,
           discourseCategory: 2,
           author: 1.5,
@@ -99,6 +102,7 @@ export class BookmarkSearchEngine {
         id: b.id,
         title: b.title,
         summary: b.summary,
+        excerpt: [b.excerpt, b.legacySummary].filter(Boolean).join(' '),
         note: b.note ?? '',
         tagsText: [...b.tags, ...b.discourseTags].join(' '),
         discourseCategory: b.discourseCategory,
@@ -109,6 +113,7 @@ export class BookmarkSearchEngine {
         previous &&
         previous.title === doc.title &&
         previous.summary === doc.summary &&
+        previous.excerpt === doc.excerpt &&
         previous.note === doc.note &&
         previous.tagsText === doc.tagsText &&
         previous.discourseCategory === doc.discourseCategory &&

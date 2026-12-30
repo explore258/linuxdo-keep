@@ -202,6 +202,8 @@ export function exportBookmarksToCsv(bookmarks: BookmarkRecord[], folders: Folde
     '状态',
     '发帖时间',
     '收藏时间',
+    '原站摘录',
+    '旧版摘要（来源未确认）',
   ];
   const rows = bookmarks.map((b) =>
     [
@@ -219,6 +221,8 @@ export function exportBookmarksToCsv(bookmarks: BookmarkRecord[], folders: Folde
       b.aliveStatus,
       b.postCreatedAt ? new Date(b.postCreatedAt).toISOString() : '',
       new Date(b.createdAt).toISOString(),
+      b.excerpt ?? '',
+      b.legacySummary ?? '',
     ]
       .map((cell) => escapeCsvCell(String(cell ?? '')))
       .join(','),
@@ -258,6 +262,8 @@ export async function exportBookmarksToObsidianMarkdown(
     );
     if (tagsInline) sections.push(`- **标签**：${tagsInline}`);
     if (b.summary) sections.push(`- **AI 摘要**：${b.summary}`);
+    if (!snap && b.excerpt) sections.push(`- **原站摘录**：${b.excerpt}`);
+    if (b.legacySummary) sections.push(`- **旧版摘要（来源未确认）**：${b.legacySummary}`);
     if (b.note?.trim()) sections.push(`- **个人批注**：${b.note.trim().replace(/\n+/g, ' ')}`);
     if (b.extractedLinks.length > 0) {
       const linkList = b.extractedLinks.map((l) => `[${l.label}](${l.url})`).join(' · ');

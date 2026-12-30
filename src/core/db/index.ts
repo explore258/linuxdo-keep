@@ -29,6 +29,25 @@ export interface NativeTask {
   finishedAt?: number;
 }
 
+// 老版原生书签把摘录写进 summary。本地规则同样可标为 done，不能仅凭状态认定是 AI。
+function separateNativeText(b: BookmarkRecord): BookmarkRecord {
+  if (b.excerpt !== undefined || (b.source !== 'native-import' && b.source !== 'native-sync'))
+    return b;
+  const text = b.summary || '';
+  if (!text) return { ...b, excerpt: '' };
+  if (text.length <= 160) {
+    if (
+      b.contentType !== 'other' ||
+      b.timeliness === 'time-sensitive' ||
+      b.extractedLinks?.length
+    ) {
+      return { ...b, excerpt: '' };
+    }
+    if (b.aiStatus === 'done') return { ...b, excerpt: '', summary: '', legacySummary: text };
+  }
+  return { ...b, excerpt: text, summary: '' };
+}
+
 export class VaultDatabase extends Dexie {
   bookmarks!: EntityTable<BookmarkRecord, 'id'>;
   snapshots!: EntityTable<SnapshotRecord, 'bookmarkId'>;
@@ -72,7 +91,9 @@ export class VaultDatabase extends Dexie {
       nativeIgnored: 'id',
     });
     // 读取历史记录时兼容对象标签，不升级库版本、不批量改写用户收藏。
-    this.bookmarks.hook('reading', (record) => (record ? withTagNames(record) : record));
+    this.bookmarks.hook('reading', (record) =>
+      record ? separateNativeText(withTagNames(record)) : record,
+    );
   }
 }
 

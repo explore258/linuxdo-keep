@@ -4,6 +4,7 @@ import { getSnapshotMarkdown } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
 import type { BookmarkRecord } from '@/types';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
+import { ReadingFallback } from '@/ui/components/ReadingFallback';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
 import { buildCombinedTopicMarkdown, buildFloorLabel } from '@/ui/lib/topic-grouping';
 import { formatBytes } from '@/ui/lib/utils';
@@ -266,14 +267,14 @@ export function SnapshotViewer({
                   {md ? (
                     <MarkdownRenderer markdown={md} compact hideImages={hideImages} />
                   ) : (
-                    <div className="rounded-lg border border-dashed border-[var(--border-strong)] p-3 text-center text-[11px] text-[var(--text-muted)]">
-                      该楼层暂无离线正文快照
-                    </div>
+                    <ReadingFallback bookmark={item} />
                   )}
                 </section>
               );
             })}
           </div>
+        ) : !snapshotsById[bookmark.id] ? (
+          <ReadingFallback bookmark={bookmark} />
         ) : (
           <MarkdownRenderer markdown={combinedMarkdown} compact hideImages={hideImages} />
         )}

@@ -1547,7 +1547,7 @@ export function SettingsCenter({
                     <div className="min-w-0 flex-1 text-[var(--text-secondary)]">
                       当前有{' '}
                       <strong className="text-[var(--text-primary)]">{missingSnapshotCount}</strong>{' '}
-                      篇有效收藏仅有摘要，尚未抓取完整正文快照（404/无权限帖子已自动跳过）。
+                      篇有效收藏尚未抓取完整正文快照（404/无权限帖子已自动跳过）。
                     </div>
                     <Button
                       data-testid="backfill-snapshots-btn"
@@ -1576,7 +1576,7 @@ export function SettingsCenter({
                     onChange={(e) => setScope(e.target.value)}
                   >
                     <option value="snapshots">仅有完整正文</option>
-                    <option value="all">包含仅有摘要的书签</option>
+                    <option value="all">包含暂无正文的书签</option>
                   </select>
                   <select
                     aria-label="AI 每批数量"

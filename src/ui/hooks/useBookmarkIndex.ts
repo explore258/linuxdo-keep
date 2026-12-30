@@ -87,6 +87,8 @@ export function useBookmarkIndex(records: BookmarkRecord[], fullText = false, en
             b.discourseCategory,
             b.note,
             b.summary,
+            b.excerpt,
+            b.legacySummary,
             ...b.tags,
             ...b.discourseTags,
             texts?.get(b.id),

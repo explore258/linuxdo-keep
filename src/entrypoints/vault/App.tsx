@@ -84,6 +84,7 @@ import { CommandSearch } from '@/ui/components/CommandSearch';
 import { extractMarkdownHeadings, MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { MultiFloorReader } from '@/ui/components/MultiFloorReader';
 import { PendingDeleteCard } from '@/ui/components/PendingDeleteCard';
+import { LegacySummary, ReadingFallback } from '@/ui/components/ReadingFallback';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
 import {
@@ -2569,9 +2570,9 @@ export function VaultFullPageApp() {
                                 </div>
                               )}
 
-                              {item.summary && (
+                              {(item.summary || item.excerpt || item.legacySummary) && (
                                 <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
-                                  {item.summary}
+                                  {item.summary || item.excerpt || item.legacySummary}
                                 </p>
                               )}
 
@@ -3230,6 +3231,11 @@ export function VaultFullPageApp() {
                         AI 建议归入「{activeBookmark.aiSuggestion.folderName}」
                         {activeBookmark.aiSuggestion.isNewFolder ? '（新分类）' : ''} · 置信度{' '}
                         {Math.round(activeBookmark.aiSuggestion.confidence * 100)}%
+                        {activeBookmark.aiSuggestion.summary && (
+                          <span className="mt-1 block">
+                            待审核摘要 · {activeBookmark.aiSuggestion.summary}
+                          </span>
+                        )}
                       </span>
                       <Button
                         variant="primary"
@@ -3245,10 +3251,15 @@ export function VaultFullPageApp() {
                     <div className="flex items-start gap-2">
                       <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
                       <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-200">
+                        <strong className="mr-2 text-xs text-teal-600 dark:text-teal-400">
+                          AI 摘要
+                        </strong>
                         {activeBookmark.summary}
                       </p>
                     </div>
                   )}
+
+                  <LegacySummary bookmark={activeBookmark} />
 
                   {/* 个人标签管理 */}
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -3500,9 +3511,7 @@ export function VaultFullPageApp() {
                       hideImages={!settings.showSnapshotImages}
                     />
                   ) : (
-                    <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center text-xs text-[var(--text-muted)]">
-                      该收藏暂无离线正文快照（可能是批量导入的摘要条目，重新在原帖点击一次收藏即可补抓完整正文快照）。
-                    </div>
+                    <ReadingFallback bookmark={activeBookmark} />
                   )}
                 </section>
               </article>

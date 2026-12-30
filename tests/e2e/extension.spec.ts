@@ -910,11 +910,20 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     const reader = vaultPage.getByTestId('vault-reader-pane');
     await expect(reader).toContainText('原板块：开发调优');
     await expect(reader).toContainText('补抓完整离线正文 #910001');
+    await expect(reader).not.toContainText('使用 Caddy 自动签发');
+    await expect(reader).not.toContainText('AI 摘要');
+    await expect(vaultPage.getByTestId('vault-list-item').first()).toContainText(
+      '使用 Caddy 自动签发',
+    );
     await expect(vaultPage.getByTestId('reader-meta-toggle')).toContainText(
       '批注：回家电脑照着改端口',
     );
     await vaultPage.getByTestId('reader-meta-toggle').click();
     await expect(vaultPage.getByTestId('reader-note-input')).toHaveValue('回家电脑照着改端口');
+
+    await vaultPage.getByTestId('vault-list-item').last().click();
+    await expect(reader.getByTestId('reader-excerpt')).toContainText('原站摘录');
+    await expect(reader.getByTestId('reader-excerpt')).toContainText('虽然原帖已删');
 
     // 5. 将已失效帖移入回收站并永久删除（进入防复活忽略名单）
     await vaultPage.getByTestId('nav-broken').click();

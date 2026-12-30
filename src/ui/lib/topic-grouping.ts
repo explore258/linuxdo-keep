@@ -248,12 +248,15 @@ export function buildCombinedTopicMarkdown(
     if (item.summary) {
       sections.push(`> 要点：${item.summary}`);
     }
+    if (item.legacySummary) sections.push(`> 旧版摘要（来源未确认）：${item.legacySummary}`);
     if (item.note?.trim()) {
       sections.push(`> 个人批注：${item.note.trim().replace(/\n+/g, ' ')}`);
     }
     sections.push('');
     const body = snapshotsById[item.id]?.trim();
-    sections.push(body || '（该楼层暂无离线正文快照）');
+    sections.push(
+      body || (item.excerpt ? `> 原站摘录：${item.excerpt}` : '（该楼层暂无离线正文快照）'),
+    );
     sections.push('', '---', '');
   }
 

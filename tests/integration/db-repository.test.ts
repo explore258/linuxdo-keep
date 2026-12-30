@@ -626,6 +626,7 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
     );
     expect(imported.status).toBe('imported');
     expect(imported.bookmark?.hasSnapshot).toBe(false);
+    expect(imported.bookmark).toMatchObject({ summary: '', excerpt: '简短预览摘要' });
     expect(imported.bookmark?.note).toBe('手机端随手记的备注');
     expect(imported.bookmark?.readStatus).toBe('read');
 
@@ -643,6 +644,23 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
     expect(await getSnapshotMarkdown('810:1', db)).toContain('完整离线正文');
     expect(await getBookmarksNeedingSnapshotBackfill(10, db)).toHaveLength(0);
 
+    const current = await db.bookmarks.get('810:1');
+    expect(current).toMatchObject({ summary: '', excerpt: '简短预览摘要', hasSnapshot: true });
+    const legacy = { ...current!, excerpt: undefined, summary: '旧版文字' };
+    await db.bookmarks.put(legacy);
+    expect(await db.bookmarks.get(legacy.id)).toMatchObject({
+      summary: '',
+      excerpt: '旧版文字',
+      updatedAt: legacy.updatedAt,
+    });
+    await db.bookmarks.put({ ...legacy, aiStatus: 'done' });
+    expect(await db.bookmarks.get(legacy.id)).toMatchObject({
+      summary: '',
+      legacySummary: '旧版文字',
+    });
+    await db.bookmarks.put({ ...legacy, aiStatus: 'done', contentType: 'guide' });
+    expect(await db.bookmarks.get(legacy.id)).toMatchObject({ summary: '旧版文字', excerpt: '' });
+
     // 3. 移入回收站后再次增量导入：绝不复活回收站记录
     await softDeleteBookmark('810:1', db);
     const repeatWhileTrashed = await importNativeBookmarkRecord(
@@ -653,6 +671,7 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
         title: '手机导入测试帖',
         author: 'alice',
         discourseCategory: '开发调优',
+        excerpt: '同步补齐的摘录',
         discourseTags: [],
         readStatus: 'unread',
         source: 'native-sync',
@@ -662,6 +681,10 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
       db,
     );
     expect(repeatWhileTrashed.status).toBe('existing');
+    expect(await db.bookmarks.get('810:1')).toMatchObject({
+      summary: '旧版文字',
+      excerpt: '同步补齐的摘录',
+    });
     expect((await db.bookmarks.get('810:1'))?.deletedAt).toBeTypeOf('number');
 
     // 4. 永久删除返回 wasNative=true；进入 ignoredIds 后后续增量同步彻底忽略不复活

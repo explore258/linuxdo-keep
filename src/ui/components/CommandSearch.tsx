@@ -101,7 +101,7 @@ export function CommandSearch({
       for (const b of bookmarks) {
         if (seen.has(b.id)) continue;
         const haystack =
-          `${b.title} ${b.summary} ${b.note ?? ''} ${b.tags.join(' ')} ${b.discourseTags.join(' ')} ${b.author}`.toLowerCase();
+          `${b.title} ${b.summary} ${b.excerpt ?? ''} ${b.legacySummary ?? ''} ${b.note ?? ''} ${b.tags.join(' ')} ${b.discourseTags.join(' ')} ${b.author}`.toLowerCase();
         if (haystack.includes(lower)) {
           hits.push(b);
           seen.add(b.id);
@@ -298,9 +298,9 @@ export function CommandSearch({
                         )}
                         <span className="truncate">{b.title}</span>
                       </div>
-                      {(b.note || b.summary) && (
+                      {(b.note || b.summary || b.excerpt || b.legacySummary) && (
                         <div className="truncate text-[11px] text-[var(--text-muted)]">
-                          {b.note ? `批注：${b.note}` : b.summary}
+                          {b.note ? `批注：${b.note}` : b.summary || b.excerpt || b.legacySummary}
                         </div>
                       )}
                     </div>

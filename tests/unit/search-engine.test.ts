@@ -45,6 +45,7 @@ describe('中英双语本地搜索引擎 (BookmarkSearchEngine)', () => {
         title: '零成本搭建 Cloudflare R2 个人图床',
         tags: ['图床', 'Workers'],
         summary: '静态图片托管方案',
+        excerpt: '证书续期',
       }),
       makeBookmark({
         id: '20:1',
@@ -60,6 +61,8 @@ describe('中英双语本地搜索引擎 (BookmarkSearchEngine)', () => {
     ]);
 
     engine.rebuild(list, snapshots);
+    expect(engine.searchIds('证书续期')).toEqual(['10:1']);
+    expect(engine.searchIds('图片托管')).toEqual(['10:1']);
 
     // 标题命中权重大于摘要命中
     const imgHits = engine.searchIds('图床');

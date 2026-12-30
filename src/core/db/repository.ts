@@ -196,6 +196,13 @@ export async function importNativeBookmarkRecord(
       if (existing.discourseTags.length === 0 && discourseTags.length > 0) {
         patch.discourseTags = discourseTags;
       }
+      if (!existing.excerpt && input.excerpt?.trim()) {
+        patch.excerpt = input.excerpt.trim();
+        // update 只合并原始行，需同时保存读取旧版记录时分离出的文本。
+        patch.summary = existing.summary;
+        patch.legacySummary =
+          existing.legacySummary === patch.excerpt ? undefined : existing.legacySummary;
+      }
       if (!existing.note && input.note?.trim()) {
         patch.note = input.note.trim();
       }
@@ -223,7 +230,8 @@ export async function importNativeBookmarkRecord(
       discourseTags,
       folderId: inheritedFolderId ?? 'inbox',
       tags: [],
-      summary: input.excerpt?.trim() || '',
+      excerpt: input.excerpt?.trim() || '',
+      summary: '',
       note: input.note?.trim() || undefined,
       contentType: 'other',
       timeliness: 'evergreen',

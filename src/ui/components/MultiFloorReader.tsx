@@ -11,6 +11,7 @@ import {
 import { useEffect, useState } from 'react';
 import type { BookmarkRecord } from '@/types';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
+import { LegacySummary, ReadingFallback } from '@/ui/components/ReadingFallback';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
 import { buildFloorLabel } from '@/ui/lib/topic-grouping';
 import { cn, formatRelativeTime, formatShortDate } from '@/ui/lib/utils';
@@ -274,6 +275,12 @@ export function MultiFloorReader({
                     <span>
                       AI 建议归入「{floor.aiSuggestion.folderName}」· 置信度{' '}
                       {Math.round(floor.aiSuggestion.confidence * 100)}%
+                      {floor.aiSuggestion.summary &&
+                        floor.aiSuggestion.summary !== floor.summary && (
+                          <span className="mt-1 block">
+                            待审核摘要 · {floor.aiSuggestion.summary}
+                          </span>
+                        )}
                     </span>
                     <Button
                       variant="primary"
@@ -289,9 +296,12 @@ export function MultiFloorReader({
                 {showFloorSummary && (
                   <div className="flex items-start gap-2 rounded-lg border-l-2 border-[var(--accent)] bg-[var(--bg-canvas)]/70 px-3 py-2 text-xs text-[var(--text-secondary)]">
                     <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
+                    <strong>AI 摘要</strong>
                     <span className="leading-relaxed">{floor.summary}</span>
                   </div>
                 )}
+
+                {!isPrimary && <LegacySummary bookmark={floor} />}
 
                 {/* 非主代表楼层的单楼批注编辑器 */}
                 {noteOpen && (
@@ -322,9 +332,7 @@ export function MultiFloorReader({
                 {floorMd ? (
                   <MarkdownRenderer markdown={floorMd} hideImages={hideImages} />
                 ) : (
-                  <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-5 text-center text-xs text-[var(--text-muted)]">
-                    该楼层暂无离线正文快照（可在原帖该楼层再次点击收藏补抓完整快照）。
-                  </div>
+                  <ReadingFallback bookmark={floor} />
                 )}
               </section>
             );

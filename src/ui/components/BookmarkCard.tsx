@@ -148,10 +148,10 @@ export function BookmarkCard({
         </div>
       )}
 
-      {/* AI 一句话摘要 */}
-      {bookmark.summary && (
+      {/* 列表预览优先展示已采纳摘要 */}
+      {(bookmark.summary || bookmark.excerpt || bookmark.legacySummary) && (
         <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
-          {bookmark.summary}
+          {bookmark.summary || bookmark.excerpt || bookmark.legacySummary}
         </p>
       )}
 

@@ -36,6 +36,8 @@ export interface BookmarkRecord {
   author: string;
   discourseCategory: string;
   discourseTags: string[];
+  excerpt?: string; // 原站书签摘录，空字符串表示原站未提供
+  legacySummary?: string; // 旧版来源无法确认的文本，保留供核对
 
   // 分类与 AI 整理字段
   folderId: string;
