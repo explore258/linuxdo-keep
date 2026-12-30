@@ -1,3 +1,4 @@
+import { atOrigin, needsSnapshot } from '@/core/sync/native-work';
 import {
   cleanTagText,
   computeTagStats,
@@ -325,16 +326,10 @@ export async function markSnapshotBackfillUnavailable(
 export async function getBookmarksNeedingSnapshotBackfill(
   limit?: number,
   db: VaultDatabase = vaultDb,
+  origin?: string,
 ): Promise<BookmarkRecord[]> {
   const all = await db.bookmarks.orderBy('createdAt').reverse().toArray();
-  const candidates = all.filter(
-    (b) =>
-      !b.deletedAt &&
-      !b.hasSnapshot &&
-      !b.snapshotBackfillFailed &&
-      b.aliveStatus !== 'deleted' &&
-      b.aliveStatus !== 'forbidden',
-  );
+  const candidates = all.filter((b) => needsSnapshot(b) && (!origin || atOrigin(b, origin)));
   return typeof limit === 'number' && limit > 0 ? candidates.slice(0, limit) : candidates;
 }
 
@@ -1245,6 +1240,7 @@ export async function dismissAiSuggestionsBatch(
       records.map((b) => ({
         ...b,
         aiStatus: 'skipped' as const,
+        aiDismissed: true,
         aiSuggestion: undefined,
         updatedAt: now,
       })),

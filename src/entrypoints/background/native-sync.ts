@@ -441,18 +441,23 @@ export async function runSnapshotBackfillJob(
   const progress = progressFor('backfill');
   progress.phase = 'snapshots';
   let current = '';
+  let baseOrigin: string | undefined;
   try {
     const cfg = (await getSettings()).nativeSync;
-    const baseOrigin = forumOrigin(params.baseOrigin || cfg.baseOrigin);
+    baseOrigin = forumOrigin(params.baseOrigin || cfg.baseOrigin);
     const local = isLocalTestOrigin(baseOrigin);
     const max = Math.max(1, Math.min(100, params.maxCount ?? cfg.maxSnapshotsPerRun));
     const ids =
       resume ??
       (params.retryId
         ? [params.retryId]
-        : (await getBookmarksNeedingSnapshotBackfill(params.continuous ? undefined : max)).map(
-            (b) => b.id,
-          ));
+        : (
+            await getBookmarksNeedingSnapshotBackfill(
+              params.continuous ? undefined : max,
+              vaultDb,
+              baseOrigin,
+            )
+          ).map((b) => b.id));
     await publishProgress({ ...progress, message: '正在准备补抓队列…', updatedAt: Date.now() });
     if (params.continuous) await browser.storage.local.set({ [BACKFILL_KEY]: { baseOrigin, ids } });
     progress.snapshotTotal = ids.length;
@@ -525,7 +530,9 @@ export async function runSnapshotBackfillJob(
       await browser.storage.local.remove(BACKFILL_KEY);
       result.fetched = progress.snapshotDone;
       result.unavailable = progress.snapshotFailedCount;
-      result.remaining = (await getBookmarksNeedingSnapshotBackfill()).length;
+      result.remaining = (
+        await getBookmarksNeedingSnapshotBackfill(undefined, vaultDb, baseOrigin)
+      ).length;
       const state = result.paused ? '已暂停' : result.errors.length ? '中断' : '本批结束';
       result.summary = `正文补抓${state}，成功 ${result.fetched} 份，失效/无权限 ${result.unavailable} 篇，剩余 ${result.remaining} 篇`;
       await publishProgress({

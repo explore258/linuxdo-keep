@@ -49,6 +49,7 @@ export interface BookmarkRecord {
   extractedLinks: ExtractedLink[];
   aiSuggestion?: AiSuggestion; // 待人工审核或建议新建分类时暂存
   aiError?: string;
+  aiDismissed?: boolean; // 用户已忽略建议，日常批次不再重复提交
 
   // 生命周期与状态
   aiStatus: AiStatus;

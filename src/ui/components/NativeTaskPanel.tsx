@@ -1,0 +1,279 @@
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  AlertCircle,
+  ChevronRight,
+  Download,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { isLlmConfigured } from '@/core/ai/client';
+import { vaultDb } from '@/core/db';
+import { sendMessage } from '@/core/messaging/protocol';
+import { nativeKey } from '@/core/sync/native-migration';
+import { nativeWork } from '@/core/sync/native-work';
+import type { AppSettings, BookmarkRecord } from '@/types';
+import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
+import { Button } from '@/ui/components/ui/primitives';
+import { useNativeProgress } from '@/ui/hooks/useNativeProgress';
+import { cn } from '@/ui/lib/utils';
+
+interface Props {
+  settings: AppSettings;
+  bookmarks: BookmarkRecord[];
+  openSettings: (tab: SettingsTabKey) => void;
+  flash: (text: string) => void;
+}
+
+export function NativeTaskPanel({ settings, bookmarks, openSettings, flash }: Props) {
+  const cfg = settings.nativeSync;
+  const key = nativeKey(cfg.baseOrigin, cfg.username);
+  const tasks = useLiveQuery(() => vaultDb.nativeTasks.bulkGet([key, `${key}:delta`]), [key]);
+  const [scan, delta] = tasks ?? [];
+  const pendingScan = scan && scan.phase !== 'done';
+  const firstImport = !cfg.username || (!cfg.lastSyncedAt && !scan && !delta);
+  const progress = useNativeProgress();
+  const [action, setAction] = useState<'sync' | 'backfill' | 'ai' | null>(null);
+  const [confirmBatch, setConfirmBatch] = useState('');
+  const busy = !!action || !!progress?.running;
+  const { eligible, missingSnapshotCount, failures } = useMemo(
+    () => nativeWork(bookmarks, settings, cfg.baseOrigin),
+    [bookmarks, settings, cfg.baseOrigin],
+  );
+  const batch = eligible.slice(0, 10);
+  const batchKey = JSON.stringify([
+    key,
+    settings.llm.baseUrl,
+    settings.llm.model,
+    batch.map((b) => b.id),
+  ]);
+  const showConfirm = confirmBatch === batchKey && batch.length > 0;
+  const configured = isLlmConfigured(settings.llm);
+  const lastSync =
+    cfg.lastSyncedAt && Number.isFinite(new Date(cfg.lastSyncedAt).getTime())
+      ? new Date(cfg.lastSyncedAt)
+      : null;
+  const status =
+    progress?.running || progress?.phase === 'paused' || progress?.phase === 'error'
+      ? progress.message
+      : '';
+  const manage = () => openSettings('import');
+
+  async function run(task: 'sync' | 'backfill' | 'ai') {
+    if (busy || pendingScan || !tasks) return;
+    setAction(task);
+    setConfirmBatch('');
+    try {
+      if (task === 'ai') {
+        if (!showConfirm || !configured) return;
+        const { queued } = await sendMessage('enqueueAiClassify', {
+          bookmarkIds: batch.map((b) => b.id),
+          mode: 'review',
+        });
+        flash(`已提交 ${queued} 篇，请在「AI 待审核」中查看建议`);
+        return;
+      }
+      const result =
+        task === 'sync'
+          ? await sendMessage('importNativeBookmarks', {
+              baseOrigin: cfg.baseOrigin,
+              username: cfg.username,
+              mode: 'incremental',
+              fetchFullSnapshots: cfg.fetchFullSnapshots,
+              maxSnapshots: cfg.maxSnapshotsPerRun,
+              triggerAi: cfg.triggerAiOnSync,
+            })
+          : await sendMessage('backfillMissingSnapshots', {
+              baseOrigin: cfg.baseOrigin,
+              maxCount: cfg.maxSnapshotsPerRun,
+            });
+      flash([result.summary, ...result.errors].join(' · '));
+    } catch {
+      flash('暂时无法连接扩展后台，请稍后查看任务进度。');
+    } finally {
+      setAction(null);
+    }
+  }
+
+  async function stop() {
+    try {
+      const { stopped } = await sendMessage('stopNativeBookmarkSync', undefined);
+      flash(stopped ? '已请求停止，已保存的收藏与正文会保留' : '当前没有运行中的同步或补抓任务');
+    } catch {
+      flash('未能确认停止，请查看任务进度。');
+    }
+  }
+
+  const blocked = busy || !!pendingScan || !tasks;
+  const countClass =
+    'flex items-center gap-1.5 text-[11px] tabular-nums text-[var(--text-secondary)]';
+  return (
+    <section
+      aria-label="同步与任务"
+      data-testid="vault-native-tasks"
+      className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-[11px]"
+    >
+      <div className="flex items-center justify-between">
+        <span className="font-semibold text-[var(--text-primary)]">同步与任务</span>
+        <Button
+          size="xs"
+          variant="ghost"
+          className="-mr-1.5 px-1.5"
+          aria-label="打开导入与巡检"
+          title="导入与巡检"
+          onClick={manage}
+        >
+          <SlidersHorizontal className="h-3 w-3" />
+          管理
+        </Button>
+      </div>
+      <div className="flex items-center justify-between gap-1">
+        <div className="min-w-0 text-[var(--text-muted)]" title={cfg.lastSyncSummary}>
+          <div className="truncate">{cfg.username ? `@${cfg.username}` : 'Linux.do'}</div>
+          {lastSync ? (
+            <time
+              className="block whitespace-nowrap tabular-nums"
+              dateTime={lastSync.toISOString()}
+              title={lastSync.toLocaleString('zh-CN')}
+            >
+              <span className="sr-only">最近同步</span>
+              {lastSync.toLocaleString('zh-CN', {
+                month: 'numeric',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+              })}
+            </time>
+          ) : (
+            '尚未同步'
+          )}
+        </div>
+        <Button
+          size="xs"
+          variant="primary"
+          className="shrink-0"
+          data-testid="vault-quick-native-sync-btn"
+          disabled={busy || !tasks}
+          onClick={() => (pendingScan || firstImport ? manage() : void run('sync'))}
+        >
+          <RefreshCw
+            className={cn(
+              'h-3 w-3',
+              (action === 'sync' || (progress?.running && progress.mode !== 'backfill')) &&
+                'animate-spin',
+            )}
+          />
+          {pendingScan
+            ? '继续导入'
+            : firstImport
+              ? '首次导入'
+              : delta?.phase === 'delta'
+                ? '继续同步'
+                : '同步原站'}
+        </Button>
+      </div>
+      {status && (
+        <div
+          className="space-y-1 break-words rounded-md bg-[var(--bg-canvas)] px-2 py-1.5 leading-relaxed"
+          role="status"
+        >
+          <p
+            className={
+              progress?.running ? 'text-[var(--accent-text)]' : 'text-amber-600 dark:text-amber-400'
+            }
+          >
+            {status}
+          </p>
+          {progress?.running && (
+            <>
+              {progress.snapshotTotal > 0 && (
+                <progress
+                  aria-label="正文补抓进度"
+                  className="block h-1 w-full accent-teal-500"
+                  value={progress.snapshotDone + progress.snapshotFailedCount}
+                  max={progress.snapshotTotal}
+                />
+              )}
+              <Button size="xs" variant="outline" onClick={() => void stop()}>
+                <Square className="h-2.5 w-2.5" />
+                安全停止
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+      {(missingSnapshotCount > 0 || eligible.length > 0 || failures.length > 0) && (
+        <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+          {missingSnapshotCount > 0 && (
+            <div className="flex items-center justify-between">
+              <span className={countClass}>
+                <Download className="h-3 w-3" />
+                待补抓 {missingSnapshotCount}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="vault-task-backfill"
+                disabled={blocked}
+                title="按当前站点分批补抓，连续补抓可在管理中开启"
+                onClick={() => void run('backfill')}
+              >
+                补抓 {Math.min(missingSnapshotCount, cfg.maxSnapshotsPerRun)} 篇
+              </Button>
+            </div>
+          )}
+          {eligible.length > 0 && (
+            <div className="flex items-center justify-between">
+              <span className={countClass} title="有快照、尚未整理或整理失败的原生书签">
+                <Sparkles className="h-3 w-3" />
+                待整理 {eligible.length}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="vault-task-ai"
+                disabled={blocked}
+                onClick={() =>
+                  configured ? setConfirmBatch(showConfirm ? '' : batchKey) : openSettings('llm')
+                }
+              >
+                {!configured ? '配置 AI' : showConfirm ? '取消' : 'AI 整理'}
+              </Button>
+            </div>
+          )}
+          {showConfirm && (
+            <div className="space-y-1.5 rounded-md bg-[var(--bg-canvas)] p-2 text-[var(--text-secondary)]">
+              <p className="break-words leading-relaxed">
+                仅整理有正文的原生书签。按隐私设置处理，模型调用可能计费。
+                {batch.some((b) => b.aiStatus === 'failed') && '含失败重试。'}
+              </p>
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={blocked}
+                data-testid="vault-task-ai-confirm"
+                onClick={() => void run('ai')}
+              >
+                提交 {batch.length} 篇待审核
+              </Button>
+            </div>
+          )}
+          {failures.length > 0 && (
+            <button
+              type="button"
+              className="flex w-full cursor-pointer items-center gap-1.5 text-amber-700 hover:underline dark:text-amber-400"
+              onClick={manage}
+            >
+              <AlertCircle className="h-3 w-3" />
+              失效或无权限 {failures.length}
+              <ChevronRight className="ml-auto h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

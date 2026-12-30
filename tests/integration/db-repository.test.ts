@@ -339,6 +339,7 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
       },
     });
     expect(await dismissAiSuggestionsBatch(['401:1'], db)).toBe(1);
+    expect((await db.bookmarks.get('401:1'))?.aiDismissed).toBe(true);
     expect((await db.bookmarks.get('401:1'))?.aiStatus).toBe('skipped');
   });
 

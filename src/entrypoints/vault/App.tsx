@@ -83,6 +83,7 @@ import { BulkActionBar } from '@/ui/components/BulkActionBar';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { extractMarkdownHeadings, MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { MultiFloorReader } from '@/ui/components/MultiFloorReader';
+import { NativeTaskPanel } from '@/ui/components/NativeTaskPanel';
 import { PendingDeleteCard } from '@/ui/components/PendingDeleteCard';
 import { LegacySummary, ReadingFallback } from '@/ui/components/ReadingFallback';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
@@ -227,7 +228,6 @@ export function VaultFullPageApp() {
   const [bulkMode, setBulkMode] = useState(false);
   const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
-  const [nativeSyncBusy, setNativeSyncBusy] = useState(false);
   const lastClickedGroupKeyRef = useRef<string | null>(null);
   const pendingDeleteTargetsRef = useRef<Map<string, string[]>>(new Map());
   const pendingScrollFloorIdRef = useRef<string | null>(readHashParam('id'));
@@ -1011,28 +1011,6 @@ export function VaultFullPageApp() {
     }
   };
 
-  const handleQuickNativeSync = async () => {
-    if (nativeSyncBusy) return;
-    setNativeSyncBusy(true);
-    try {
-      const res = await sendMessage('importNativeBookmarks', {
-        baseOrigin: settings.nativeSync.baseOrigin,
-        username: settings.nativeSync.username,
-        mode: 'incremental',
-        fetchFullSnapshots: settings.nativeSync.fetchFullSnapshots,
-        maxSnapshots: settings.nativeSync.maxSnapshotsPerRun,
-        triggerAi: settings.nativeSync.triggerAiOnSync,
-      });
-      if (res.errors.length > 0 && res.imported === 0) {
-        flash(`增量同步未完成：${res.errors[0]}`);
-      } else {
-        flash(res.summary);
-      }
-    } finally {
-      setNativeSyncBusy(false);
-    }
-  };
-
   const openSettingsModal = (tab: SettingsTabKey = 'review') => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -1659,17 +1637,6 @@ export function VaultFullPageApp() {
                 <span className="text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
                   视图
                 </span>
-                <button
-                  type="button"
-                  data-testid="vault-quick-native-sync-btn"
-                  disabled={nativeSyncBusy}
-                  title="单向增量同步 Linux.do 原生书签（手机端新增）"
-                  onClick={() => void handleQuickNativeSync()}
-                  className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors duration-120 hover:bg-slate-200/60 hover:text-[var(--accent-text)] disabled:opacity-50 dark:hover:bg-white/[0.06] cursor-pointer"
-                >
-                  <RefreshCw className={cn('h-3 w-3', nativeSyncBusy && 'animate-spin')} />
-                  <span>{nativeSyncBusy ? '同步中' : '同步原站'}</span>
-                </button>
               </div>
               {[
                 { key: 'all' as const, label: '全部收藏', count: bookmarks.length, icon: Inbox },
@@ -1757,6 +1724,15 @@ export function VaultFullPageApp() {
                 );
               })}
             </div>
+
+            {settingsLoaded && (
+              <NativeTaskPanel
+                settings={settings}
+                bookmarks={bookmarks}
+                openSettings={openSettingsModal}
+                flash={flash}
+              />
+            )}
 
             {/* 自定义分类目录（语义专属极简图标 + 空目录柔和降噪） */}
             <div className="space-y-0.5">

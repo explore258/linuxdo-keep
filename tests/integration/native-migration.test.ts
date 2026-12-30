@@ -5,6 +5,7 @@ import { deleteBookmark } from '@/core/db/repository';
 import { DiscourseRateLimiter } from '@/core/discourse/rate-limiter';
 import { appendIgnoredNativeBookmarkIds, getSettings } from '@/core/settings/store';
 import { migrate, nativeKey } from '@/core/sync/native-migration';
+import { nativeWork } from '@/core/sync/native-work';
 
 const baseOrigin = 'https://linux.do';
 const username = 'tester';
@@ -40,6 +41,38 @@ function source(pages: number[][]) {
   };
   return { calls, opts };
 }
+it('日常任务按站点统计，跳过隐私、忽略、已有摘要与回收站，并优先新任务', async () => {
+  await migrate(source([[1]]).opts);
+  const b = (await db.bookmarks.get('1:1'))!;
+  const settings = await getSettings();
+  const config = { ...settings, privacy: { ...settings.privacy, strategy: 'skip' as const } };
+  const ready = { ...b, discourseCategory: '开发调优', hasSnapshot: true };
+  const failed = { ...ready, id: 'failed', aiStatus: 'failed' as const };
+  const rows = [
+    failed,
+    ready,
+    { ...ready, id: 'ignored', aiDismissed: true },
+    { ...ready, id: 'private', isPrivateMessage: true },
+    { ...ready, id: 'summarized', summary: '摘要' },
+    { ...ready, id: 'review', aiStatus: 'review' as const },
+    { ...ready, id: 'local', source: 'inpage' as const },
+    { ...b, id: 'deleted', deletedAt: 1 },
+    { ...b, id: 'bad', url: 'invalid' },
+    { ...b, id: 'other', url: 'https://example.com/t/123' },
+    { ...b, id: 'missing', discourseCategory: '开发调优' },
+    { ...b, id: 'unavailable', snapshotBackfillFailed: true },
+  ];
+  const work = nativeWork(rows, config, baseOrigin);
+  expect(work.missingSnapshotCount).toBe(1);
+  expect(work.failures.map((item) => item.id)).toEqual(['unavailable']);
+  expect(work.eligible.map((item) => item.id)).toEqual(['1:1', 'failed']);
+  expect(nativeWork(rows, config, baseOrigin, true).eligible.map((item) => item.id)).toEqual([
+    '1:1',
+    'missing',
+    'failed',
+  ]);
+});
+
 it('自动同步三页后断点继续，同页连续旧记录后仍接收新书签', async () => {
   const { calls, opts } = source([[1, 2, 3], [4], [5], [6]]);
   expect((await migrate({ ...opts, maxPages: 3 })).phase).toBe('delta');

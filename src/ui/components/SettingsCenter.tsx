@@ -30,6 +30,7 @@ import {
   createFolder,
   deleteEmptyFolders,
   deleteTagsFromAllBookmarks,
+  dismissAiSuggestionsBatch,
   emptyTrash,
   mergeOrDeleteFolder,
   purgeExpiredTrash,
@@ -47,6 +48,7 @@ import {
   type VaultBackupPayload,
 } from '@/core/sync/exporter';
 import { nativeKey } from '@/core/sync/native-migration';
+import { nativeWork } from '@/core/sync/native-work';
 import type {
   AiTagMode,
   AppSettings,
@@ -167,19 +169,12 @@ export function SettingsCenter({
   const [batchSize, setBatchSize] = useState(10);
   const [scope, setScope] = useState('snapshots');
   const [aiSubmitting, setAiSubmitting] = useState(false);
-  const nativeItems = useMemo(
-    () => bookmarks.filter((b) => b.source === 'native-import' || b.source === 'native-sync'),
-    [bookmarks],
+  const { missingSnapshotCount, failures, eligible } = useMemo(
+    () =>
+      nativeWork(bookmarks, settings, importOrigin.trim() || 'https://linux.do', scope === 'all'),
+    [bookmarks, settings, importOrigin, scope],
   );
-  const candidates = nativeItems
-    .filter(
-      (b) =>
-        !b.snapshotBackfillFailed &&
-        (b.aiStatus === 'skipped' || b.aiStatus === 'failed') &&
-        (scope === 'all' || b.hasSnapshot),
-    )
-    .slice(0, batchSize);
-  const failures = bookmarks.filter((b) => b.snapshotBackfillFailed && !b.hasSnapshot);
+  const candidates = eligible.slice(0, batchSize);
   const queueMigration = async () => {
     if (!isLlmConfigured(settings.llm)) {
       flash('请先在模型设置中配置 AI');
@@ -196,17 +191,6 @@ export function SettingsCenter({
       setAiSubmitting(false);
     }
   };
-  const missingSnapshotCount = useMemo(
-    () =>
-      bookmarks.filter(
-        (b) =>
-          !b.hasSnapshot &&
-          !b.snapshotBackfillFailed &&
-          b.aliveStatus !== 'deleted' &&
-          b.aliveStatus !== 'forbidden',
-      ).length,
-    [bookmarks],
-  );
 
   const [checkingAlive, setCheckingAlive] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -378,11 +362,7 @@ export function SettingsCenter({
   };
 
   const handleDismissReview = async (bookmarkId: string) => {
-    await vaultDb.bookmarks.update(bookmarkId, {
-      aiStatus: 'skipped',
-      aiSuggestion: undefined,
-      updatedAt: Date.now(),
-    });
+    await dismissAiSuggestionsBatch([bookmarkId]);
   };
 
   const handleAddRule = async () => {
