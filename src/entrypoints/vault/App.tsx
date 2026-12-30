@@ -170,9 +170,9 @@ function getExtensionVersion(): string {
         chrome?: { runtime?: { getManifest?: () => { version?: string } } };
       }
     ).chrome?.runtime?.getManifest?.();
-    return manifest?.version ?? '1.3.0';
+    return manifest?.version ?? '1.4.0';
   } catch {
-    return '1.3.0';
+    return '1.4.0';
   }
 }
 
