@@ -42,6 +42,21 @@ describe('Discourse 串行限流器与退避熔断 (rate-limiter)', () => {
     expect(limiter.failureCount).toBe(0);
   });
 
+  it('长时间 Retry-After 不截短后自动重试', async () => {
+    const limiter = new DiscourseRateLimiter({ sleepFn: async () => {} });
+    let calls = 0;
+    await expect(
+      limiter.schedule(async () => {
+        calls++;
+        throw Object.assign(new Error('429'), {
+          status: 429,
+          retryAfterMs: parseRetryAfterMs('600'),
+        });
+      }),
+    ).rejects.toThrow('HTTP 429');
+    expect(calls).toBe(1);
+  });
+
   it('对 404 非重试错误立即抛出且连续失败后触发熔断', async () => {
     const limiter = new DiscourseRateLimiter({
       minIntervalMs: 0,

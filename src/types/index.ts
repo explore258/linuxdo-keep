@@ -215,6 +215,8 @@ export interface NativeImportProgress {
   snapshotDone: number;
   snapshotTotal: number;
   snapshotFailedCount: number;
+  blockedFloor?: { origin: string; topicId: number; postNumber: number };
+  snapshotSource?: 'page' | 'background' | 'open-floor';
   queuedAiCount: number;
   updatedAt: number;
 }

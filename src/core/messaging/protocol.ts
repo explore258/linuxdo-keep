@@ -94,7 +94,14 @@ export interface ProtocolMap {
   readForumAccount(data: { origin: string }): {
     state: 'found' | 'unknown' | 'challenge' | 'signed-out';
     username?: string;
+    documentSession?: string;
   };
+  readOpenFloor(data: {
+    documentSession: string;
+    username: string;
+    topicId: number;
+    postNumber: number;
+  }): SaveBookmarkPayload | null;
   detectDiscourseUser(data: { baseOrigin: string }): {
     source?: 'page' | 'api';
     ok: boolean;
@@ -106,12 +113,13 @@ export interface ProtocolMap {
     maxCount?: number;
     continuous?: boolean;
     retryId?: string;
+    fromOpenPage?: boolean;
     triggerAi?: boolean;
   }): BackfillSnapshotsResponse;
   stopNativeBookmarkSync(): { stopped: boolean };
   getNativeSyncProgress(): NativeImportProgress | null;
   runPiggybackSync(data: { session: string }): void;
-  readPiggybackJson(data: { session: string; url: string }): {
+  readPiggybackJson(data: { session: string; url: string; username?: string }): {
     status: number;
     body: string;
     contentType: string | null;

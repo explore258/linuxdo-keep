@@ -2,10 +2,24 @@ import { browser } from 'wxt/browser';
 import { onMessage, sendMessage } from '@/core/messaging/protocol';
 import { isPiggybackDue, PIGGYBACK_LOCK } from '@/core/sync/piggyback';
 import type { NativeBookmarkSyncConfig } from '@/types';
+import { extractPostFromArticle, extractTopicIdFromUrl, findPostElements } from './extractor';
+import { readForumAccount } from './forum-account';
+
+const documentSession = crypto.randomUUID();
+let autoSession: string | undefined;
+
+function sameAccount(session: string, username: string) {
+  const account = readForumAccount(document);
+  return (
+    session === documentSession &&
+    account.state === 'found' &&
+    account.username.toLowerCase() === username.toLowerCase()
+  );
+}
 
 const SETTINGS_KEY = 'dokeep_settings_v1';
 
-// 只在本次同步期间接收后台的同源 GET 请求。页面切换后旧任务不可借用新页面。
+// 自动同步仅在本次任务期间接收同源 GET 请求。
 async function maybeRunPiggybackSync(): Promise<void> {
   const stored = await browser.storage.local.get([SETTINGS_KEY, PIGGYBACK_LOCK]);
   const settings = stored[SETTINGS_KEY] as
@@ -13,31 +27,68 @@ async function maybeRunPiggybackSync(): Promise<void> {
     | undefined;
   if (!isPiggybackDue(settings?.nativeSync, location.origin, stored[PIGGYBACK_LOCK])) return;
 
-  const session = crypto.randomUUID();
-  const remove = onMessage('readPiggybackJson', async ({ data }) => {
-    if (data.session !== session || new URL(data.url).origin !== location.origin)
-      throw new Error('无效的同步请求');
+  autoSession = crypto.randomUUID();
+  try {
+    await sendMessage('runPiggybackSync', { session: autoSession });
+  } finally {
+    autoSession = undefined;
+  }
+}
+
+export function schedulePiggybackSync(): void {
+  onMessage('readForumAccount', ({ data }) =>
+    data.origin === location.origin
+      ? { ...readForumAccount(document), documentSession }
+      : { state: 'unknown' },
+  );
+  // 用户手动打开原帖后，仅从已渲染的目标楼层读取，绝不自动导航或发送请求。
+  onMessage('readOpenFloor', ({ data }) => {
+    if (
+      !sameAccount(data.documentSession, data.username) ||
+      extractTopicIdFromUrl(location.pathname) !== data.topicId
+    )
+      return null;
+    for (const article of findPostElements(document)) {
+      const number =
+        article.closest<HTMLElement>('[data-post-number]')?.dataset.postNumber ??
+        article.closest('[id^="post_"]')?.id.slice(5);
+      if (Number(number) !== data.postNumber || !article.querySelector('.cooked')) continue;
+      const post = extractPostFromArticle(article);
+      if (
+        post?.topicId === data.topicId &&
+        post.postNumber === data.postNumber &&
+        post.rawHtml.trim()
+      )
+        return post;
+    }
+    return null;
+  });
+  onMessage('readPiggybackJson', async ({ data }) => {
+    const url = new URL(data.url);
+    const allowed =
+      data.username !== undefined
+        ? sameAccount(data.session, data.username) &&
+          /^\/(?:site|posts\/\d+|t\/\d+(?:\/\d+)?)\.json$/.test(url.pathname) &&
+          !url.search
+        : !!autoSession && data.session === autoSession;
+    if (!allowed || url.origin !== location.origin) throw new Error('论坛页面或账号已变化');
     const res = await fetch(data.url, {
       mode: 'same-origin',
+      signal: AbortSignal.timeout(20000),
       credentials: 'include',
       headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
     });
+    const body = await res.text();
+    if (data.username !== undefined && !sameAccount(data.session, data.username))
+      throw new Error('论坛账号已变化');
     return {
       status: res.status,
-      body: await res.text(),
+      body,
       contentType: res.headers.get('content-type'),
       retryAfter: res.headers.get('retry-after'),
       cfMitigated: res.headers.get('cf-mitigated'),
     };
   });
-  try {
-    await sendMessage('runPiggybackSync', { session });
-  } finally {
-    remove();
-  }
-}
-
-export function schedulePiggybackSync(): void {
   setTimeout(
     () => {
       void maybeRunPiggybackSync().catch(() => undefined);

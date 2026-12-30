@@ -60,6 +60,7 @@ import type {
 import { AiReviewTable } from '@/ui/components/AiReviewTable';
 import { FolderManagerPanel } from '@/ui/components/FolderManagerPanel';
 import { HelpCenterPanel } from '@/ui/components/HelpCenterPanel';
+import { SnapshotRecovery } from '@/ui/components/SnapshotRecovery';
 import { TagManagerPanel } from '@/ui/components/TagManagerPanel';
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
@@ -1438,6 +1439,12 @@ export function SettingsCenter({
                                 : '异常'}
                       </Badge>
                     </div>
+                    <SnapshotRecovery
+                      bookmarks={bookmarks}
+                      progress={nativeProgress}
+                      disabled={nativeBusy || detectingUser}
+                      flash={flash}
+                    />
                     <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] opacity-80">
                       {nativeProgress.pagesFetched > 0 && (
                         <span>已翻 {nativeProgress.pagesFetched} 页</span>
@@ -1485,7 +1492,8 @@ export function SettingsCenter({
 
                 <h3 className="mt-5 text-sm font-semibold">02　补抓离线正文</h3>
                 <p className="mt-1 text-xs text-[var(--text-muted)]">
-                  范围为当前站点缺少正文的有效收藏。连续补抓会在后台运行，重启浏览器后恢复，遇限流暂停。
+                  优先使用已登录同一账号的论坛页，请保持页面打开。约每 5 秒抓取一篇，每 20 篇休息 20
+                  秒。连续任务可在浏览器重启后恢复，遇验证或限流暂停。
                 </p>
                 {missingSnapshotCount > 0 && (
                   <Button

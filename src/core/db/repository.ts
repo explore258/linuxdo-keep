@@ -263,6 +263,7 @@ export async function saveBackfilledSnapshot(
     discourseTags?: string[];
     postId?: number;
     postCreatedAt?: number;
+    isPrivateMessage?: boolean;
   },
   db: VaultDatabase = vaultDb,
 ): Promise<{ snapshotBytes: number } | null> {
@@ -287,6 +288,7 @@ export async function saveBackfilledSnapshot(
       hasSnapshot: true,
       snapshotSizeBytes: compressed.byteLength,
       snapshotBackfillFailed: false,
+      isPrivateMessage: existing.isPrivateMessage || extra?.isPrivateMessage,
       aliveStatus: 'alive',
       lastCheckedAt: now,
       discoursePostId: existing.discoursePostId ?? extra?.postId,

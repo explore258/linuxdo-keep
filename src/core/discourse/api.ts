@@ -479,7 +479,26 @@ export async function fetchPostCookedHtml(params: {
         return { kind: 'deleted' as const };
       }
       if (res.status === 403) {
-        return { kind: 'forbidden' as const };
+        // 只有论坛返回明确的单帖权限错误才计入「无权限」，网关拒绝应保留待补抓状态。
+        const body = (await res.json().catch(() => null)) as {
+          error_type?: string;
+          errors?: unknown;
+        } | null;
+        if (
+          body?.error_type === 'invalid_access' ||
+          body?.error_type === 'forbidden' ||
+          (Array.isArray(body?.errors) &&
+            body.errors.some(
+              (e) =>
+                typeof e === 'string' &&
+                /无权|没有权限|无权限|not permitted|not allowed|don't have permission/i.test(e),
+            ))
+        ) {
+          return { kind: 'forbidden' as const };
+        }
+        throw new ForumAccessError(
+          '正文补抓（HTTP 403）：访问被拒绝，未确认帖子失效。请稍后查看原帖。',
+        );
       }
       if (!res.ok) {
         throw makeHttpError(
@@ -565,6 +584,7 @@ export async function checkBookmarkAlive(params: {
           'X-Requested-With': 'XMLHttpRequest',
         },
       });
+      await inspectResponseForCloudflareOrAuth(res, '失效巡检');
       if (res.status === 429 || res.status >= 500) {
         throw makeHttpError(
           `巡检触发限流/服务端错误 (${res.status})`,

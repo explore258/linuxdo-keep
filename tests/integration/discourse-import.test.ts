@@ -111,6 +111,16 @@ describe('Discourse 原生书签分页导入与存活巡检 (discourse-import)',
     expect(items[2]?.topicId).toBe(200103);
   });
 
+  it('失效巡检遇到站点验证时返回未知，不将收藏标为无权限', async () => {
+    const status = await checkBookmarkAlive({
+      url: 'https://mock-linux.do/t/topic/900',
+      topicId: 900,
+      fetchImpl: async () =>
+        new Response('verify', { status: 403, headers: { 'cf-mitigated': 'challenge' } }),
+    });
+    expect(status).toBe('unknown');
+  });
+
   it('存活巡检准确区分 200(alive)、404(deleted)、403(forbidden)', async () => {
     const limiter = new DiscourseRateLimiter({
       minIntervalMs: 0,

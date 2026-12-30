@@ -8,6 +8,7 @@ import {
 } from '@/core/db/repository';
 import {
   detectCurrentDiscourseUser,
+  type FetchPostCookedResult,
   fetchCategoryMap,
   fetchPostCookedHtml,
   type NativeDiscourseBookmark,
@@ -21,15 +22,20 @@ import {
   ForumAccessError,
   RateLimitPauseError,
   UnauthorizedDiscourseError,
+  waitForForum,
 } from '@/core/discourse/rate-limiter';
 import type { BackfillSnapshotsResponse, ImportNativeResponse } from '@/core/messaging/protocol';
 import { getSettings, patchSettings } from '@/core/settings/store';
 import { migrate } from '@/core/sync/native-migration';
 import type { NativeImportProgress } from '@/types';
 import { defaultAiWorker } from './ai-worker';
-import { forumOrigin, resolveForumAccount } from './forum-account';
+import { forumOrigin, resolveForumAccount, snapshotReader } from './forum-account';
 
 export const NATIVE_IMPORT_PROGRESS_KEY = 'dokeep_native_import_progress_v1';
+
+const SNAPSHOT_INTERVAL = 5000;
+const REST_EVERY = 20;
+const REST_MS = 20_000;
 
 let activeController: AbortController | null = null;
 let lastProgress: NativeImportProgress | null = null;
@@ -187,8 +193,8 @@ export async function runNativeBookmarkImport(
       maxConsecutiveRateLimits: 2,
     });
     const postLimiter = new DiscourseRateLimiter({
-      minIntervalMs: local ? 40 : 1800,
-      jitterMs: local ? 0 : 800,
+      minIntervalMs: local ? 40 : SNAPSHOT_INTERVAL,
+      jitterMs: 0,
       maxRetries: fetchImpl ? 1 : 2,
       maxConsecutiveRateLimits: 2,
     });
@@ -322,21 +328,37 @@ export async function runNativeBookmarkImport(
         Math.max(1, Math.min(fetchImpl ? 10 : 100, params.maxSnapshots ?? cfg.maxSnapshotsPerRun)),
       );
       const invalid = new Set<string>();
-      if (params.fetchFullSnapshots ?? cfg.fetchFullSnapshots) {
+      if (targets.length && (params.fetchFullSnapshots ?? cfg.fetchFullSnapshots)) {
         progress.phase = 'snapshots';
         progress.snapshotTotal = targets.length;
+        const reader = fetchImpl ?? (await snapshotReader(baseOrigin, username)).fetchImpl;
+        progress.snapshotSource = reader ? 'page' : 'background';
         for (const item of targets) {
           if (signal.aborted) throw new AbortOperationError();
           const id = `${item.topicId}:${item.postNumber}`;
+          progress.blockedFloor = {
+            origin: baseOrigin,
+            topicId: item.topicId,
+            postNumber: item.postNumber,
+          };
+          if (
+            !local &&
+            progress.snapshotDone + progress.snapshotFailedCount > 0 &&
+            (progress.snapshotDone + progress.snapshotFailedCount) % REST_EVERY === 0
+          ) {
+            await publish(`书签已保存，正文补抓休息 ${REST_MS / 1000} 秒后继续`);
+            await waitForForum(REST_MS, signal);
+          }
           const result = await fetchPostCookedHtml({
             baseOrigin,
-            fetchImpl,
+            fetchImpl: reader,
             signal,
             limiter: postLimiter,
             topicId: item.topicId,
             postId: item.postId,
             postNumber: item.postNumber,
           });
+          progress.blockedFloor = undefined;
           if (result.status === 'ok') {
             const md = htmlToCleanMarkdown(result.cookedHtml, baseOrigin);
             if (!md.trim()) throw new Error('正文为空，请稍后重试补抓');
@@ -376,6 +398,8 @@ export async function runNativeBookmarkImport(
   } catch (error) {
     const msg = (error as Error).message || '未知错误';
     res.errors.push(msg);
+    if (!(error instanceof CloudflareChallengeError || error instanceof ForumAccessError))
+      progress.blockedFloor = undefined;
     res.paused = isPauseError(error) || controller.signal.aborted;
     status = res.paused ? 'paused' : 'error';
     res.summary =
@@ -440,7 +464,6 @@ export async function runSnapshotBackfillJob(
   const signal = controller.signal;
   const progress = progressFor('backfill');
   progress.phase = 'snapshots';
-  let current = '';
   let baseOrigin: string | undefined;
   try {
     const cfg = (await getSettings()).nativeSync;
@@ -459,20 +482,22 @@ export async function runSnapshotBackfillJob(
             )
           ).map((b) => b.id));
     await publishProgress({ ...progress, message: '正在准备补抓队列…', updatedAt: Date.now() });
+    if (params.fromOpenPage && (!params.retryId || params.continuous))
+      throw new Error('请选择要保存的单个楼层');
     if (params.continuous) await browser.storage.local.set({ [BACKFILL_KEY]: { baseOrigin, ids } });
     progress.snapshotTotal = ids.length;
     progress.discoveredCount = ids.length;
     const limiter = new DiscourseRateLimiter({
-      minIntervalMs: local ? 40 : 1800,
-      jitterMs: local ? 0 : 800,
+      minIntervalMs: local ? 40 : SNAPSHOT_INTERVAL,
+      jitterMs: 0,
       maxRetries: 2,
       maxConsecutiveRateLimits: 2,
     });
     let categories: Map<number, string> | undefined;
     let processed = 0;
+    let reader: Awaited<ReturnType<typeof snapshotReader>> | undefined;
     for (const id of ids) {
       if (signal.aborted) throw new AbortOperationError();
-      current = id;
       const row = await vaultDb.bookmarks.get(id);
       if (
         !row ||
@@ -487,16 +512,58 @@ export async function runSnapshotBackfillJob(
         progress.snapshotTotal--;
         continue;
       }
-      if (!row.discourseCategory && !categories)
-        categories = await fetchCategoryMap({ baseOrigin, signal, limiter });
-      const data = await fetchPostCookedHtml({
-        baseOrigin,
-        topicId: row.topicId,
-        postNumber: row.postNumber,
-        postId: row.discoursePostId,
-        limiter,
-        signal,
-      });
+      const floor = { topicId: row.topicId, postNumber: row.postNumber };
+      progress.blockedFloor = { origin: baseOrigin, ...floor };
+      if (!reader) {
+        reader = await snapshotReader(
+          baseOrigin,
+          cfg.username,
+          params.fromOpenPage ? floor : undefined,
+        );
+        progress.snapshotSource = reader.post
+          ? 'open-floor'
+          : reader.fetchImpl
+            ? 'page'
+            : 'background';
+        await publishProgress({
+          ...progress,
+          message: reader.post ? '正在保存已打开的楼层…' : '正在准备补抓正文…',
+          updatedAt: Date.now(),
+        });
+      }
+      if (signal.aborted) throw new AbortOperationError();
+      if (!local && processed && processed % REST_EVERY === 0) {
+        await publishProgress({
+          ...progress,
+          message: `正文补抓 ${processed} / ${progress.snapshotTotal} · 休息 ${REST_MS / 1000} 秒后继续`,
+          updatedAt: Date.now(),
+        });
+        await waitForForum(REST_MS, signal);
+      }
+      if (!reader.post && !row.discourseCategory && !categories)
+        categories = await fetchCategoryMap({
+          baseOrigin,
+          signal,
+          limiter,
+          fetchImpl: reader.fetchImpl,
+        });
+      const data: FetchPostCookedResult = reader.post
+        ? {
+            status: 'ok',
+            cookedHtml: reader.post.rawHtml,
+            postCreatedAt: reader.post.postCreatedAt,
+            tags: reader.post.discourseTags,
+          }
+        : await fetchPostCookedHtml({
+            baseOrigin,
+            fetchImpl: reader.fetchImpl,
+            topicId: row.topicId,
+            postNumber: row.postNumber,
+            postId: row.discoursePostId,
+            limiter,
+            signal,
+          });
+      if (signal.aborted) throw new AbortOperationError();
       if (data.status === 'ok') {
         const md = htmlToCleanMarkdown(data.cookedHtml, baseOrigin);
         if (!md.trim()) throw new Error('正文为空，未保存');
@@ -505,7 +572,9 @@ export async function runSnapshotBackfillJob(
             postId: data.postId,
             postCreatedAt: data.postCreatedAt,
             discourseTags: data.tags,
-            discourseCategory: categories?.get(data.categoryId ?? -1),
+            discourseCategory:
+              reader.post?.discourseCategory || categories?.get(data.categoryId ?? -1),
+            isPrivateMessage: reader.post?.isPrivateMessage,
           })
         )
           progress.snapshotDone++;
@@ -513,9 +582,16 @@ export async function runSnapshotBackfillJob(
         await markSnapshotBackfillUnavailable(id, data.status);
         progress.snapshotFailedCount++;
       }
+      progress.blockedFloor = undefined;
       processed++;
       const left = progress.snapshotTotal - processed;
-      const eta = local ? '' : ` · 约剩 ${Math.ceil((left * 2.2) / 60)} 分钟`;
+      const rests =
+        Math.floor((progress.snapshotTotal - 1) / REST_EVERY) -
+        Math.floor((processed - 1) / REST_EVERY);
+      const eta =
+        local || !left
+          ? ''
+          : ` · 约剩 ${Math.ceil((left * SNAPSHOT_INTERVAL + rests * (REST_MS - SNAPSHOT_INTERVAL)) / 60000)} 分钟`;
       await publishProgress({
         ...progress,
         message: `正文补抓 ${processed} / ${progress.snapshotTotal}${eta}`,
@@ -523,8 +599,16 @@ export async function runSnapshotBackfillJob(
       });
     }
   } catch (error) {
+    if (
+      !(
+        error instanceof CloudflareChallengeError ||
+        error instanceof ForumAccessError ||
+        params.fromOpenPage
+      )
+    )
+      progress.blockedFloor = undefined;
     result.paused = isPauseError(error) || signal.aborted;
-    result.errors.push((current ? `${current} · ` : '') + (error as Error).message);
+    result.errors.push((error as Error).message);
   } finally {
     try {
       await browser.storage.local.remove(BACKFILL_KEY);

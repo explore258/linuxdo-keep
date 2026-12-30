@@ -66,7 +66,7 @@ export function parseRetryAfterMs(headerValue: string | null): number | undefine
   return undefined;
 }
 
-const defaultSleep = (ms: number, signal?: AbortSignal) =>
+export const waitForForum = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
       reject(new AbortOperationError());
@@ -106,7 +106,7 @@ export class DiscourseRateLimiter {
     this.baseBackoffMs = options.baseBackoffMs ?? 1500;
     this.maxConsecutiveFailures = options.maxConsecutiveFailures ?? 4;
     this.maxConsecutiveRateLimits = options.maxConsecutiveRateLimits ?? 2;
-    this.sleepFn = options.sleepFn ?? defaultSleep;
+    this.sleepFn = options.sleepFn ?? waitForForum;
     this.randomFn = options.randomFn ?? Math.random;
   }
 
@@ -169,6 +169,8 @@ export class DiscourseRateLimiter {
 
           if (status === 429) {
             this.consecutiveRateLimits++;
+            if ((httpErr.retryAfterMs ?? 0) >= 60_000)
+              throw new RateLimitPauseError('论坛要求较长等待（HTTP 429），已暂停。请稍后再继续。');
             if (this.consecutiveRateLimits >= this.maxConsecutiveRateLimits) {
               this.consecutiveFailures++;
               throw new RateLimitPauseError();

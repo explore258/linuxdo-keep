@@ -16,6 +16,7 @@ import { nativeKey } from '@/core/sync/native-migration';
 import { nativeWork } from '@/core/sync/native-work';
 import type { AppSettings, BookmarkRecord } from '@/types';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
+import { SnapshotRecovery } from '@/ui/components/SnapshotRecovery';
 import { Button } from '@/ui/components/ui/primitives';
 import { useNativeProgress } from '@/ui/hooks/useNativeProgress';
 import { cn } from '@/ui/lib/utils';
@@ -187,6 +188,14 @@ export function NativeTaskPanel({ settings, bookmarks, openSettings, flash }: Pr
           >
             {status}
           </p>
+          {progress && (
+            <SnapshotRecovery
+              bookmarks={bookmarks}
+              progress={progress}
+              disabled={blocked}
+              flash={flash}
+            />
+          )}
           {progress?.running && (
             <>
               {progress.snapshotTotal > 0 && (
