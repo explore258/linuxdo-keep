@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { isLlmConfigured, testLlmConnection } from '@/core/ai/client';
+import type { VaultDatabase } from '@/core/db';
 import {
   getTopicBookmarkStatuses,
   restoreBookmark,
@@ -10,15 +11,16 @@ import {
 import { checkBookmarkAlive } from '@/core/discourse/api';
 import { htmlToCleanMarkdown } from '@/core/discourse/markdown';
 import { DiscourseRateLimiter } from '@/core/discourse/rate-limiter';
-import { onMessage } from '@/core/messaging/protocol';
+import { onMessage, type SyncRunResponse } from '@/core/messaging/protocol';
 import { getSettings, patchSettings } from '@/core/settings/store';
-import { createSyncAdapter, GistSyncAdapter } from '@/core/sync/adapter';
+import { createSyncAdapter, GistSyncAdapter, type SyncAdapter } from '@/core/sync/adapter';
 import {
   buildSanitizedBackupPayload,
   bytesToBase64,
+  formatMergeSafetyNotice,
   mergeBackupPayload,
 } from '@/core/sync/exporter';
-import type { AliveStatus } from '@/types';
+import type { AliveStatus, AppSettings } from '@/types';
 import { defaultAiWorker } from './ai-worker';
 import {
   getActiveNativeSyncProgress,
@@ -28,6 +30,77 @@ import {
   stopActiveNativeSync,
 } from './native-sync';
 import { runPiggybackSync } from './piggyback-sync';
+
+/** 执行一次 WebDAV / Gist 拉取、合并或推送（与后台 runSync 共用，便于独立回归验证） */
+export async function executeSyncRun(params: {
+  direction: 'push' | 'pull' | 'merge';
+  settings: AppSettings;
+  adapter?: SyncAdapter;
+  db?: VaultDatabase;
+  onPersistSync?: (nextSync: AppSettings['sync']) => Promise<void>;
+}): Promise<SyncRunResponse> {
+  try {
+    const adapter = params.adapter ?? createSyncAdapter(params.settings.sync);
+    let pulledCount = 0;
+    let pushedCount = 0;
+    let conflictCount = 0;
+    let quarantinedCount = 0;
+
+    if (params.direction === 'pull' || params.direction === 'merge') {
+      const remote = await adapter.pull();
+      if (remote) {
+        const merged = await mergeBackupPayload(remote, params.db);
+        pulledCount = merged.importedBookmarks;
+        conflictCount = merged.conflictCount;
+        quarantinedCount = merged.quarantinedCount;
+      }
+    }
+
+    if (params.direction === 'push' || params.direction === 'merge') {
+      const payload = await buildSanitizedBackupPayload({
+        db: params.db,
+        settings: params.settings,
+        includeSnapshots: false,
+      });
+      await adapter.push(payload);
+      pushedCount = payload.bookmarks.length;
+
+      const nextSync: AppSettings['sync'] =
+        adapter instanceof GistSyncAdapter && adapter.resolvedGistId
+          ? {
+              ...params.settings.sync,
+              gistId: adapter.resolvedGistId,
+              lastSyncedAt: Date.now(),
+            }
+          : {
+              ...params.settings.sync,
+              lastSyncedAt: Date.now(),
+            };
+      if (params.onPersistSync) {
+        await params.onPersistSync(nextSync);
+      }
+    }
+
+    const safetyNotice = formatMergeSafetyNotice({ conflictCount, quarantinedCount });
+    return {
+      ok: true,
+      pushedCount,
+      pulledCount,
+      conflictCount,
+      quarantinedCount,
+      message: `${adapter.name} 同步完成（拉取更新 ${pulledCount} 条，推送 ${pushedCount} 条）${safetyNotice}`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      pushedCount: 0,
+      pulledCount: 0,
+      conflictCount: 0,
+      quarantinedCount: 0,
+      message: (err as Error).message || '同步失败',
+    };
+  }
+}
 
 export function registerBackgroundHandlers(): void {
   onMessage('saveBookmark', async ({ data }) => {
@@ -127,60 +200,14 @@ export function registerBackgroundHandlers(): void {
   });
 
   onMessage('runSync', async ({ data }) => {
-    try {
-      const settings = await getSettings();
-      const adapter = createSyncAdapter(settings.sync);
-      let pulledCount = 0;
-      let pushedCount = 0;
-
-      if (data.direction === 'pull' || data.direction === 'merge') {
-        const remote = await adapter.pull();
-        if (remote) {
-          const merged = await mergeBackupPayload(remote);
-          pulledCount = merged.importedBookmarks;
-        }
-      }
-
-      if (data.direction === 'push' || data.direction === 'merge') {
-        const payload = await buildSanitizedBackupPayload({
-          settings,
-          includeSnapshots: false,
-        });
-        await adapter.push(payload);
-        pushedCount = payload.bookmarks.length;
-
-        if (adapter instanceof GistSyncAdapter && adapter.resolvedGistId) {
-          await patchSettings({
-            sync: {
-              ...settings.sync,
-              gistId: adapter.resolvedGistId,
-              lastSyncedAt: Date.now(),
-            },
-          });
-        } else {
-          await patchSettings({
-            sync: {
-              ...settings.sync,
-              lastSyncedAt: Date.now(),
-            },
-          });
-        }
-      }
-
-      return {
-        ok: true,
-        pushedCount,
-        pulledCount,
-        message: `${adapter.name} 同步完成（拉取更新 ${pulledCount} 条，推送 ${pushedCount} 条）`,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        pushedCount: 0,
-        pulledCount: 0,
-        message: (err as Error).message || '同步失败',
-      };
-    }
+    const settings = await getSettings();
+    return executeSyncRun({
+      direction: data.direction,
+      settings,
+      onPersistSync: async (nextSync) => {
+        await patchSettings({ sync: nextSync });
+      },
+    });
   });
 
   onMessage('checkAliveStatuses', async ({ data }) => {

@@ -1,5 +1,6 @@
 import { classifySingleBookmark, type SharedClassifyContext } from '@/core/ai/classifier';
 import { ensureDefaultFolders, type VaultDatabase, vaultDb } from '@/core/db';
+import { stampBookmarkFieldsFromRecord } from '@/core/db/merge-meta';
 import { getSettings } from '@/core/settings/store';
 import { computeTagStats } from '@/core/tags/normalize';
 import type { AiQueueRecord, AppSettings } from '@/types';
@@ -108,10 +109,12 @@ export class AiQueueWorker {
             updatedAt: now,
           });
         }
+        const clocks = stampBookmarkFieldsFromRecord(bookmark, ['ai'], now);
         await this.db.bookmarks.update(bookmarkId, {
           aiStatus: 'pending',
           aiError: undefined,
           updatedAt: now,
+          ...clocks,
         });
         queued++;
       }

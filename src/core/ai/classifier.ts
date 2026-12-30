@@ -1,4 +1,5 @@
 import { ensureDefaultFolders, type VaultDatabase, vaultDb } from '@/core/db';
+import { diffTagMeta, stampBookmarkFieldsFromRecord } from '@/core/db/merge-meta';
 import {
   getAllTagStats,
   getSnapshotMarkdown,
@@ -7,7 +8,13 @@ import {
 } from '@/core/db/repository';
 import { extractLinksFromMarkdown } from '@/core/discourse/markdown';
 import { computeTagStats, normalizeTags } from '@/core/tags/normalize';
-import type { AiSuggestion, AppSettings, BookmarkRecord, FolderRecord } from '@/types';
+import type {
+  AiSuggestion,
+  AppSettings,
+  BookmarkFieldGroup,
+  BookmarkRecord,
+  FolderRecord,
+} from '@/types';
 import { callChatCompletions, isLlmConfigured } from './client';
 import { parseAiClassifyResponse } from './parser';
 import { resolvePrivacyDecision } from './privacy';
@@ -79,14 +86,30 @@ export async function classifySingleBookmark(params: {
   if (ruleMatch?.skipAi) {
     const existingTags =
       ruleMatch.addTags.length > 0 ? (await getAllTagStats(db)).map((s) => s.tag) : undefined;
-    const updated = await writeCurrent(bookmark.aiStatus, (current) => ({
-      ...current,
-      folderId: current.folderId === bookmark.folderId ? ruleMatch.folderId : current.folderId,
-      tags: normalizeTags([...current.tags, ...ruleMatch.addTags], existingTags, 8),
-      aiStatus: 'done',
-      aiError: undefined,
-      updatedAt: Date.now(),
-    }));
+    const updated = await writeCurrent(bookmark.aiStatus, (current) => {
+      const now = Date.now();
+      const nextFolderId =
+        current.folderId === bookmark.folderId ? ruleMatch.folderId : current.folderId;
+      const nextTags = normalizeTags([...current.tags, ...ruleMatch.addTags], existingTags, 8);
+      const fields: BookmarkFieldGroup[] = ['ai'];
+      if (nextFolderId !== current.folderId) fields.push('folderId');
+      const tagsChanged =
+        nextTags.length !== current.tags.length ||
+        nextTags.some((tag, idx) => tag !== current.tags[idx]);
+      if (tagsChanged) fields.push('tags');
+      return {
+        ...current,
+        folderId: nextFolderId,
+        tags: nextTags,
+        tagMeta: tagsChanged
+          ? diffTagMeta(current.tags, nextTags, current.tagMeta, now, current.updatedAt)
+          : current.tagMeta,
+        aiStatus: 'done',
+        aiError: undefined,
+        updatedAt: now,
+        ...stampBookmarkFieldsFromRecord(current, fields, now),
+      };
+    });
     return updated ? { status: 'done', bookmark: updated } : { status: 'skipped' };
   }
 
@@ -97,32 +120,44 @@ export async function classifySingleBookmark(params: {
     Boolean(bookmark.isPrivateMessage),
   );
   if (privacy.action === 'skip') {
-    const updated = await writeCurrent(bookmark.aiStatus, (current) => ({
-      ...current,
-      aiStatus: 'skipped',
-      aiError: undefined,
-      updatedAt: Date.now(),
-    }));
+    const updated = await writeCurrent(bookmark.aiStatus, (current) => {
+      const now = Date.now();
+      return {
+        ...current,
+        aiStatus: 'skipped',
+        aiError: undefined,
+        updatedAt: now,
+        ...stampBookmarkFieldsFromRecord(current, ['ai'], now),
+      };
+    });
     return { status: 'skipped', bookmark: updated };
   }
 
   if (!isLlmConfigured(privacy.effectiveLlm)) {
     const err = '尚未配置大模型 API Key（或本地模型地址与名称）';
-    const failed = await writeCurrent(bookmark.aiStatus, (current) => ({
-      ...current,
-      aiStatus: 'failed',
-      aiError: err,
-      updatedAt: Date.now(),
-    }));
+    const failed = await writeCurrent(bookmark.aiStatus, (current) => {
+      const now = Date.now();
+      return {
+        ...current,
+        aiStatus: 'failed',
+        aiError: err,
+        updatedAt: now,
+        ...stampBookmarkFieldsFromRecord(current, ['ai'], now),
+      };
+    });
     return failed ? { status: 'failed', error: err } : { status: 'skipped' };
   }
 
-  const processing = await writeCurrent(bookmark.aiStatus, (current) => ({
-    ...current,
-    aiStatus: 'processing',
-    aiError: undefined,
-    updatedAt: Date.now(),
-  }));
+  const processing = await writeCurrent(bookmark.aiStatus, (current) => {
+    const now = Date.now();
+    return {
+      ...current,
+      aiStatus: 'processing',
+      aiError: undefined,
+      updatedAt: now,
+      ...stampBookmarkFieldsFromRecord(current, ['ai'], now),
+    };
+  });
   if (!processing) return { status: 'skipped' };
 
   try {
@@ -219,13 +254,18 @@ export async function classifySingleBookmark(params: {
         current.tags.some((tag, index) => tag !== bookmark.tags[index]);
       const folderId = ruleMatch?.folderId ?? inheritedFolder?.id;
       if (needsReview || edited) {
+        const now = Date.now();
+        const nextFolderId = edited ? current.folderId : (folderId ?? current.folderId);
+        const fields: BookmarkFieldGroup[] =
+          nextFolderId !== current.folderId ? ['ai', 'folderId'] : ['ai'];
         return {
           ...current,
-          folderId: edited ? current.folderId : (folderId ?? current.folderId),
+          folderId: nextFolderId,
           aiStatus: 'review',
           aiSuggestion: suggestion,
           aiError: undefined,
-          updatedAt: Date.now(),
+          updatedAt: now,
+          ...stampBookmarkFieldsFromRecord(current, fields, now),
         };
       }
       return withAiSuggestion(
@@ -243,12 +283,16 @@ export async function classifySingleBookmark(params: {
     };
   } catch (err) {
     const message = (err as Error).message || 'AI 分类异常';
-    const failed = await writeCurrent('processing', (current) => ({
-      ...current,
-      aiStatus: 'failed',
-      aiError: message,
-      updatedAt: Date.now(),
-    }));
+    const failed = await writeCurrent('processing', (current) => {
+      const now = Date.now();
+      return {
+        ...current,
+        aiStatus: 'failed',
+        aiError: message,
+        updatedAt: now,
+        ...stampBookmarkFieldsFromRecord(current, ['ai'], now),
+      };
+    });
     return failed ? { status: 'failed', error: message } : { status: 'skipped' };
   }
 }

@@ -10,14 +10,32 @@ import type {
   AiStatus,
   AiSuggestion,
   AliveStatus,
+  BookmarkFieldGroup,
   BookmarkRecord,
+  FolderFieldGroup,
   FolderIconKey,
   FolderRecord,
+  MergeConflictEntityType,
+  MergeConflictReason,
+  MergeConflictRecord,
+  MergeConflictResolution,
   ReadStatus,
   StorageStats,
 } from '@/types';
 import { compressText, decompressText } from './compression';
 import { ensureDefaultFolders, type VaultDatabase, vaultDb } from './index';
+import {
+  diffTagMeta,
+  getBookmarkFieldGroupValue,
+  getFolderFieldGroupValue,
+  initBookmarkFieldTimestamps,
+  initFolderFieldTimestamps,
+  initTagMeta,
+  makeTombstoneId,
+  stableStringify,
+  stampBookmarkFieldsFromRecord,
+  stampFolderFieldsFromRecord,
+} from './merge-meta';
 
 export function makeBookmarkId(topicId: number, postNumber: number): string {
   return `${topicId}:${postNumber}`;
@@ -52,6 +70,136 @@ export interface UpsertBookmarkResult {
   snapshotBytes: number;
 }
 
+async function recordBookmarkTombstonesInTx(
+  db: VaultDatabase,
+  bookmarkIds: readonly string[],
+  now: number,
+): Promise<void> {
+  if (bookmarkIds.length === 0) return;
+  const uniqueIds = [...new Set(bookmarkIds)];
+  const tombIds = uniqueIds.map((id) => makeTombstoneId('bookmark', id));
+  const existingTombs = await db.tombstones.bulkGet(tombIds);
+  const nextTombs = uniqueIds.map((id, idx) => ({
+    id: tombIds[idx]!,
+    kind: 'bookmark' as const,
+    targetId: id,
+    deletedAt: Math.max(now, existingTombs[idx]?.deletedAt ?? 0),
+  }));
+  await db.tombstones.bulkPut(nextTombs);
+  const conflictIds: string[] = [];
+  for (const id of uniqueIds) {
+    const rows = await db.mergeConflicts
+      .where('[entityType+entityId]')
+      .equals(['bookmark', id])
+      .toArray();
+    for (const row of rows) conflictIds.push(row.id);
+  }
+  if (conflictIds.length > 0) {
+    await db.mergeConflicts.bulkDelete(conflictIds);
+  }
+}
+
+async function recordFolderTombstonesInTx(
+  db: VaultDatabase,
+  entries: ReadonlyArray<{ id: string; targetFolderId: string }>,
+  now: number,
+): Promise<void> {
+  if (entries.length === 0) return;
+  const tombIds = entries.map((e) => makeTombstoneId('folder', e.id));
+  const existingTombs = await db.tombstones.bulkGet(tombIds);
+  const nextTombs = entries.map((entry, idx) => ({
+    id: tombIds[idx]!,
+    kind: 'folder' as const,
+    targetId: entry.id,
+    deletedAt: Math.max(now, existingTombs[idx]?.deletedAt ?? 0),
+    targetFolderId: entry.targetFolderId,
+  }));
+  await db.tombstones.bulkPut(nextTombs);
+  const conflictIds: string[] = [];
+  for (const entry of entries) {
+    const rows = await db.mergeConflicts
+      .where('[entityType+entityId]')
+      .equals(['folder', entry.id])
+      .toArray();
+    for (const row of rows) conflictIds.push(row.id);
+  }
+  if (conflictIds.length > 0) {
+    await db.mergeConflicts.bulkDelete(conflictIds);
+  }
+}
+
+async function resolveFieldConflictsOnExplicitClearInTx(
+  db: VaultDatabase,
+  entityType: MergeConflictEntityType,
+  entityId: string,
+  field: string,
+  now: number,
+): Promise<void> {
+  const rows = await db.mergeConflicts
+    .where('[entityType+entityId]')
+    .equals([entityType, entityId])
+    .toArray();
+  const toResolve: MergeConflictRecord[] = [];
+  for (const row of rows) {
+    if (row.field !== field || row.status === 'resolved') continue;
+    toResolve.push({
+      id: row.id,
+      entityType: row.entityType,
+      entityId: row.entityId,
+      field: row.field,
+      reason: row.reason,
+      status: 'resolved',
+      resolution: 'dismiss',
+      keptUpdatedAt: row.keptUpdatedAt,
+      discardedUpdatedAt: row.discardedUpdatedAt,
+      detectedAt: row.detectedAt,
+      resolvedAt: now,
+      updatedAt: now,
+    });
+  }
+  if (toResolve.length > 0) {
+    await db.mergeConflicts.bulkPut(toResolve);
+  }
+}
+
+async function resolveQuarantineConflictsInTx(
+  db: VaultDatabase,
+  bookmarkId: string,
+  resolution: MergeConflictResolution,
+  now: number,
+  reasons: readonly MergeConflictReason[] = ['remote-tombstone-vs-local-live'],
+): Promise<void> {
+  const rows = await db.mergeConflicts
+    .where('[entityType+entityId]')
+    .equals(['bookmark', bookmarkId])
+    .toArray();
+  const toResolve: MergeConflictRecord[] = [];
+  for (const row of rows) {
+    // 仅解决本次目标隔离/重建事件，绝不触碰独立留存的历次 displaced-old-incarnation 旧代恢复档案
+    if (row.field !== 'lifecycle' || row.status === 'resolved' || !reasons.includes(row.reason)) {
+      continue;
+    }
+    toResolve.push({
+      id: row.id,
+      entityType: row.entityType,
+      entityId: row.entityId,
+      ...(typeof row.entityBornAt === 'number' ? { entityBornAt: row.entityBornAt } : {}),
+      field: row.field,
+      reason: row.reason,
+      status: 'resolved',
+      resolution,
+      keptUpdatedAt: row.keptUpdatedAt,
+      discardedUpdatedAt: row.discardedUpdatedAt,
+      detectedAt: row.detectedAt,
+      resolvedAt: now,
+      updatedAt: now,
+    });
+  }
+  if (toResolve.length > 0) {
+    await db.mergeConflicts.bulkPut(toResolve);
+  }
+}
+
 export async function upsertBookmarkWithSnapshot(
   input: UpsertBookmarkInput,
   db: VaultDatabase = vaultDb,
@@ -69,23 +217,58 @@ export async function upsertBookmarkWithSnapshot(
     compressedSnapshot = await compressText(input.snapshotMarkdown);
   }
 
-  return db.transaction('rw', [db.bookmarks, db.snapshots, db.folders], async () => {
-    const existing = await db.bookmarks.get(id);
-    const wasTrashed = Boolean(existing?.deletedAt);
-    const duplicated = Boolean(existing && !wasTrashed);
+  return db.transaction(
+    'rw',
+    [db.bookmarks, db.snapshots, db.folders, db.tombstones, db.mergeConflicts, db.nativeIgnored],
+    async () => {
+      const [existing, tomb, ignored] = await Promise.all([
+        db.bookmarks.get(id),
+        db.tombstones.get(makeTombstoneId('bookmark', id)),
+        db.nativeIgnored.get(id),
+      ]);
+      const wasTrashed = Boolean(existing?.deletedAt);
+      const duplicated = Boolean(existing && !wasTrashed);
 
-    // 若新建记录（或从回收站恢复时仍处于待整理）未显式指定目录，自动继承同帖已有分类防止同帖拆散
-    let inheritedFolderId: string | null = null;
-    if (!input.folderId && (!existing || (wasTrashed && existing.folderId === 'inbox'))) {
-      inheritedFolderId = await resolveTopicExistingFolderIdInTx(input.topicId, id, db);
-    }
+      // 若新建记录（或从回收站恢复时仍处于待整理）未显式指定目录，自动继承同帖已有分类防止同帖拆散
+      let inheritedFolderId: string | null = null;
+      if (!input.folderId && (!existing || (wasTrashed && existing.folderId === 'inbox'))) {
+        inheritedFolderId = await resolveTopicExistingFolderIdInTx(input.topicId, id, db);
+      }
 
-    const snapshotBytes = compressedSnapshot
-      ? compressedSnapshot.byteLength
-      : (existing?.snapshotSizeBytes ?? 0);
+      const snapshotBytes = compressedSnapshot
+        ? compressedSnapshot.byteLength
+        : (existing?.snapshotSizeBytes ?? 0);
 
-    const record: BookmarkRecord = existing
-      ? {
+      let record: BookmarkRecord;
+      if (existing) {
+        const nextFolderId =
+          input.folderId ??
+          (wasTrashed && existing.folderId === 'inbox' && inheritedFolderId
+            ? inheritedFolderId
+            : existing.folderId);
+        const changedFields: BookmarkFieldGroup[] = ['meta'];
+        if (nextFolderId !== existing.folderId) changedFields.push('folderId');
+        if (wasTrashed) changedFields.push('deletedAt');
+        const clocks = stampBookmarkFieldsFromRecord(existing, changedFields, now);
+        const tDel = Math.max(existing.quarantinedByTombstoneAt ?? 0, tomb?.deletedAt ?? 0);
+        const recreatedAt =
+          wasTrashed && tDel > 0
+            ? Math.max(now, existing.recreatedAt ?? 0, tDel + 1)
+            : existing.recreatedAt;
+        const purgedBefore =
+          wasTrashed && tDel > 0
+            ? Math.max(existing.purgedBefore ?? 0, tDel)
+            : existing.purgedBefore;
+        if (wasTrashed && tDel > 0) {
+          if (tomb) await db.tombstones.delete(tomb.id);
+          await resolveQuarantineConflictsInTx(db, id, 'restore', now, [
+            'remote-tombstone-vs-local-live',
+            'tombstone-ambiguous-recreate',
+            'native-ignored-ambiguous',
+          ]);
+        }
+
+        record = {
           ...existing,
           url: input.url,
           title: input.title || existing.title,
@@ -93,18 +276,35 @@ export async function upsertBookmarkWithSnapshot(
           discourseCategory: input.discourseCategory || existing.discourseCategory,
           isPrivateMessage: existing.isPrivateMessage || input.isPrivateMessage,
           discourseTags: discourseTags.length > 0 ? discourseTags : existing.discourseTags,
-          folderId:
-            input.folderId ??
-            (wasTrashed && existing.folderId === 'inbox' && inheritedFolderId
-              ? inheritedFolderId
-              : existing.folderId),
+          folderId: nextFolderId,
           deletedAt: undefined,
+          quarantinedByTombstoneAt: undefined,
+          recreatedAt,
+          purgedBefore,
           postCreatedAt: input.postCreatedAt ?? existing.postCreatedAt,
           hasSnapshot: Boolean(compressedSnapshot) || existing.hasSnapshot,
           snapshotSizeBytes: snapshotBytes,
           updatedAt: now,
+          ...clocks,
+        };
+      } else {
+        const initialTags = input.tags ?? [];
+        const tDel = tomb?.deletedAt ?? 0;
+        const hasPriorDeletion = Boolean(tomb || ignored);
+        const recreatedAt = hasPriorDeletion ? Math.max(now, tDel + 1) : undefined;
+        const purgedBefore = tDel > 0 ? tDel : undefined;
+        if (tomb) {
+          await db.tombstones.delete(tomb.id);
         }
-      : {
+        if (hasPriorDeletion) {
+          await resolveQuarantineConflictsInTx(db, id, 'restore', now, [
+            'remote-tombstone-vs-local-live',
+            'tombstone-ambiguous-recreate',
+            'native-ignored-ambiguous',
+          ]);
+        }
+
+        record = {
           id,
           topicId: input.topicId,
           postNumber: input.postNumber,
@@ -114,7 +314,7 @@ export async function upsertBookmarkWithSnapshot(
           discourseCategory: input.discourseCategory,
           discourseTags,
           folderId: input.folderId ?? inheritedFolderId ?? 'inbox',
-          tags: input.tags ?? [],
+          tags: initialTags,
           summary: input.summary ?? '',
           note: input.note?.trim() || undefined,
           contentType: 'other',
@@ -133,22 +333,28 @@ export async function upsertBookmarkWithSnapshot(
           snapshotSizeBytes: snapshotBytes,
           createdAt: input.createdAt ?? now,
           updatedAt: now,
+          fieldTimestamps: initBookmarkFieldTimestamps(now),
+          tagMeta: initTagMeta(initialTags, now),
+          ...(recreatedAt !== undefined ? { recreatedAt } : {}),
+          ...(purgedBefore !== undefined ? { purgedBefore } : {}),
         };
+      }
 
-    await db.bookmarks.put(record);
+      await db.bookmarks.put(record);
 
-    if (compressedSnapshot) {
-      await db.snapshots.put({
-        bookmarkId: id,
-        format: 'md-gzip',
-        compressed: compressedSnapshot,
-        rawCharCount,
-        capturedAt: now,
-      });
-    }
+      if (compressedSnapshot) {
+        await db.snapshots.put({
+          bookmarkId: id,
+          format: 'md-gzip',
+          compressed: compressedSnapshot,
+          rawCharCount,
+          capturedAt: now,
+        });
+      }
 
-    return { bookmark: record, duplicated, snapshotBytes };
-  });
+      return { bookmark: record, duplicated, snapshotBytes };
+    },
+  );
 }
 
 /** 原生书签导入/增量同步专用幂等写入：绝不复活回收站内条目，绝不覆盖用户已整理的目录/标签/批注 */
@@ -211,6 +417,22 @@ export async function importNativeBookmarkRecord(
         patch.postCreatedAt = input.postCreatedAt;
       }
       if (Object.keys(patch).length > 0) {
+        const stampedFields: BookmarkFieldGroup[] = [];
+        if (patch.note !== undefined) stampedFields.push('note');
+        if (
+          patch.discoursePostId !== undefined ||
+          patch.discourseCategory !== undefined ||
+          patch.discourseTags !== undefined ||
+          patch.excerpt !== undefined ||
+          patch.postCreatedAt !== undefined ||
+          patch.isPrivateMessage !== undefined
+        ) {
+          stampedFields.push('meta');
+        }
+        if (stampedFields.length > 0 && existing.fieldTimestamps) {
+          const clocks = stampBookmarkFieldsFromRecord(existing, stampedFields, now);
+          Object.assign(patch, clocks);
+        }
         await db.bookmarks.update(id, patch);
         return { status: 'existing', bookmark: { ...existing, ...patch } };
       }
@@ -248,6 +470,8 @@ export async function importNativeBookmarkRecord(
       snapshotSizeBytes: 0,
       createdAt: input.createdAt,
       updatedAt: now,
+      fieldTimestamps: initBookmarkFieldTimestamps(now),
+      tagMeta: initTagMeta([], now),
     };
     await db.bookmarks.put(record);
     return { status: 'imported', bookmark: record };
@@ -284,6 +508,7 @@ export async function saveBackfilledSnapshot(
       capturedAt: now,
     });
 
+    const clocks = stampBookmarkFieldsFromRecord(existing, ['aliveStatus', 'meta'], now);
     await db.bookmarks.update(bookmarkId, {
       hasSnapshot: true,
       snapshotSizeBytes: compressed.byteLength,
@@ -299,6 +524,7 @@ export async function saveBackfilledSnapshot(
           ? existing.discourseTags
           : readTagNames(extra?.discourseTags),
       updatedAt: now,
+      ...clocks,
     });
 
     return { snapshotBytes: compressed.byteLength };
@@ -316,11 +542,15 @@ export async function markSnapshotBackfillUnavailable(
     .where('id')
     .equals(bookmarkId)
     .and((row) => !row.deletedAt && !row.hasSnapshot)
-    .modify({
-      aliveStatus,
-      snapshotBackfillFailed: true,
-      lastCheckedAt: now,
-      updatedAt: now,
+    .modify((row) => {
+      const clocks = stampBookmarkFieldsFromRecord(row, ['aliveStatus'], now);
+      row.aliveStatus = aliveStatus;
+      row.snapshotBackfillFailed = true;
+      row.lastCheckedAt = now;
+      row.updatedAt = now;
+      row.fieldTimestamps = clocks.fieldTimestamps;
+      if (clocks.fieldPrevTimestamps) row.fieldPrevTimestamps = clocks.fieldPrevTimestamps;
+      if (clocks.fieldPrevHashes) row.fieldPrevHashes = clocks.fieldPrevHashes;
     });
 }
 
@@ -335,18 +565,20 @@ export async function getBookmarksNeedingSnapshotBackfill(
   return typeof limit === 'number' && limit > 0 ? candidates.slice(0, limit) : candidates;
 }
 
-/** 永久彻底删除单条收藏（级联删除快照与 AI 队列任务，返回是否源自原生书签供防复活记录） */
+/** 永久彻底删除单条收藏（级联删除快照、AI 队列与冲突，并写入防复活墓碑） */
 export async function deleteBookmark(
   bookmarkId: string,
   db: VaultDatabase = vaultDb,
 ): Promise<{ wasNative: boolean }> {
+  const now = Date.now();
   return db.transaction(
     'rw',
-    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored],
+    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored, db.tombstones, db.mergeConflicts],
     async () => {
       const existing = await db.bookmarks.get(bookmarkId);
       const wasNative = existing?.source === 'native-import' || existing?.source === 'native-sync';
       if (wasNative) await db.nativeIgnored.put({ id: bookmarkId });
+      await recordBookmarkTombstonesInTx(db, [bookmarkId], now);
       await db.bookmarks.delete(bookmarkId);
       await db.snapshots.delete(bookmarkId);
       await db.aiQueue.where('bookmarkId').equals(bookmarkId).delete();
@@ -358,11 +590,14 @@ export async function deleteBookmark(
 // 删除会同时取消队列任务，恢复收藏时不能继续显示为整理中。
 function trashedBookmark(bookmark: BookmarkRecord, now: number): BookmarkRecord {
   const cancelled = bookmark.aiStatus === 'pending' || bookmark.aiStatus === 'processing';
+  const fields: BookmarkFieldGroup[] = cancelled ? ['deletedAt', 'ai'] : ['deletedAt'];
+  const clocks = stampBookmarkFieldsFromRecord(bookmark, fields, now);
   return {
     ...bookmark,
     deletedAt: now,
     updatedAt: now,
     aiStatus: cancelled ? 'skipped' : bookmark.aiStatus,
+    ...clocks,
   };
 }
 
@@ -400,7 +635,7 @@ export async function softDeleteBookmarksBatch(
   });
 }
 
-/** 批量永久删除：单事务彻底删除选中的收藏及其离线快照与 AI 队列 */
+/** 批量永久删除：单事务彻底删除选中的收藏及其离线快照、AI 队列与冲突，并写入防复活墓碑 */
 export async function permanentlyDeleteBookmarksBatch(
   bookmarkIds: string[],
   db: VaultDatabase = vaultDb,
@@ -408,9 +643,10 @@ export async function permanentlyDeleteBookmarksBatch(
   if (bookmarkIds.length === 0) {
     return { deletedCount: 0, freedSnapshotBytes: 0 };
   }
+  const now = Date.now();
   return db.transaction(
     'rw',
-    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored],
+    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored, db.tombstones, db.mergeConflicts],
     async () => {
       const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
         Boolean(b),
@@ -424,6 +660,7 @@ export async function permanentlyDeleteBookmarksBatch(
         .map((b) => b.id);
       const freedSnapshotBytes = records.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
       await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
+      await recordBookmarkTombstonesInTx(db, ids, now);
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
       await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
@@ -451,7 +688,12 @@ export async function moveBookmarksFolderBatch(
     );
     if (records.length === 0) return 0;
     await db.bookmarks.bulkPut(
-      records.map((b) => ({ ...b, folderId: targetFolderId, updatedAt: now })),
+      records.map((b) => ({
+        ...b,
+        folderId: targetFolderId,
+        updatedAt: now,
+        ...stampBookmarkFieldsFromRecord(b, ['folderId'], now),
+      })),
     );
     return records.length;
   });
@@ -493,7 +735,13 @@ export async function updateBookmarksTagsBatch(
         nextTags.length === item.tags.length &&
         nextTags.every((tag, idx) => tag === item.tags[idx]);
       if (!isSame) {
-        changed.push({ ...item, tags: nextTags, updatedAt: now });
+        changed.push({
+          ...item,
+          tags: nextTags,
+          tagMeta: diffTagMeta(item.tags, nextTags, item.tagMeta, now, item.updatedAt),
+          updatedAt: now,
+          ...stampBookmarkFieldsFromRecord(item, ['tags'], now),
+        });
       }
     }
 
@@ -517,7 +765,14 @@ export async function updateBookmarksReadStatusBatch(
       Boolean(b && !b.deletedAt && b.readStatus !== readStatus),
     );
     if (records.length === 0) return 0;
-    await db.bookmarks.bulkPut(records.map((b) => ({ ...b, readStatus, updatedAt: now })));
+    await db.bookmarks.bulkPut(
+      records.map((b) => ({
+        ...b,
+        readStatus,
+        updatedAt: now,
+        ...stampBookmarkFieldsFromRecord(b, ['readStatus'], now),
+      })),
+    );
     return records.length;
   });
 }
@@ -541,42 +796,109 @@ export async function updateBookmarksStarBatch(
         starred,
         starredAt: starred ? now : undefined,
         updatedAt: now,
+        ...stampBookmarkFieldsFromRecord(b, ['starred'], now),
       })),
     );
     return records.length;
   });
 }
 
-/** 从回收站恢复单条收藏 */
+/** 从回收站恢复单条收藏（若是远端墓碑隔离项，解除隔离并写入明确重建边界） */
 export async function restoreBookmark(
   bookmarkId: string,
   db: VaultDatabase = vaultDb,
 ): Promise<boolean> {
-  const existing = await db.bookmarks.get(bookmarkId);
-  if (!existing?.deletedAt) return false;
-  await db.bookmarks.update(bookmarkId, { deletedAt: undefined, updatedAt: Date.now() });
-  return true;
+  const now = Date.now();
+  return db.transaction(
+    'rw',
+    [db.bookmarks, db.snapshots, db.tombstones, db.mergeConflicts],
+    async () => {
+      const existing = await db.bookmarks.get(bookmarkId);
+      if (!existing?.deletedAt) return false;
+      const tomb = await db.tombstones.get(makeTombstoneId('bookmark', bookmarkId));
+      const tDel = Math.max(existing.quarantinedByTombstoneAt ?? 0, tomb?.deletedAt ?? 0);
+      const clocks = stampBookmarkFieldsFromRecord(existing, ['deletedAt'], now);
+      const recreatedAt = tDel > 0 ? Math.max(now, existing.recreatedAt ?? 0, tDel + 1) : undefined;
+      const next: BookmarkRecord = {
+        ...existing,
+        deletedAt: undefined,
+        quarantinedByTombstoneAt: undefined,
+        updatedAt: now,
+        ...clocks,
+        ...(tDel > 0 && recreatedAt !== undefined
+          ? {
+              recreatedAt,
+              purgedBefore: Math.max(existing.purgedBefore ?? 0, tDel),
+            }
+          : {}),
+      };
+      await db.bookmarks.put(next);
+      if (tomb) await db.tombstones.delete(tomb.id);
+      if (tDel > 0 && recreatedAt !== undefined) {
+        const snap = await db.snapshots.get(bookmarkId);
+        if (snap && snap.capturedAt <= tDel) {
+          await db.snapshots.update(bookmarkId, { capturedAt: recreatedAt });
+        }
+        await resolveQuarantineConflictsInTx(db, bookmarkId, 'restore', now);
+      }
+      return true;
+    },
+  );
 }
 
-/** 批量恢复回收站中的收藏（单事务写入） */
+/** 批量恢复回收站中的收藏（单事务写入，自动解除远端墓碑隔离并写重建边界） */
 export async function restoreBookmarksBatch(
   bookmarkIds?: string[],
   db: VaultDatabase = vaultDb,
 ): Promise<number> {
   const now = Date.now();
-  return db.transaction('rw', [db.bookmarks], async () => {
-    const candidates = bookmarkIds
-      ? (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
-          Boolean(b?.deletedAt),
-        )
-      : await db.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
+  return db.transaction(
+    'rw',
+    [db.bookmarks, db.snapshots, db.tombstones, db.mergeConflicts],
+    async () => {
+      const candidates = bookmarkIds
+        ? (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
+            Boolean(b?.deletedAt),
+          )
+        : await db.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
 
-    if (candidates.length === 0) return 0;
-    await db.bookmarks.bulkPut(
-      candidates.map((item) => ({ ...item, deletedAt: undefined, updatedAt: now })),
-    );
-    return candidates.length;
-  });
+      if (candidates.length === 0) return 0;
+      const tombIds = candidates.map((item) => makeTombstoneId('bookmark', item.id));
+      const tombs = await db.tombstones.bulkGet(tombIds);
+      const tombToDelete: string[] = [];
+      const updated: BookmarkRecord[] = [];
+      for (const [idx, item] of candidates.entries()) {
+        const tomb = tombs[idx];
+        const tDel = Math.max(item.quarantinedByTombstoneAt ?? 0, tomb?.deletedAt ?? 0);
+        const clocks = stampBookmarkFieldsFromRecord(item, ['deletedAt'], now);
+        const recreatedAt = tDel > 0 ? Math.max(now, item.recreatedAt ?? 0, tDel + 1) : undefined;
+        updated.push({
+          ...item,
+          deletedAt: undefined,
+          quarantinedByTombstoneAt: undefined,
+          updatedAt: now,
+          ...clocks,
+          ...(tDel > 0 && recreatedAt !== undefined
+            ? {
+                recreatedAt,
+                purgedBefore: Math.max(item.purgedBefore ?? 0, tDel),
+              }
+            : {}),
+        });
+        if (tomb) tombToDelete.push(tomb.id);
+        if (tDel > 0 && recreatedAt !== undefined) {
+          const snap = await db.snapshots.get(item.id);
+          if (snap && snap.capturedAt <= tDel) {
+            await db.snapshots.update(item.id, { capturedAt: recreatedAt });
+          }
+          await resolveQuarantineConflictsInTx(db, item.id, 'restore', now);
+        }
+      }
+      await db.bookmarks.bulkPut(updated);
+      if (tombToDelete.length > 0) await db.tombstones.bulkDelete(tombToDelete);
+      return candidates.length;
+    },
+  );
 }
 
 export interface TrashPurgeResult {
@@ -585,11 +907,12 @@ export interface TrashPurgeResult {
   deletedNativeIds?: string[];
 }
 
-/** 一键清空回收站（单事务彻底删除回收站内全部记录及离线快照） */
+/** 一键清空回收站（单事务彻底删除回收站内全部记录、离线快照与冲突，并写入防复活墓碑） */
 export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurgeResult> {
+  const now = Date.now();
   return db.transaction(
     'rw',
-    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored],
+    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored, db.tombstones, db.mergeConflicts],
     async () => {
       const trashed = await db.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
       if (trashed.length === 0) {
@@ -601,6 +924,7 @@ export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurg
         .map((b) => b.id);
       const freedSnapshotBytes = trashed.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
       await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
+      await recordBookmarkTombstonesInTx(db, ids, now);
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
       await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
@@ -609,7 +933,7 @@ export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurg
   );
 }
 
-/** 按保留天数自动清理已过期的回收站条目（retentionDays <= 0 时跳过） */
+/** 按保留天数自动清理已过期的回收站条目（豁免远端墓碑未决隔离项，retentionDays <= 0 时跳过） */
 export async function purgeExpiredTrash(
   retentionDays: number,
   db: VaultDatabase = vaultDb,
@@ -621,10 +945,13 @@ export async function purgeExpiredTrash(
   const cutoff = now - retentionDays * 86_400_000;
   return db.transaction(
     'rw',
-    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored],
+    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored, db.tombstones, db.mergeConflicts],
     async () => {
       const expired = await db.bookmarks
-        .filter((b) => typeof b.deletedAt === 'number' && b.deletedAt <= cutoff)
+        .filter(
+          (b) =>
+            typeof b.deletedAt === 'number' && b.deletedAt <= cutoff && !b.quarantinedByTombstoneAt,
+        )
         .toArray();
       if (expired.length === 0) {
         return { deletedCount: 0, freedSnapshotBytes: 0, deletedNativeIds: [] };
@@ -635,6 +962,7 @@ export async function purgeExpiredTrash(
         .map((b) => b.id);
       const freedSnapshotBytes = expired.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
       await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
+      await recordBookmarkTombstonesInTx(db, ids, now);
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
       await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
@@ -657,19 +985,39 @@ export async function updateBookmarkReadStatus(
   readStatus: ReadStatus,
   db: VaultDatabase = vaultDb,
 ): Promise<void> {
-  await db.bookmarks.update(bookmarkId, { readStatus, updatedAt: Date.now() });
+  const now = Date.now();
+  await db.transaction('rw', [db.bookmarks], async () => {
+    const existing = await db.bookmarks.get(bookmarkId);
+    if (!existing) return;
+    const clocks = stampBookmarkFieldsFromRecord(existing, ['readStatus'], now);
+    await db.bookmarks.update(bookmarkId, { readStatus, updatedAt: now, ...clocks });
+  });
 }
 
-/** 保存或清空单条收藏的个人批注（纯热表增量更新，不触碰冷表快照） */
+/**
+ * 保存或清空单条收藏的个人批注（纯热表增量更新，不触碰冷表快照）：
+ * - 普通非空编辑/自动保存仅更新主值与 note 字段时钟，绝不销毁未决合并冲突候选
+ * - 显式清空批注时在同一事务内将 note 字段未决冲突标为已解决并剥离载荷，防止敏感文本再导出
+ */
 export async function updateBookmarkNote(
   bookmarkId: string,
   note: string,
   db: VaultDatabase = vaultDb,
 ): Promise<string | undefined> {
   const normalized = note.trim() ? note.trim() : undefined;
-  await db.bookmarks.update(bookmarkId, {
-    note: normalized,
-    updatedAt: Date.now(),
+  const now = Date.now();
+  await db.transaction('rw', [db.bookmarks, db.mergeConflicts], async () => {
+    const existing = await db.bookmarks.get(bookmarkId);
+    if (!existing) return;
+    const clocks = stampBookmarkFieldsFromRecord(existing, ['note'], now);
+    await db.bookmarks.update(bookmarkId, {
+      note: normalized,
+      updatedAt: now,
+      ...clocks,
+    });
+    if (normalized === undefined) {
+      await resolveFieldConflictsOnExplicitClearInTx(db, 'bookmark', bookmarkId, 'note', now);
+    }
   });
   return normalized;
 }
@@ -688,7 +1036,12 @@ export async function markAllBookmarksRead(
     const changed: BookmarkRecord[] = [];
     for (const item of candidates) {
       if (!item.deletedAt && item.readStatus === 'unread') {
-        changed.push({ ...item, readStatus: 'read', updatedAt: now });
+        changed.push({
+          ...item,
+          readStatus: 'read',
+          updatedAt: now,
+          ...stampBookmarkFieldsFromRecord(item, ['readStatus'], now),
+        });
       }
     }
     if (changed.length > 0) {
@@ -716,6 +1069,7 @@ export async function addTagToBookmark(
     return { tags: existing?.tags ?? [], addedTag: null };
   }
 
+  const now = Date.now();
   return db.transaction('rw', [db.bookmarks], async () => {
     const all = await db.bookmarks.toArray();
     const target = all.find((b) => b.id === bookmarkId);
@@ -730,7 +1084,13 @@ export async function addTagToBookmark(
       nextTags.some((tag, idx) => tag !== target.tags[idx]);
 
     if (changed) {
-      await db.bookmarks.update(bookmarkId, { tags: nextTags, updatedAt: Date.now() });
+      const clocks = stampBookmarkFieldsFromRecord(target, ['tags'], now);
+      await db.bookmarks.update(bookmarkId, {
+        tags: nextTags,
+        tagMeta: diffTagMeta(target.tags, nextTags, target.tagMeta, now, target.updatedAt),
+        updatedAt: now,
+        ...clocks,
+      });
     }
     return { tags: nextTags, addedTag: canonicalIncoming ?? cleaned };
   });
@@ -769,7 +1129,13 @@ export async function renameOrMergeTag(
       if (!item.tags.includes(src)) continue;
       const replaced = item.tags.map((t) => (t === src ? dst : t));
       const deduped = normalizeTags(replaced, [dst], 8);
-      changed.push({ ...item, tags: deduped, updatedAt: now });
+      changed.push({
+        ...item,
+        tags: deduped,
+        tagMeta: diffTagMeta(item.tags, deduped, item.tagMeta, now, item.updatedAt),
+        updatedAt: now,
+        ...stampBookmarkFieldsFromRecord(item, ['tags'], now),
+      });
     }
 
     if (changed.length > 0) {
@@ -802,7 +1168,13 @@ export async function deleteTagsFromAllBookmarks(
     for (const item of all) {
       const nextTags = item.tags.filter((t) => !deleteSet.has(t));
       if (nextTags.length !== item.tags.length) {
-        changed.push({ ...item, tags: nextTags, updatedAt: now });
+        changed.push({
+          ...item,
+          tags: nextTags,
+          tagMeta: diffTagMeta(item.tags, nextTags, item.tagMeta, now, item.updatedAt),
+          updatedAt: now,
+          ...stampBookmarkFieldsFromRecord(item, ['tags'], now),
+        });
       }
     }
 
@@ -817,16 +1189,20 @@ export async function toggleBookmarkStar(
   bookmarkId: string,
   db: VaultDatabase = vaultDb,
 ): Promise<boolean> {
-  const existing = await db.bookmarks.get(bookmarkId);
-  if (!existing) return false;
-  const nextStarred = !existing.starred;
   const now = Date.now();
-  await db.bookmarks.update(bookmarkId, {
-    starred: nextStarred,
-    starredAt: nextStarred ? now : undefined,
-    updatedAt: now,
+  return db.transaction('rw', [db.bookmarks], async () => {
+    const existing = await db.bookmarks.get(bookmarkId);
+    if (!existing) return false;
+    const nextStarred = !existing.starred;
+    const clocks = stampBookmarkFieldsFromRecord(existing, ['starred'], now);
+    await db.bookmarks.update(bookmarkId, {
+      starred: nextStarred,
+      starredAt: nextStarred ? now : undefined,
+      updatedAt: now,
+      ...clocks,
+    });
+    return nextStarred;
   });
-  return nextStarred;
 }
 
 export async function updateBookmarkAliveStatus(
@@ -835,10 +1211,16 @@ export async function updateBookmarkAliveStatus(
   db: VaultDatabase = vaultDb,
 ): Promise<void> {
   const now = Date.now();
-  await db.bookmarks.update(bookmarkId, {
-    aliveStatus,
-    lastCheckedAt: now,
-    updatedAt: now,
+  await db.transaction('rw', [db.bookmarks], async () => {
+    const existing = await db.bookmarks.get(bookmarkId);
+    if (!existing) return;
+    const clocks = stampBookmarkFieldsFromRecord(existing, ['aliveStatus'], now);
+    await db.bookmarks.update(bookmarkId, {
+      aliveStatus,
+      lastCheckedAt: now,
+      updatedAt: now,
+      ...clocks,
+    });
   });
 }
 
@@ -867,6 +1249,7 @@ export async function createFolder(
     order: maxOrder + 1,
     createdAt: now,
     updatedAt: now,
+    fieldTimestamps: initFolderFieldTimestamps(now),
   };
   await db.folders.put(folder);
   return folder;
@@ -884,12 +1267,13 @@ export async function updateFolder(
 ): Promise<FolderRecord> {
   await ensureDefaultFolders(db);
   const now = Date.now();
-  return db.transaction('rw', [db.folders], async () => {
+  return db.transaction('rw', [db.folders, db.mergeConflicts], async () => {
     const existing = await db.folders.get(folderId);
     if (!existing) {
       throw new Error('分类不存在');
     }
 
+    const changedFields: FolderFieldGroup[] = [];
     let nextName = existing.name;
     if (patch.name !== undefined) {
       const trimmed = patch.name.trim();
@@ -906,12 +1290,21 @@ export async function updateFolder(
         }
       }
       nextName = trimmed;
+      changedFields.push('name');
     }
 
     const nextDescription =
       patch.description !== undefined
         ? patch.description.trim() || undefined
         : existing.description;
+    if (patch.description !== undefined) {
+      changedFields.push('description');
+    }
+    if (patch.icon !== undefined) {
+      changedFields.push('icon');
+    }
+
+    const clocks = stampFolderFieldsFromRecord(existing, changedFields, now);
 
     const updated: FolderRecord = {
       ...existing,
@@ -919,8 +1312,12 @@ export async function updateFolder(
       description: nextDescription,
       icon: patch.icon !== undefined ? patch.icon : existing.icon,
       updatedAt: now,
+      ...clocks,
     };
     await db.folders.put(updated);
+    if (patch.description !== undefined && nextDescription === undefined) {
+      await resolveFieldConflictsOnExplicitClearInTx(db, 'folder', folderId, 'description', now);
+    }
     return updated;
   });
 }
@@ -964,7 +1361,12 @@ export async function reorderFolders(
     const changed: FolderRecord[] = [];
     const result = arranged.map((folder, index) => {
       if (folder.order === index) return folder;
-      const next: FolderRecord = { ...folder, order: index, updatedAt: now };
+      const next: FolderRecord = {
+        ...folder,
+        order: index,
+        updatedAt: now,
+        ...stampFolderFieldsFromRecord(folder, ['order'], now),
+      };
       changed.push(next);
       return next;
     });
@@ -976,7 +1378,7 @@ export async function reorderFolders(
   });
 }
 
-/** 合并分类或删除并迁移到指定分类（单事务迁移所有含回收站内的帖子，并删除源分类） */
+/** 合并分类或删除并迁移到指定分类（单事务迁移所有含回收站内的帖子，并写入防复活分类墓碑） */
 export async function mergeOrDeleteFolder(
   sourceFolderId: string,
   targetFolderId = 'inbox',
@@ -990,35 +1392,41 @@ export async function mergeOrDeleteFolder(
   }
   await ensureDefaultFolders(db);
   const now = Date.now();
-  return db.transaction('rw', [db.folders, db.bookmarks], async () => {
-    const [source, target] = await Promise.all([
-      db.folders.get(sourceFolderId),
-      db.folders.get(targetFolderId),
-    ]);
-    if (!source) {
-      throw new Error('待操作的分类不存在');
-    }
-    if (!target) {
-      throw new Error('目标分类不存在');
-    }
+  return db.transaction(
+    'rw',
+    [db.folders, db.bookmarks, db.snapshots, db.tombstones, db.mergeConflicts],
+    async () => {
+      const [source, target] = await Promise.all([
+        db.folders.get(sourceFolderId),
+        db.folders.get(targetFolderId),
+      ]);
+      if (!source) {
+        throw new Error('待操作的分类不存在');
+      }
+      if (!target) {
+        throw new Error('目标分类不存在');
+      }
 
-    const affected = await db.bookmarks.where('folderId').equals(sourceFolderId).toArray();
-    if (affected.length > 0) {
-      await db.bookmarks.bulkPut(
-        affected.map((b) => ({
-          ...b,
-          folderId: targetFolderId,
-          updatedAt: now,
-        })),
-      );
-    }
-    await db.folders.delete(sourceFolderId);
-    return {
-      movedBookmarks: affected.length,
-      sourceName: source.name,
-      targetName: target.name,
-    };
-  });
+      const affected = await db.bookmarks.where('folderId').equals(sourceFolderId).toArray();
+      if (affected.length > 0) {
+        await db.bookmarks.bulkPut(
+          affected.map((b) => ({
+            ...b,
+            folderId: targetFolderId,
+            updatedAt: now,
+            ...stampBookmarkFieldsFromRecord(b, ['folderId'], now),
+          })),
+        );
+      }
+      await db.folders.delete(sourceFolderId);
+      await recordFolderTombstonesInTx(db, [{ id: sourceFolderId, targetFolderId }], now);
+      return {
+        movedBookmarks: affected.length,
+        sourceName: source.name,
+        targetName: target.name,
+      };
+    },
+  );
 }
 
 export async function deleteFolder(
@@ -1029,29 +1437,42 @@ export async function deleteFolder(
   await mergeOrDeleteFolder(folderId, targetFolderId, db);
 }
 
-/** 清理空分类（仅删除非系统且全库含回收站均无帖子的分类，单事务执行） */
+/** 清理空分类（仅删除非系统且全库含回收站均无帖子的分类，单事务执行并写入防复活墓碑） */
 export async function deleteEmptyFolders(
   folderIds: string[],
   db: VaultDatabase = vaultDb,
 ): Promise<{ deletedCount: number; deletedIds: string[] }> {
   if (folderIds.length === 0) return { deletedCount: 0, deletedIds: [] };
   await ensureDefaultFolders(db);
-  return db.transaction('rw', [db.folders, db.bookmarks], async () => {
-    const idSet = new Set(folderIds.filter((id) => id !== 'inbox'));
-    if (idSet.size === 0) return { deletedCount: 0, deletedIds: [] };
+  const now = Date.now();
+  return db.transaction(
+    'rw',
+    [db.folders, db.bookmarks, db.snapshots, db.tombstones, db.mergeConflicts],
+    async () => {
+      const idSet = new Set(folderIds.filter((id) => id !== 'inbox'));
+      if (idSet.size === 0) return { deletedCount: 0, deletedIds: [] };
 
-    const [folders, bookmarks] = await Promise.all([db.folders.toArray(), db.bookmarks.toArray()]);
-    const nonEmptyFolderIds = new Set(bookmarks.map((b) => b.folderId));
+      const [folders, bookmarks] = await Promise.all([
+        db.folders.toArray(),
+        db.bookmarks.toArray(),
+      ]);
+      const nonEmptyFolderIds = new Set(bookmarks.map((b) => b.folderId));
 
-    const toDelete = folders
-      .filter((f) => !f.isSystem && idSet.has(f.id) && !nonEmptyFolderIds.has(f.id))
-      .map((f) => f.id);
+      const toDelete = folders
+        .filter((f) => !f.isSystem && idSet.has(f.id) && !nonEmptyFolderIds.has(f.id))
+        .map((f) => f.id);
 
-    if (toDelete.length > 0) {
-      await db.folders.bulkDelete(toDelete);
-    }
-    return { deletedCount: toDelete.length, deletedIds: toDelete };
-  });
+      if (toDelete.length > 0) {
+        await db.folders.bulkDelete(toDelete);
+        await recordFolderTombstonesInTx(
+          db,
+          toDelete.map((id) => ({ id, targetFolderId: 'inbox' })),
+          now,
+        );
+      }
+      return { deletedCount: toDelete.length, deletedIds: toDelete };
+    },
+  );
 }
 
 export function withAiSuggestion(
@@ -1060,10 +1481,21 @@ export function withAiSuggestion(
   targetFolderId: string,
   finalTags: string[],
 ): BookmarkRecord {
+  const now = Date.now();
+  const fields: BookmarkFieldGroup[] = ['ai'];
+  if (targetFolderId !== bookmark.folderId) fields.push('folderId');
+  const tagsChanged =
+    finalTags.length !== bookmark.tags.length ||
+    finalTags.some((tag, idx) => tag !== bookmark.tags[idx]);
+  if (tagsChanged) fields.push('tags');
+  const clocks = stampBookmarkFieldsFromRecord(bookmark, fields, now);
   return {
     ...bookmark,
     folderId: targetFolderId,
     tags: finalTags,
+    tagMeta: tagsChanged
+      ? diffTagMeta(bookmark.tags, finalTags, bookmark.tagMeta, now, bookmark.updatedAt)
+      : bookmark.tagMeta,
     summary: suggestion.summary || bookmark.summary,
     contentType: suggestion.contentType,
     timeliness: suggestion.timeliness,
@@ -1071,7 +1503,8 @@ export function withAiSuggestion(
     aiStatus: 'done',
     aiSuggestion: undefined,
     aiError: undefined,
-    updatedAt: Date.now(),
+    updatedAt: now,
+    ...clocks,
   };
 }
 
@@ -1182,6 +1615,8 @@ export async function applyAiSuggestionsBatch(
             description: '由 AI 建议并经用户批量确认创建',
             order: maxOrder,
             createdAt: now,
+            updatedAt: now,
+            fieldTimestamps: initFolderFieldTimestamps(now),
           };
           folderByLower.set(key, created);
           createdFolders.push(created);
@@ -1196,10 +1631,21 @@ export async function applyAiSuggestionsBatch(
         canonicalTags.push(t);
       }
 
+      const batchFields: BookmarkFieldGroup[] = ['ai'];
+      if (targetFolderId !== bookmark.folderId) batchFields.push('folderId');
+      const tagsChanged =
+        finalTags.length !== bookmark.tags.length ||
+        finalTags.some((tag, idx) => tag !== bookmark.tags[idx]);
+      if (tagsChanged) batchFields.push('tags');
+      const clocks = stampBookmarkFieldsFromRecord(bookmark, batchFields, now);
+
       changedBookmarks.push({
         ...bookmark,
         folderId: targetFolderId,
         tags: finalTags,
+        tagMeta: tagsChanged
+          ? diffTagMeta(bookmark.tags, finalTags, bookmark.tagMeta, now, bookmark.updatedAt)
+          : bookmark.tagMeta,
         summary: suggestion.summary || bookmark.summary,
         contentType: suggestion.contentType,
         timeliness: suggestion.timeliness,
@@ -1208,6 +1654,7 @@ export async function applyAiSuggestionsBatch(
         aiSuggestion: undefined,
         aiError: undefined,
         updatedAt: now,
+        ...clocks,
       });
     }
 
@@ -1245,6 +1692,7 @@ export async function dismissAiSuggestionsBatch(
         aiDismissed: true,
         aiSuggestion: undefined,
         updatedAt: now,
+        ...stampBookmarkFieldsFromRecord(b, ['ai'], now),
       })),
     );
     return records.length;
@@ -1399,8 +1847,372 @@ export async function unifyTopicBookmarksFolder(
         ...b,
         folderId: targetFolderId,
         updatedAt: now,
+        ...stampBookmarkFieldsFromRecord(b, ['folderId'], now),
       })),
     );
     return targets.length;
   });
+}
+
+/** 查询结构化同步合并冲突记录（默认返回全部，可按状态或实体过滤） */
+export async function listMergeConflicts(
+  options?: {
+    status?: 'open' | 'resolved';
+    entityType?: MergeConflictEntityType;
+    entityId?: string;
+  },
+  db: VaultDatabase = vaultDb,
+): Promise<MergeConflictRecord[]> {
+  let rows: MergeConflictRecord[];
+  if (options?.entityType && options?.entityId) {
+    rows = await db.mergeConflicts
+      .where('[entityType+entityId]')
+      .equals([options.entityType, options.entityId])
+      .toArray();
+  } else {
+    rows = await db.mergeConflicts.toArray();
+  }
+  return rows
+    .filter((row) => {
+      if (options?.status && row.status !== options.status) return false;
+      if (options?.entityType && row.entityType !== options.entityType) return false;
+      if (options?.entityId && row.entityId !== options.entityId) return false;
+      return true;
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+}
+
+function extractConflictTags(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item): item is string => typeof item === 'string')
+      .map(cleanTagText)
+      .filter(Boolean);
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const raw = record.added ?? record.candidates ?? record.tags;
+    if (Array.isArray(raw)) {
+      return raw
+        .filter((item): item is string => typeof item === 'string')
+        .map(cleanTagText)
+        .filter(Boolean);
+    }
+  }
+  return [];
+}
+
+/**
+ * 显式解决单条合并冲突（仅作用于目标 conflictId，不影响其余未决冲突）：
+ * - 校验本机当前目标版本，防止旧冲突操作覆盖自动保存后的新主值或误剥离未决候选（过期时返回 null，保留原主值与候选）
+ * - keep / dismiss：保留当前主值，标记 resolved 并剥离载荷
+ * - restore：用 discardedValue 覆盖目标字段并严格推进字段时钟
+ * - append：对文本/标签执行非破坏性追加并严格推进字段时钟
+ */
+export async function resolveMergeConflict(
+  conflictId: string,
+  resolution: MergeConflictResolution,
+  db: VaultDatabase = vaultDb,
+  options?: { expectedFieldUpdatedAt?: number },
+): Promise<MergeConflictRecord | null> {
+  const now = Date.now();
+  return db.transaction(
+    'rw',
+    [db.folders, db.bookmarks, db.snapshots, db.tombstones, db.mergeConflicts],
+    async () => {
+      const conflict = await db.mergeConflicts.get(conflictId);
+      if (!conflict) return null;
+      if (conflict.status === 'resolved') return conflict;
+
+      // 版本校验：确保本机确认时的目标实体字段版本未发生过期偏移
+      if (conflict.entityType === 'bookmark') {
+        const existing = await db.bookmarks.get(conflict.entityId);
+        if (!existing) {
+          if (conflict.field !== 'lifecycle') return null;
+        } else {
+          const scalarFields: readonly BookmarkFieldGroup[] = [
+            'note',
+            'readStatus',
+            'folderId',
+            'starred',
+            'deletedAt',
+            'remindAt',
+            'ai',
+            'aliveStatus',
+            'meta',
+          ];
+          if (scalarFields.includes(conflict.field as BookmarkFieldGroup)) {
+            const field = conflict.field as BookmarkFieldGroup;
+            const currentFieldTs = existing.fieldTimestamps?.[field] ?? existing.updatedAt;
+            if (options?.expectedFieldUpdatedAt !== undefined) {
+              if (currentFieldTs !== options.expectedFieldUpdatedAt) return null;
+            } else {
+              const currentVal = getBookmarkFieldGroupValue(existing, field);
+              if (
+                (conflict.keptUpdatedAt !== undefined &&
+                  currentFieldTs !== conflict.keptUpdatedAt) ||
+                stableStringify(currentVal) !== stableStringify(conflict.keptValue)
+              ) {
+                return null;
+              }
+            }
+          } else if (conflict.field === 'tags') {
+            const currentFieldTs = existing.fieldTimestamps?.tags ?? existing.updatedAt;
+            if (options?.expectedFieldUpdatedAt !== undefined) {
+              if (currentFieldTs !== options.expectedFieldUpdatedAt) return null;
+            } else if (
+              conflict.keptUpdatedAt !== undefined &&
+              currentFieldTs > conflict.keptUpdatedAt
+            ) {
+              return null;
+            }
+          } else if (
+            conflict.field === 'lifecycle' &&
+            (resolution === 'restore' || resolution === 'append')
+          ) {
+            // displaced-old-incarnation 等复合旧代档案含批注/快照/旧候选，不支持部分写回（须走含快照本机 JSON 手动恢复）
+            if (
+              conflict.reason !== 'remote-tombstone-vs-local-live' ||
+              !existing.quarantinedByTombstoneAt
+            ) {
+              return null;
+            }
+          }
+        }
+      } else if (conflict.entityType === 'folder') {
+        const existing = await db.folders.get(conflict.entityId);
+        if (!existing) {
+          if (conflict.field !== 'lifecycle') return null;
+        } else {
+          const folderFields: readonly FolderFieldGroup[] = [
+            'name',
+            'description',
+            'icon',
+            'color',
+            'order',
+          ];
+          if (folderFields.includes(conflict.field as FolderFieldGroup)) {
+            const field = conflict.field as FolderFieldGroup;
+            const currentFieldTs =
+              existing.fieldTimestamps?.[field] ?? existing.updatedAt ?? existing.createdAt;
+            if (options?.expectedFieldUpdatedAt !== undefined) {
+              if (currentFieldTs !== options.expectedFieldUpdatedAt) return null;
+            } else {
+              const currentVal = getFolderFieldGroupValue(existing, field);
+              if (
+                (conflict.keptUpdatedAt !== undefined &&
+                  currentFieldTs !== conflict.keptUpdatedAt) ||
+                stableStringify(currentVal) !== stableStringify(conflict.keptValue)
+              ) {
+                return null;
+              }
+            }
+          }
+        }
+      }
+
+      const baseActionTs = Math.max(
+        now,
+        (conflict.keptUpdatedAt ?? 0) + 1,
+        (conflict.discardedUpdatedAt ?? 0) + 1,
+      );
+
+      if (resolution === 'restore' || resolution === 'append') {
+        if (conflict.entityType === 'bookmark') {
+          const existing = await db.bookmarks.get(conflict.entityId);
+          if (existing) {
+            const field = conflict.field;
+            if (field === 'note') {
+              const actionTs = Math.max(baseActionTs, (existing.fieldTimestamps?.note ?? 0) + 1);
+              const discardedText =
+                typeof conflict.discardedValue === 'string' ? conflict.discardedValue.trim() : '';
+              let nextNote: string | undefined;
+              if (resolution === 'restore') {
+                nextNote = discardedText || undefined;
+              } else {
+                const currentText = existing.note?.trim() ?? '';
+                if (!discardedText) nextNote = currentText || undefined;
+                else if (!currentText) nextNote = discardedText;
+                else if (currentText.includes(discardedText)) nextNote = currentText;
+                else nextNote = `${currentText}\n\n${discardedText}`;
+              }
+              const clocks = stampBookmarkFieldsFromRecord(existing, ['note'], actionTs);
+              await db.bookmarks.put({
+                ...existing,
+                note: nextNote,
+                updatedAt: Math.max(existing.updatedAt, actionTs),
+                ...clocks,
+              });
+            } else if (field === 'tags') {
+              const actionTs = Math.max(baseActionTs, (existing.fieldTimestamps?.tags ?? 0) + 1);
+              const candidateTags = extractConflictTags(conflict.discardedValue);
+              const nextTags =
+                resolution === 'restore' && Array.isArray(conflict.discardedValue)
+                  ? normalizeTags(candidateTags, existing.tags, 8)
+                  : normalizeTags([...existing.tags, ...candidateTags], existing.tags, 8);
+              const clocks = stampBookmarkFieldsFromRecord(existing, ['tags'], actionTs);
+              await db.bookmarks.put({
+                ...existing,
+                tags: nextTags,
+                tagMeta: diffTagMeta(
+                  existing.tags,
+                  nextTags,
+                  existing.tagMeta,
+                  actionTs,
+                  existing.updatedAt,
+                ),
+                updatedAt: Math.max(existing.updatedAt, actionTs),
+                ...clocks,
+              });
+            } else if (field === 'readStatus' && typeof conflict.discardedValue === 'string') {
+              const actionTs = Math.max(
+                baseActionTs,
+                (existing.fieldTimestamps?.readStatus ?? 0) + 1,
+              );
+              const clocks = stampBookmarkFieldsFromRecord(existing, ['readStatus'], actionTs);
+              await db.bookmarks.put({
+                ...existing,
+                readStatus: conflict.discardedValue as ReadStatus,
+                updatedAt: Math.max(existing.updatedAt, actionTs),
+                ...clocks,
+              });
+            } else if (field === 'folderId' && typeof conflict.discardedValue === 'string') {
+              const targetFolder = await db.folders.get(conflict.discardedValue);
+              const resolvedFolderId = targetFolder ? targetFolder.id : 'inbox';
+              const actionTs = Math.max(
+                baseActionTs,
+                (existing.fieldTimestamps?.folderId ?? 0) + 1,
+              );
+              const clocks = stampBookmarkFieldsFromRecord(existing, ['folderId'], actionTs);
+              await db.bookmarks.put({
+                ...existing,
+                folderId: resolvedFolderId,
+                updatedAt: Math.max(existing.updatedAt, actionTs),
+                ...clocks,
+              });
+            } else if (field === 'starred' && typeof conflict.discardedValue === 'boolean') {
+              const actionTs = Math.max(baseActionTs, (existing.fieldTimestamps?.starred ?? 0) + 1);
+              const clocks = stampBookmarkFieldsFromRecord(existing, ['starred'], actionTs);
+              await db.bookmarks.put({
+                ...existing,
+                starred: conflict.discardedValue,
+                starredAt: conflict.discardedValue ? actionTs : undefined,
+                updatedAt: Math.max(existing.updatedAt, actionTs),
+                ...clocks,
+              });
+            } else if (field === 'deletedAt') {
+              const actionTs = Math.max(
+                baseActionTs,
+                (existing.fieldTimestamps?.deletedAt ?? 0) + 1,
+              );
+              const nextDeletedAt =
+                typeof conflict.discardedValue === 'number' ? conflict.discardedValue : undefined;
+              const clocks = stampBookmarkFieldsFromRecord(existing, ['deletedAt'], actionTs);
+              await db.bookmarks.put({
+                ...existing,
+                deletedAt: nextDeletedAt,
+                quarantinedByTombstoneAt: nextDeletedAt
+                  ? existing.quarantinedByTombstoneAt
+                  : undefined,
+                updatedAt: Math.max(existing.updatedAt, actionTs),
+                ...clocks,
+              });
+            } else if (
+              field === 'lifecycle' &&
+              conflict.reason === 'remote-tombstone-vs-local-live' &&
+              existing.quarantinedByTombstoneAt
+            ) {
+              const tomb = await db.tombstones.get(makeTombstoneId('bookmark', existing.id));
+              const tDel = Math.max(existing.quarantinedByTombstoneAt, tomb?.deletedAt ?? 0);
+              const actionTs = Math.max(baseActionTs, tDel + 1);
+              const clocks = stampBookmarkFieldsFromRecord(existing, ['deletedAt'], actionTs);
+              await db.bookmarks.put({
+                ...existing,
+                deletedAt: undefined,
+                quarantinedByTombstoneAt: undefined,
+                recreatedAt: Math.max(actionTs, existing.recreatedAt ?? 0),
+                purgedBefore: Math.max(existing.purgedBefore ?? 0, tDel),
+                updatedAt: Math.max(existing.updatedAt, actionTs),
+                ...clocks,
+              });
+              const snap = await db.snapshots.get(existing.id);
+              if (snap && snap.capturedAt <= tDel) {
+                await db.snapshots.update(existing.id, {
+                  capturedAt: Math.max(actionTs, existing.recreatedAt ?? 0),
+                });
+              }
+              if (tomb) await db.tombstones.delete(tomb.id);
+            }
+          }
+        } else if (conflict.entityType === 'folder') {
+          const existing = await db.folders.get(conflict.entityId);
+          if (existing) {
+            const field = conflict.field as FolderFieldGroup;
+            if (
+              field === 'name' ||
+              field === 'description' ||
+              field === 'icon' ||
+              field === 'color' ||
+              field === 'order'
+            ) {
+              const actionTs = Math.max(baseActionTs, (existing.fieldTimestamps?.[field] ?? 0) + 1);
+              const clocks = stampFolderFieldsFromRecord(existing, [field], actionTs);
+              const next: FolderRecord = {
+                ...existing,
+                updatedAt: Math.max(existing.updatedAt ?? existing.createdAt, actionTs),
+                ...clocks,
+              };
+              if (field === 'description') {
+                const discardedText =
+                  typeof conflict.discardedValue === 'string' ? conflict.discardedValue.trim() : '';
+                if (resolution === 'append' && existing.description && discardedText) {
+                  next.description = existing.description.includes(discardedText)
+                    ? existing.description
+                    : `${existing.description}\n${discardedText}`;
+                } else {
+                  next.description = discardedText || undefined;
+                }
+              } else if (
+                field === 'name' &&
+                !existing.isSystem &&
+                typeof conflict.discardedValue === 'string'
+              ) {
+                const trimmed = conflict.discardedValue.trim();
+                if (trimmed) next.name = trimmed;
+              } else if (field === 'icon') {
+                next.icon = conflict.discardedValue as FolderIconKey | undefined;
+              } else if (field === 'color') {
+                next.color =
+                  typeof conflict.discardedValue === 'string' ? conflict.discardedValue : undefined;
+              } else if (
+                field === 'order' &&
+                !existing.isSystem &&
+                typeof conflict.discardedValue === 'number'
+              ) {
+                next.order = conflict.discardedValue;
+              }
+              await db.folders.put(next);
+            }
+          }
+        }
+      }
+
+      const resolved: MergeConflictRecord = {
+        id: conflict.id,
+        entityType: conflict.entityType,
+        entityId: conflict.entityId,
+        field: conflict.field,
+        reason: conflict.reason,
+        status: 'resolved',
+        resolution,
+        keptUpdatedAt: conflict.keptUpdatedAt,
+        discardedUpdatedAt: conflict.discardedUpdatedAt,
+        detectedAt: conflict.detectedAt,
+        resolvedAt: now,
+        updatedAt: now,
+      };
+      await db.mergeConflicts.put(resolved);
+      return resolved;
+    },
+  );
 }

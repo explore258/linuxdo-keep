@@ -48,7 +48,6 @@ import {
 } from 'lucide-react';
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isLlmConfigured } from '@/core/ai/client';
-import { vaultDb } from '@/core/db';
 import {
   addTagToBookmark,
   applyAiSuggestionsBatch,
@@ -1076,7 +1075,7 @@ export function VaultFullPageApp() {
       flash(`已将该帖 ${group.items.length} 个楼层移至「${folderName}」`);
       return;
     }
-    await vaultDb.bookmarks.update(group.primary.id, { folderId, updatedAt: Date.now() });
+    await moveBookmarksFolderBatch([group.primary.id], folderId);
     flash('已更新分类');
   };
 
@@ -1114,8 +1113,7 @@ export function VaultFullPageApp() {
       );
       return;
     }
-    const nextTags = group.primary.tags.filter((t) => t !== tagToRemove);
-    await vaultDb.bookmarks.update(group.primary.id, { tags: nextTags, updatedAt: Date.now() });
+    await updateBookmarksTagsBatch([group.primary.id], { removeTags: [tagToRemove] });
   };
 
   const handleToggleGroupRead = async (group: TopicBookmarkGroup) => {

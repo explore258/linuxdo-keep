@@ -44,6 +44,7 @@ import {
   buildSanitizedBackupPayload,
   exportBookmarksToCsv,
   exportBookmarksToObsidianMarkdown,
+  formatMergeSafetyNotice,
   mergeBackupPayload,
   type VaultBackupPayload,
 } from '@/core/sync/exporter';
@@ -523,6 +524,7 @@ export function SettingsCenter({
       settings,
       includeSnapshots,
       includeTrashed: false,
+      includeLocalRecovery: includeSnapshots,
     });
     const filename = `dokeep-backup-${new Date().toISOString().slice(0, 10)}.json`;
     triggerDownload(filename, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
@@ -552,8 +554,9 @@ export function SettingsCenter({
       const text = await file.text();
       const payload = JSON.parse(text) as VaultBackupPayload;
       const res = await mergeBackupPayload(payload);
+      const notice = formatMergeSafetyNotice(res);
       flash(
-        `合并导入成功：收藏 ${res.importedBookmarks} 条，分类 ${res.importedFolders} 个，快照 ${res.importedSnapshots} 份`,
+        `合并导入成功：收藏 ${res.importedBookmarks} 条，分类 ${res.importedFolders} 个，快照 ${res.importedSnapshots} 份${notice}`,
       );
     } catch (err) {
       flash(`备份解析失败：${(err as Error).message}`);

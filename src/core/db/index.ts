@@ -6,7 +6,9 @@ import {
   type BookmarkRecord,
   DEFAULT_FOLDERS,
   type FolderRecord,
+  type MergeConflictRecord,
   type SnapshotRecord,
+  type TombstoneRecord,
 } from '@/types';
 
 export interface NativeTask {
@@ -57,6 +59,8 @@ export class VaultDatabase extends Dexie {
   nativeTasks!: EntityTable<NativeTask, 'key'>;
   nativePages!: EntityTable<{ id: string; task: string; items: NativeDiscourseBookmark[] }, 'id'>;
   nativeIgnored!: EntityTable<{ id: string }, 'id'>;
+  tombstones!: EntityTable<TombstoneRecord, 'id'>;
+  mergeConflicts!: EntityTable<MergeConflictRecord, 'id'>;
 
   constructor(dbName = 'dokeep_db') {
     super(dbName);
@@ -89,6 +93,10 @@ export class VaultDatabase extends Dexie {
       nativeTasks: 'key',
       nativePages: 'id, task',
       nativeIgnored: 'id',
+    });
+    this.version(4).stores({
+      tombstones: 'id, kind, targetId, deletedAt',
+      mergeConflicts: 'id, entityType, entityId, [entityType+entityId], field, status, updatedAt',
     });
     // 读取历史记录时兼容对象标签，不升级库版本、不批量改写用户收藏。
     this.bookmarks.hook('reading', (record) =>

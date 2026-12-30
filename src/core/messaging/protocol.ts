@@ -66,6 +66,8 @@ export interface SyncRunResponse {
   ok: boolean;
   pushedCount: number;
   pulledCount: number;
+  conflictCount?: number;
+  quarantinedCount?: number;
   message: string;
 }
 

@@ -9,6 +9,76 @@ export type AliveStatus = 'unknown' | 'alive' | 'deleted' | 'forbidden';
 export type BookmarkSortBy = 'createdAt' | 'postCreatedAt' | 'updatedAt';
 export type SortOrder = 'desc' | 'asc';
 
+export type BookmarkFieldGroup =
+  | 'note'
+  | 'readStatus'
+  | 'folderId'
+  | 'tags'
+  | 'starred'
+  | 'deletedAt'
+  | 'ai'
+  | 'aliveStatus'
+  | 'meta'
+  | 'remindAt';
+
+export type FolderFieldGroup = 'name' | 'description' | 'icon' | 'color' | 'order';
+
+export type BookmarkFieldTimestamps = Partial<Record<BookmarkFieldGroup, number>>;
+export type FolderFieldTimestamps = Partial<Record<FolderFieldGroup, number>>;
+export type BookmarkFieldHashes = Partial<Record<BookmarkFieldGroup, string>>;
+export type FolderFieldHashes = Partial<Record<FolderFieldGroup, string>>;
+
+export interface TagMetaEntry {
+  tag: string;
+  addedAt?: number;
+  removedAt?: number;
+}
+
+export type TombstoneKind = 'bookmark' | 'folder';
+
+/** 持久化永久删除墓碑（Dexie v4 新增，防止旧备份或旧快照复活已永久删除项） */
+export interface TombstoneRecord {
+  id: string; // `${kind}:${targetId}`
+  kind: TombstoneKind;
+  targetId: string;
+  deletedAt: number;
+  targetFolderId?: string;
+}
+
+export type MergeConflictEntityType = 'bookmark' | 'folder';
+
+export type MergeConflictReason =
+  | 'concurrent-edit'
+  | 'equal-timestamp'
+  | 'ambiguous-legacy'
+  | 'remote-tombstone-vs-local-live'
+  | 'displaced-old-incarnation'
+  | 'tombstone-ambiguous-recreate'
+  | 'native-ignored-ambiguous'
+  | 'remote-folder-tombstone';
+
+export type MergeConflictResolution = 'keep' | 'restore' | 'append' | 'dismiss';
+
+/** 结构化同步合并冲突记录（方案 A：主值保持干净，败者与待确认候选独立留存可恢复） */
+export interface MergeConflictRecord {
+  id: string;
+  entityType: MergeConflictEntityType;
+  entityId: string;
+  field: string;
+  reason: MergeConflictReason;
+  status: 'open' | 'resolved';
+  resolution?: MergeConflictResolution;
+  /** 冲突所属实体的代际诞生时间 max(recreatedAt, createdAt)，防止旧代冲突凭较晚 detectedAt 绕过 purgedBefore */
+  entityBornAt?: number;
+  keptValue?: unknown;
+  discardedValue?: unknown;
+  keptUpdatedAt?: number;
+  discardedUpdatedAt?: number;
+  detectedAt: number;
+  resolvedAt?: number;
+  updatedAt: number;
+}
+
 export interface ExtractedLink {
   label: string;
   url: string;
@@ -69,6 +139,14 @@ export interface BookmarkRecord {
   createdAt: number;
   updatedAt: number;
   lastCheckedAt?: number;
+  // 备份合并安全元数据（可选，保持 v1 备份完全向后兼容）
+  fieldTimestamps?: BookmarkFieldTimestamps;
+  fieldPrevTimestamps?: BookmarkFieldTimestamps;
+  fieldPrevHashes?: BookmarkFieldHashes;
+  tagMeta?: Record<string, TagMetaEntry>;
+  recreatedAt?: number;
+  purgedBefore?: number;
+  quarantinedByTombstoneAt?: number;
 }
 
 /** 冷表：snapshots（gzip 压缩后的 Markdown 正文，按需读取解压） */
@@ -118,6 +196,11 @@ export interface FolderRecord {
   isSystem?: boolean;
   createdAt: number;
   updatedAt?: number;
+  fieldTimestamps?: FolderFieldTimestamps;
+  fieldPrevTimestamps?: FolderFieldTimestamps;
+  fieldPrevHashes?: FolderFieldHashes;
+  recreatedAt?: number;
+  purgedBefore?: number;
 }
 
 /** 持久化 AI 任务队列（支持 MV3 Service Worker 休眠后断点续跑） */
