@@ -33,6 +33,7 @@ import {
   softDeleteBookmarksBatch,
   toggleBookmarkStar,
   unifyTopicBookmarksFolder,
+  updateBookmarkNote,
   updateBookmarksReadStatusBatch,
   updateBookmarksStarBatch,
   updateBookmarksTagsBatch,
@@ -882,5 +883,146 @@ describe('IndexedDB 冷热分表仓库与大数据量性能基准 (db-repository
 
     expect(hits[0]).toBe('104321:1');
     expect(searchMs).toBeLessThan(100);
+  });
+
+  it('原生首次导入独立记录 importedAt 与 source，重复同步/更新不覆盖，旧记录不补造时间', async () => {
+    const oldForumCreatedAt = Date.parse('2023-08-15T10:00:00.000Z');
+    const beforeImport = Date.now();
+    const first = await importNativeBookmarkRecord(
+      {
+        topicId: 960,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/960',
+        title: '历史原生收藏帖',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: ['linux'],
+        excerpt: '原站摘录',
+        readStatus: 'read',
+        source: 'native-import',
+        aiStatus: 'skipped',
+        createdAt: oldForumCreatedAt,
+      },
+      db,
+    );
+    const afterImport = Date.now();
+    expect(first.status).toBe('imported');
+    expect(first.bookmark?.source).toBe('native-import');
+    expect(first.bookmark?.createdAt).toBe(oldForumCreatedAt);
+    expect(first.bookmark?.importedAt).toBeGreaterThanOrEqual(beforeImport);
+    expect(first.bookmark?.importedAt).toBeLessThanOrEqual(afterImport);
+    const originalImportedAt = first.bookmark!.importedAt!;
+
+    // 重复以 native-sync 同步、补抓正文、修改批注、软删恢复均不改变首次 importedAt 或原始 source
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const resync = await importNativeBookmarkRecord(
+      {
+        topicId: 960,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/960',
+        title: '历史原生收藏帖',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: ['linux'],
+        note: '补充备注',
+        readStatus: 'unread',
+        source: 'native-sync',
+        aiStatus: 'skipped',
+        createdAt: oldForumCreatedAt,
+      },
+      db,
+    );
+    expect(resync.status).toBe('existing');
+    expect(resync.bookmark?.source).toBe('native-import');
+    expect(resync.bookmark?.importedAt).toBe(originalImportedAt);
+
+    await saveBackfilledSnapshot('960:1', '# 补抓正文', undefined, db);
+    await updateBookmarkNote('960:1', '手写批注', db);
+    await softDeleteBookmark('960:1', db);
+    await restoreBookmark('960:1', db);
+    const afterUpdates = await db.bookmarks.get('960:1');
+    expect(afterUpdates?.source).toBe('native-import');
+    expect(afterUpdates?.importedAt).toBe(originalImportedAt);
+
+    // 插件直接收藏记录 source='inpage' 且不写 importedAt；后续原生同步也不改写 source 或补造 importedAt
+    const inpage = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 961,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/961',
+        title: '插件直接收藏帖',
+        author: 'bob',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        snapshotMarkdown: '正文',
+      },
+      db,
+    );
+    expect(inpage.bookmark.source).toBe('inpage');
+    expect(inpage.bookmark.importedAt).toBeUndefined();
+
+    await importNativeBookmarkRecord(
+      {
+        topicId: 961,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/961',
+        title: '插件直接收藏帖',
+        author: 'bob',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        readStatus: 'unread',
+        source: 'native-sync',
+        aiStatus: 'skipped',
+        createdAt: oldForumCreatedAt,
+      },
+      db,
+    );
+    const afterInpageSync = await db.bookmarks.get('961:1');
+    expect(afterInpageSync?.source).toBe('inpage');
+    expect(afterInpageSync?.importedAt).toBeUndefined();
+
+    // 旧版无 source / 无 importedAt 记录遇到原生同步时：不补造 importedAt、不改写未知 source
+    await db.bookmarks.put({
+      id: '962:1',
+      topicId: 962,
+      postNumber: 1,
+      url: 'https://linux.do/t/topic/962',
+      title: '无来源旧记录',
+      author: 'legacy',
+      discourseCategory: '',
+      discourseTags: [],
+      folderId: 'inbox',
+      tags: [],
+      summary: '',
+      contentType: 'other',
+      timeliness: 'evergreen',
+      extractedLinks: [],
+      aiStatus: 'skipped',
+      readStatus: 'read',
+      aliveStatus: 'alive',
+      hasSnapshot: false,
+      snapshotSizeBytes: 0,
+      createdAt: oldForumCreatedAt,
+      updatedAt: oldForumCreatedAt,
+    });
+    await importNativeBookmarkRecord(
+      {
+        topicId: 962,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/962',
+        title: '无来源旧记录',
+        author: 'legacy',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        readStatus: 'unread',
+        source: 'native-sync',
+        aiStatus: 'skipped',
+        createdAt: oldForumCreatedAt,
+      },
+      db,
+    );
+    const legacyAfterSync = await db.bookmarks.get('962:1');
+    expect(legacyAfterSync?.source).toBeUndefined();
+    expect(legacyAfterSync?.importedAt).toBeUndefined();
   });
 });

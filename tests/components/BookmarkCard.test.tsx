@@ -144,4 +144,128 @@ describe('BookmarkCard 组件渲染与交互', () => {
     expect(screen.getByText('#GPU')).toBeInTheDocument();
     expect(screen.getByLabelText('查看离线快照')).toHaveTextContent('连读');
   });
+
+  it('正确展示来源与导入时间排序文案，兼容未知来源与最近修改文案', () => {
+    const importedAt = Date.now() - 60_000;
+    const { rerender } = render(
+      <BookmarkCard
+        bookmark={{ ...sampleBookmark, source: 'native-import', importedAt }}
+        folder={sampleFolder}
+        sortBy="importedAt"
+        onOpenSnapshot={vi.fn()}
+        onToggleRead={vi.fn()}
+        onReclassify={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('card-source')).toHaveTextContent('原站历史导入');
+    expect(screen.getByTestId('card-time')).toHaveTextContent('导于');
+
+    rerender(
+      <BookmarkCard
+        bookmark={{ ...sampleBookmark, source: undefined, importedAt: undefined }}
+        folder={sampleFolder}
+        sortBy="importedAt"
+        onOpenSnapshot={vi.fn()}
+        onToggleRead={vi.fn()}
+        onReclassify={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('card-source')).toHaveTextContent('未知');
+    expect(screen.getByTestId('card-time')).toHaveTextContent('无导入时间');
+
+    rerender(
+      <BookmarkCard
+        bookmark={{ ...sampleBookmark, source: 'native-sync', importedAt }}
+        folder={sampleFolder}
+        sortBy="updatedAt"
+        onOpenSnapshot={vi.fn()}
+        onToggleRead={vi.fn()}
+        onReclassify={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('card-source')).toHaveTextContent('原站增量同步');
+    expect(screen.getByTestId('card-time')).toHaveTextContent('改于');
+
+    // 聚合卡片导入时间按排序依据取组内最新或最早，而非只取主楼；非法导入时间按未知展示
+    const earlyTs = Date.now() - 5 * 86_400_000;
+    const lateTs = Date.now() - 2 * 3_600_000;
+    const opInpage: BookmarkRecord = {
+      ...sampleBookmark,
+      id: '200102:1',
+      postNumber: 1,
+      source: 'inpage',
+      importedAt: undefined,
+    };
+    const replyEarly: BookmarkRecord = {
+      ...sampleBookmark,
+      id: '200102:8',
+      postNumber: 8,
+      source: 'native-import',
+      importedAt: earlyTs,
+    };
+    const replyLate: BookmarkRecord = {
+      ...sampleBookmark,
+      id: '200102:14',
+      postNumber: 14,
+      source: 'native-sync',
+      importedAt: lateTs,
+    };
+    const [multiGroup] = groupBookmarksByTopic([opInpage, replyEarly, replyLate], {
+      groupByTopic: true,
+    });
+    expect(multiGroup?.primary.id).toBe('200102:1');
+
+    rerender(
+      <BookmarkCard
+        bookmark={multiGroup!.primary}
+        group={multiGroup}
+        folder={sampleFolder}
+        sortBy="importedAt"
+        sortOrder="desc"
+        onOpenSnapshot={vi.fn()}
+        onToggleRead={vi.fn()}
+        onReclassify={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('card-time')).toHaveAttribute(
+      'title',
+      `导入于 ${new Date(lateTs).toLocaleString('zh-CN')}`,
+    );
+
+    rerender(
+      <BookmarkCard
+        bookmark={multiGroup!.primary}
+        group={multiGroup}
+        folder={sampleFolder}
+        sortBy="importedAt"
+        sortOrder="asc"
+        onOpenSnapshot={vi.fn()}
+        onToggleRead={vi.fn()}
+        onReclassify={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('card-time')).toHaveAttribute(
+      'title',
+      `导入于 ${new Date(earlyTs).toLocaleString('zh-CN')}`,
+    );
+
+    rerender(
+      <BookmarkCard
+        bookmark={{ ...sampleBookmark, source: 'native-import', importedAt: 9e15 }}
+        folder={sampleFolder}
+        sortBy="importedAt"
+        onOpenSnapshot={vi.fn()}
+        onToggleRead={vi.fn()}
+        onReclassify={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('card-time')).toHaveTextContent('无导入时间');
+  });
 });

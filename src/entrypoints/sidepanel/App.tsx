@@ -586,22 +586,31 @@ export function SidePanelApp() {
               className="rounded border border-slate-200 bg-transparent px-1 py-0.5 text-[11px] text-slate-600 dark:border-slate-700 dark:text-slate-300"
             >
               <option value="createdAt">按收藏</option>
+              <option value="importedAt">按导入</option>
               <option value="postCreatedAt">按发帖</option>
-              <option value="updatedAt">按更新</option>
+              <option value="updatedAt">按修改</option>
             </select>
             <button
               type="button"
               data-testid="sidepanel-sort-order-btn"
               data-sort-order={sortOrder}
               aria-label={
-                sortOrder === 'desc'
-                  ? '当前降序（最新在前），点击切为升序'
-                  : '当前升序（最早在前），点击切为降序'
+                sortBy === 'importedAt'
+                  ? sortOrder === 'desc'
+                    ? '当前降序（最近导入在前），点击切为最早导入在前'
+                    : '当前升序（最早导入在前），点击切为最近导入在前'
+                  : sortOrder === 'desc'
+                    ? '当前降序（最新在前），点击切为升序'
+                    : '当前升序（最早在前），点击切为降序'
               }
               title={
-                sortOrder === 'desc'
-                  ? '降序：最新在前（点击切换为最早在前）'
-                  : '升序：最早在前（点击切换为最新在前）'
+                sortBy === 'importedAt'
+                  ? sortOrder === 'desc'
+                    ? '最近导入在前（点击切换为最早导入在前）'
+                    : '最早导入在前（点击切换为最近导入在前）'
+                  : sortOrder === 'desc'
+                    ? '降序：最新在前（点击切换为最早在前）'
+                    : '升序：最早在前（点击切换为最新在前）'
               }
               onClick={toggleSortOrder}
               className="inline-flex h-[22px] w-[22px] items-center justify-center rounded border border-slate-200 text-slate-600 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
@@ -633,6 +642,7 @@ export function SidePanelApp() {
           groups={displayGroups}
           foldersMap={foldersMap}
           sortBy={sortBy}
+          sortOrder={sortOrder}
           pendingDeleteKeys={pendingDeleteKeys}
           deleteDelayMs={deleteDelayMs}
           onOpenSnapshot={(id) => setActiveSnapshotBookmarkId(id)}

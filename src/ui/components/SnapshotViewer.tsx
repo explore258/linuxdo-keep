@@ -7,7 +7,13 @@ import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { ReadingFallback } from '@/ui/components/ReadingFallback';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
 import { buildCombinedTopicMarkdown, buildFloorLabel } from '@/ui/lib/topic-grouping';
-import { formatBytes } from '@/ui/lib/utils';
+import {
+  formatBookmarkSourcesSummary,
+  formatBytes,
+  formatShortDate,
+  hasNativeSource,
+  validImportTimestamp,
+} from '@/ui/lib/utils';
 
 export interface SnapshotViewerProps {
   bookmark: BookmarkRecord | null;
@@ -93,6 +99,14 @@ export function SnapshotViewer({
 
   const totalBytes = items.reduce((sum, item) => sum + item.snapshotSizeBytes, 0);
   const totalChars = items.reduce((sum, item) => sum + (snapshotsById[item.id]?.length ?? 0), 0);
+  const sourceLabel = formatBookmarkSourcesSummary(items);
+  const latestImportedAt = items.reduce<number | undefined>((max, item) => {
+    const ts = validImportTimestamp(item.importedAt);
+    if (ts === undefined) return max;
+    return max === undefined || ts > max ? ts : max;
+  }, undefined);
+  const hasNativeWithoutImportTime =
+    latestImportedAt === undefined && items.some((item) => hasNativeSource(item.source));
 
   const handleCopyAll = async () => {
     try {
@@ -149,7 +163,7 @@ export function SnapshotViewer({
 
         {/* 第 2 行：元信息（单行不折行）+ 紧凑工具按钮，超窄屏自动换行绝不重叠 */}
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-          <div className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
             <Badge tone="teal">
               {isMultiPost ? (
                 <>
@@ -160,6 +174,26 @@ export function SnapshotViewer({
                 '离线快照'
               )}
             </Badge>
+            <span data-testid="snapshot-viewer-source">{sourceLabel}</span>
+            {latestImportedAt !== undefined ? (
+              <>
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span
+                  data-testid="snapshot-viewer-imported-at"
+                  title={`导入于 ${new Date(latestImportedAt).toLocaleString('zh-CN')}`}
+                >
+                  导于 {formatShortDate(latestImportedAt)}
+                </span>
+              </>
+            ) : (
+              hasNativeWithoutImportTime && (
+                <>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span data-testid="snapshot-viewer-imported-at">导入时间：未知</span>
+                </>
+              )
+            )}
+            <span className="text-slate-300 dark:text-slate-700">·</span>
             <span>{formatBytes(totalBytes)}</span>
             <span className="text-slate-300 dark:text-slate-700">·</span>
             <span>

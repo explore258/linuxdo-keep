@@ -6,7 +6,7 @@ export type Timeliness = 'evergreen' | 'time-sensitive';
 export type AiStatus = 'pending' | 'processing' | 'done' | 'review' | 'failed' | 'skipped';
 export type ReadStatus = 'unread' | 'read' | 'archived';
 export type AliveStatus = 'unknown' | 'alive' | 'deleted' | 'forbidden';
-export type BookmarkSortBy = 'createdAt' | 'postCreatedAt' | 'updatedAt';
+export type BookmarkSortBy = 'createdAt' | 'importedAt' | 'postCreatedAt' | 'updatedAt';
 export type SortOrder = 'desc' | 'asc';
 
 export type BookmarkFieldGroup =
@@ -136,6 +136,7 @@ export interface BookmarkRecord {
   hasSnapshot: boolean;
   snapshotSizeBytes: number;
   postCreatedAt?: number; // 原帖/楼层发布时间戳（毫秒）
+  importedAt?: number; // 首次 Linux.do 原生导入/同步写入本地的时间戳（毫秒），非原站收藏时间
   createdAt: number;
   updatedAt: number;
   lastCheckedAt?: number;

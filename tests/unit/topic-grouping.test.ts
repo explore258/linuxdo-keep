@@ -171,6 +171,51 @@ describe('同帖多楼层聚合工具 (topic-grouping)', () => {
     expect(combined).toContain('12楼补充脚本');
     expect(combined.indexOf('主楼正文内容')).toBeLessThan(combined.indexOf('12楼补充脚本'));
   });
+
+  it('按帖聚合按 importedAt 排序时：降序取组内最近导入、升序取最早导入，无导入时间整组始终排后', () => {
+    const t1Floor1 = makeBookmark({
+      id: '701:1',
+      source: 'native-import',
+      createdAt: 1000,
+      importedAt: 2000,
+    });
+    const t1Floor2 = makeBookmark({
+      id: '701:2',
+      source: 'native-sync',
+      createdAt: 1100,
+      importedAt: 5000,
+    });
+    const t2Floor1 = makeBookmark({
+      id: '702:1',
+      source: 'native-import',
+      createdAt: 1200,
+      importedAt: 3500,
+    });
+    const t3Inpage = makeBookmark({
+      id: '703:1',
+      source: 'inpage',
+      createdAt: 9000,
+      importedAt: undefined,
+    });
+
+    const desc = groupBookmarksByTopic([t3Inpage, t2Floor1, t1Floor1, t1Floor2], {
+      groupByTopic: true,
+      sortBy: 'importedAt',
+      sortOrder: 'desc',
+    });
+    // t1 latestImportedAt=5000 > t2 latestImportedAt=3500 > t3 missing
+    expect(desc.map((g) => g.topicId)).toEqual([701, 702, 703]);
+    expect(desc[0]?.latestImportedAt).toBe(5000);
+    expect(desc[0]?.earliestImportedAt).toBe(2000);
+
+    const asc = groupBookmarksByTopic([t3Inpage, t2Floor1, t1Floor1, t1Floor2], {
+      groupByTopic: true,
+      sortBy: 'importedAt',
+      sortOrder: 'asc',
+    });
+    // t1 earliestImportedAt=2000 < t2 earliestImportedAt=3500 < t3 missing (依然排最后)
+    expect(asc.map((g) => g.topicId)).toEqual([701, 702, 703]);
+  });
 });
 
 if (process.env.DOKEEP_BENCH === '1') {

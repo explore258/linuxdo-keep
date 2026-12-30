@@ -1,5 +1,5 @@
 import type { BookmarkRecord, BookmarkSortBy, ExtractedLink, SortOrder } from '@/types';
-import { sortBookmarks } from './utils';
+import { sortBookmarks, validImportTimestamp } from './utils';
 
 /** 列表聚合项：合并态代表同一 topicId 下的 1~N 个收藏楼层，平铺态代表单条楼层 */
 export interface TopicBookmarkGroup {
@@ -29,6 +29,8 @@ export interface TopicBookmarkGroup {
   /** 用于排序的聚合时间戳 */
   latestCreatedAt: number;
   latestUpdatedAt: number;
+  latestImportedAt?: number;
+  earliestImportedAt?: number;
   earliestPostCreatedAt?: number;
   latestStarredAt: number;
 }
@@ -74,6 +76,8 @@ function buildGroupFromItems(key: string, items: BookmarkRecord[]): TopicBookmar
   let totalSnapshotBytes = 0;
   let latestCreatedAt = primary.createdAt;
   let latestUpdatedAt = primary.updatedAt;
+  let latestImportedAt: number | undefined;
+  let earliestImportedAt: number | undefined;
   let latestStarredAt = primary.starred ? (primary.starredAt ?? primary.createdAt) : 0;
   let earliestPostCreatedAt: number | undefined;
 
@@ -91,6 +95,15 @@ function buildGroupFromItems(key: string, items: BookmarkRecord[]): TopicBookmar
     totalSnapshotBytes += item.snapshotSizeBytes;
     if (item.createdAt > latestCreatedAt) latestCreatedAt = item.createdAt;
     if (item.updatedAt > latestUpdatedAt) latestUpdatedAt = item.updatedAt;
+    const itemImportedAt = validImportTimestamp(item.importedAt);
+    if (itemImportedAt !== undefined) {
+      if (latestImportedAt === undefined || itemImportedAt > latestImportedAt) {
+        latestImportedAt = itemImportedAt;
+      }
+      if (earliestImportedAt === undefined || itemImportedAt < earliestImportedAt) {
+        earliestImportedAt = itemImportedAt;
+      }
+    }
     if (typeof item.postCreatedAt === 'number') {
       if (earliestPostCreatedAt === undefined || item.postCreatedAt < earliestPostCreatedAt) {
         earliestPostCreatedAt = item.postCreatedAt;
@@ -122,6 +135,8 @@ function buildGroupFromItems(key: string, items: BookmarkRecord[]): TopicBookmar
     totalSnapshotBytes,
     latestCreatedAt,
     latestUpdatedAt,
+    latestImportedAt,
+    earliestImportedAt,
     earliestPostCreatedAt: resolvedPostCreatedAt,
     latestStarredAt,
   };
@@ -183,6 +198,29 @@ export function groupBookmarksByTopic(
   }
 
   const dir = sortOrder === 'asc' ? 1 : -1;
+  if (sortBy === 'importedAt') {
+    return groups.sort((a, b) => {
+      const tsA = validImportTimestamp(
+        sortOrder === 'asc' ? a.earliestImportedAt : a.latestImportedAt,
+      );
+      const tsB = validImportTimestamp(
+        sortOrder === 'asc' ? b.earliestImportedAt : b.latestImportedAt,
+      );
+      if (tsA === undefined && tsB === undefined) {
+        const createdDiff = b.latestCreatedAt - a.latestCreatedAt;
+        if (createdDiff !== 0) return createdDiff;
+        return a.primary.id.localeCompare(b.primary.id);
+      }
+      if (tsA === undefined) return 1;
+      if (tsB === undefined) return -1;
+      const importDiff = (tsA - tsB) * dir;
+      if (importDiff !== 0) return importDiff;
+      const createdDiff = (a.latestCreatedAt - b.latestCreatedAt) * dir;
+      if (createdDiff !== 0) return createdDiff;
+      return a.primary.id.localeCompare(b.primary.id);
+    });
+  }
+
   return groups.sort((a, b) => {
     const diff =
       getGroupSortTimestamp(a, sortBy, useStarredAt) -

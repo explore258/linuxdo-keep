@@ -1059,6 +1059,23 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('reader-post-created-at')).toContainText(
       '发帖于 2026-12-18',
     );
+    await expect(vaultPage.getByTestId('reader-source')).toContainText('来源：原站历史导入');
+    await expect(vaultPage.getByTestId('reader-imported-at')).toContainText('导入于 ');
+
+    // 验证「按导入时间」排序（最近导入 / 最早导入）与「按最近修改」选项文案
+    await expect(
+      vaultPage.getByTestId('vault-sort-select').locator('option[value="updatedAt"]'),
+    ).toHaveText('按最近修改');
+    await vaultPage.getByTestId('vault-sort-select').selectOption('importedAt');
+    await expect(listItems.nth(0)).toContainText('顺风车静默自动同步的新书签');
+    await expect(listItems.nth(0).getByTestId('vault-item-source')).toHaveText('原站增量同步');
+    await expect(listItems.nth(2)).toContainText('手机 App 收藏的 Caddy 反代实战');
+    await expect(listItems.nth(2).getByTestId('vault-item-source')).toHaveText('原站历史导入');
+
+    // 切换升序（最早导入在前）
+    await vaultPage.getByTestId('vault-sort-order-btn').click();
+    await expect(listItems.nth(0)).toContainText('手机 App 收藏的 Caddy 反代实战');
+    await expect(listItems.nth(2)).toContainText('顺风车静默自动同步的新书签');
   });
 
   test('同帖多楼层聚合闭环：默认按帖合并、大屏纵向连读与单楼操作、新楼自动继承分类、跨分类一键统一与批量打开去重', async ({
@@ -1221,4 +1238,178 @@ test('贴内收藏私信后，后台保存私信标记', async ({ context, exten
       }),
   );
   expect(privateFlag).toBe(true);
+});
+
+test('收藏库与侧边栏来源展示、导入时间排序（缺失始终排后）与未知旧数据兼容', async ({
+  context,
+  extensionId,
+}) => {
+  const vaultPage = await context.newPage();
+  await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
+  await expect(vaultPage.getByTestId('vault-fullpage')).toBeVisible();
+
+  await vaultPage.evaluate(async () => {
+    const now = Date.now();
+    const records = [
+      {
+        id: '88001:1',
+        topicId: 88001,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/88001',
+        title: '较早导入的历史帖',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        folderId: 'inbox',
+        tags: [],
+        summary: '',
+        contentType: 'other',
+        timeliness: 'evergreen',
+        extractedLinks: [],
+        aiStatus: 'skipped',
+        readStatus: 'read',
+        aliveStatus: 'alive',
+        hasSnapshot: false,
+        snapshotSizeBytes: 0,
+        source: 'native-import',
+        createdAt: Date.parse('2024-01-10T00:00:00.000Z'),
+        importedAt: now - 3 * 86_400_000,
+        updatedAt: now - 3 * 86_400_000,
+      },
+      {
+        id: '88002:1',
+        topicId: 88002,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/88002',
+        title: '最近增量同步的旧帖',
+        author: 'bob',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        folderId: 'inbox',
+        tags: [],
+        summary: '',
+        contentType: 'other',
+        timeliness: 'evergreen',
+        extractedLinks: [],
+        aiStatus: 'skipped',
+        readStatus: 'unread',
+        aliveStatus: 'alive',
+        hasSnapshot: false,
+        snapshotSizeBytes: 0,
+        source: 'native-sync',
+        createdAt: Date.parse('2023-05-01T00:00:00.000Z'),
+        importedAt: now - 60_000,
+        updatedAt: now - 60_000,
+      },
+      {
+        id: '88003:1',
+        topicId: 88003,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/88003',
+        title: '插件直接收藏的新帖',
+        author: 'carol',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        folderId: 'inbox',
+        tags: [],
+        summary: '',
+        contentType: 'other',
+        timeliness: 'evergreen',
+        extractedLinks: [],
+        aiStatus: 'skipped',
+        readStatus: 'unread',
+        aliveStatus: 'alive',
+        hasSnapshot: false,
+        snapshotSizeBytes: 0,
+        source: 'inpage',
+        createdAt: now - 10_000,
+        updatedAt: now - 10_000,
+      },
+      {
+        id: '88004:1',
+        topicId: 88004,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/88004',
+        title: '旧版无证据历史记录',
+        author: 'legacy',
+        discourseCategory: '开发调优',
+        discourseTags: [],
+        folderId: 'inbox',
+        tags: [],
+        summary: '',
+        contentType: 'other',
+        timeliness: 'evergreen',
+        extractedLinks: [],
+        aiStatus: 'skipped',
+        readStatus: 'read',
+        aliveStatus: 'alive',
+        hasSnapshot: false,
+        snapshotSizeBytes: 0,
+        createdAt: Date.parse('2025-02-01T00:00:00.000Z'),
+        updatedAt: Date.parse('2025-02-01T00:00:00.000Z'),
+      },
+    ];
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open('dokeep_db');
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('bookmarks', 'readwrite');
+        const store = tx.objectStore('bookmarks');
+        for (const r of records) store.put(r);
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      };
+    });
+  });
+
+  await vaultPage.reload();
+  const items = vaultPage.getByTestId('vault-list-item');
+  await expect(items).toHaveCount(4);
+
+  // 默认按收藏时间倒序：插件新帖(88003) -> 旧版无证据(88004, 2025) -> 历史导入(88001, 2024) -> 增量同步旧帖(88002, 2023)
+  await expect(items.nth(0)).toContainText('插件直接收藏的新帖');
+  await expect(items.nth(0).getByTestId('vault-item-source')).toHaveText('插件收藏');
+  await expect(items.nth(1)).toContainText('旧版无证据历史记录');
+  await expect(items.nth(1).getByTestId('vault-item-source')).toHaveText('未知');
+
+  // 选中旧版无证据记录：阅读区显示「来源：未知」，不补造导入时间
+  await items.nth(1).click();
+  await expect(vaultPage.getByTestId('reader-source')).toHaveText('来源：未知');
+  await expect(vaultPage.getByTestId('reader-imported-at')).toHaveCount(0);
+
+  // 切换「按导入时间」（默认降序 = 最近导入在前）：88002 -> 88001 -> 缺失两项排后 (88003 -> 88004)
+  await vaultPage.getByTestId('vault-sort-select').selectOption('importedAt');
+  await expect(items.nth(0)).toContainText('最近增量同步的旧帖');
+  await expect(items.nth(0).getByTestId('vault-item-time')).toContainText('导于');
+  await expect(items.nth(1)).toContainText('较早导入的历史帖');
+  await expect(items.nth(2)).toContainText('插件直接收藏的新帖');
+  await expect(items.nth(2).getByTestId('vault-item-time')).toHaveText('无导入时间');
+  await expect(items.nth(3)).toContainText('旧版无证据历史记录');
+  await expect(items.nth(3).getByTestId('vault-item-time')).toHaveText('无导入时间');
+
+  // 切为升序（最早导入在前）：88001 -> 88002 -> 缺失两项依然排后 (88003 -> 88004)
+  await vaultPage.getByTestId('vault-sort-order-btn').click();
+  await expect(items.nth(0)).toContainText('较早导入的历史帖');
+  await expect(items.nth(1)).toContainText('最近增量同步的旧帖');
+  await expect(items.nth(2)).toContainText('插件直接收藏的新帖');
+  await expect(items.nth(3)).toContainText('旧版无证据历史记录');
+
+  // 侧边栏同样支持按导入时间排序与「按修改」文案
+  const sidePanel = await context.newPage();
+  await sidePanel.setViewportSize({ width: 380, height: 760 });
+  await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+  await expect(
+    sidePanel.getByTestId('sidepanel-sort-select').locator('option[value="updatedAt"]'),
+  ).toHaveText('按修改');
+  await sidePanel.getByTestId('sidepanel-sort-select').selectOption('importedAt');
+  const cards = sidePanel.getByTestId('bookmark-card');
+  await expect(cards).toHaveCount(4);
+  await expect(cards.nth(0)).toContainText('最近增量同步的旧帖');
+  await expect(cards.nth(0).getByTestId('card-source')).toHaveText('原站增量同步');
+  await expect(cards.nth(2)).toContainText('插件直接收藏的新帖');
+  await expect(cards.nth(2).getByTestId('card-time')).toHaveText('无导入时间');
 });

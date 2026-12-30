@@ -111,12 +111,15 @@ import {
 import {
   CONTENT_TYPE_LABELS,
   cn,
+  formatBookmarkSourcesSummary,
   formatBytes,
   formatRelativeTime,
   formatShortDate,
   formatTrashRemaining,
+  hasNativeSource,
   sortBookmarks,
   TRASH_RETENTION_OPTIONS,
+  validImportTimestamp,
 } from '@/ui/lib/utils';
 
 type SmartView = 'all' | 'starred' | 'unread' | 'review' | 'broken' | 'trash';
@@ -435,6 +438,8 @@ export function VaultFullPageApp() {
         totalSnapshotBytes: item.snapshotSizeBytes,
         latestCreatedAt: item.createdAt,
         latestUpdatedAt: item.updatedAt,
+        latestImportedAt: validImportTimestamp(item.importedAt),
+        earliestImportedAt: validImportTimestamp(item.importedAt),
         earliestPostCreatedAt: item.postCreatedAt,
         latestStarredAt: item.starred ? (item.starredAt ?? item.createdAt) : 0,
       }));
@@ -2114,22 +2119,31 @@ export function VaultFullPageApp() {
                         className="rounded border border-slate-200 bg-transparent px-1.5 py-0.5 text-[11px] dark:border-slate-700"
                       >
                         <option value="createdAt">按收藏时间</option>
+                        <option value="importedAt">按导入时间</option>
                         <option value="postCreatedAt">按发帖时间</option>
-                        <option value="updatedAt">按最近更新</option>
+                        <option value="updatedAt">按最近修改</option>
                       </select>
                       <button
                         type="button"
                         data-testid="vault-sort-order-btn"
                         data-sort-order={sortOrder}
                         aria-label={
-                          sortOrder === 'desc'
-                            ? '当前降序（最新在前），点击切为升序'
-                            : '当前升序（最早在前），点击切为降序'
+                          sortBy === 'importedAt'
+                            ? sortOrder === 'desc'
+                              ? '当前降序（最近导入在前），点击切为最早导入在前'
+                              : '当前升序（最早导入在前），点击切为最近导入在前'
+                            : sortOrder === 'desc'
+                              ? '当前降序（最新在前），点击切为升序'
+                              : '当前升序（最早在前），点击切为降序'
                         }
                         title={
-                          sortOrder === 'desc'
-                            ? '降序：最新在前（点击切换为最早在前）'
-                            : '升序：最早在前（点击切换为最新在前）'
+                          sortBy === 'importedAt'
+                            ? sortOrder === 'desc'
+                              ? '最近导入在前（点击切换为最早导入在前）'
+                              : '最早导入在前（点击切换为最近导入在前）'
+                            : sortOrder === 'desc'
+                              ? '降序：最新在前（点击切换为最早在前）'
+                              : '升序：最早在前（点击切换为最新在前）'
                         }
                         onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
                         className="inline-flex h-[22px] w-[22px] items-center justify-center rounded border border-slate-200 text-slate-600 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
@@ -2557,6 +2571,12 @@ export function VaultFullPageApp() {
                                     icon={folder?.icon}
                                     name={folder?.name ?? '待整理'}
                                   />
+                                  <span
+                                    data-testid="vault-item-source"
+                                    className="rounded-[6px] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
+                                  >
+                                    {formatBookmarkSourcesSummary(group.items)}
+                                  </span>
                                   {isTrashView && item.deletedAt && (
                                     <Badge tone="rose">
                                       {formatTrashRemaining(
@@ -2599,30 +2619,49 @@ export function VaultFullPageApp() {
                                     </span>
                                   )}
                                 </div>
-                                <span
-                                  className="shrink-0 text-[11px] opacity-75"
-                                  title={
-                                    isTrashView && item.deletedAt
-                                      ? `删除于 ${new Date(item.deletedAt).toLocaleString('zh-CN')}`
-                                      : sortBy === 'postCreatedAt'
-                                        ? group.earliestPostCreatedAt
-                                          ? `发帖于 ${new Date(group.earliestPostCreatedAt).toLocaleString('zh-CN')}`
-                                          : '暂未获取原帖发帖时间，回退按收藏时间展示'
-                                        : sortBy === 'updatedAt'
-                                          ? `更新于 ${new Date(group.latestUpdatedAt).toLocaleString('zh-CN')}`
-                                          : `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')}`
-                                  }
-                                >
-                                  {isTrashView && item.deletedAt
-                                    ? `删于 ${formatRelativeTime(item.deletedAt)}`
-                                    : sortBy === 'postCreatedAt'
-                                      ? group.earliestPostCreatedAt
-                                        ? `发于 ${formatRelativeTime(group.earliestPostCreatedAt)}`
-                                        : `藏于 ${formatRelativeTime(group.latestCreatedAt)}`
-                                      : sortBy === 'updatedAt'
-                                        ? `更于 ${formatRelativeTime(group.latestUpdatedAt)}`
-                                        : formatRelativeTime(group.latestCreatedAt)}
-                                </span>
+                                {(() => {
+                                  const groupImportedAt =
+                                    sortBy === 'importedAt' && sortOrder === 'asc'
+                                      ? group.earliestImportedAt
+                                      : group.latestImportedAt;
+                                  return (
+                                    <span
+                                      data-testid="vault-item-time"
+                                      className="shrink-0 text-[11px] opacity-75"
+                                      title={
+                                        isTrashView && item.deletedAt
+                                          ? `删除于 ${new Date(item.deletedAt).toLocaleString('zh-CN')}`
+                                          : sortBy === 'importedAt'
+                                            ? groupImportedAt !== undefined
+                                              ? `导入于 ${new Date(groupImportedAt).toLocaleString('zh-CN')}`
+                                              : '暂无原生导入时间（插件收藏或旧版数据）'
+                                            : sortBy === 'postCreatedAt'
+                                              ? group.earliestPostCreatedAt
+                                                ? `发帖于 ${new Date(group.earliestPostCreatedAt).toLocaleString('zh-CN')}`
+                                                : '暂未获取原帖发帖时间，回退按收藏时间展示'
+                                              : sortBy === 'updatedAt'
+                                                ? `修改于 ${new Date(group.latestUpdatedAt).toLocaleString('zh-CN')}`
+                                                : group.latestImportedAt !== undefined
+                                                  ? `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')} · 导入于 ${new Date(group.latestImportedAt).toLocaleString('zh-CN')}`
+                                                  : `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')}`
+                                      }
+                                    >
+                                      {isTrashView && item.deletedAt
+                                        ? `删于 ${formatRelativeTime(item.deletedAt)}`
+                                        : sortBy === 'importedAt'
+                                          ? groupImportedAt !== undefined
+                                            ? `导于 ${formatRelativeTime(groupImportedAt)}`
+                                            : '无导入时间'
+                                          : sortBy === 'postCreatedAt'
+                                            ? group.earliestPostCreatedAt
+                                              ? `发于 ${formatRelativeTime(group.earliestPostCreatedAt)}`
+                                              : `藏于 ${formatRelativeTime(group.latestCreatedAt)}`
+                                            : sortBy === 'updatedAt'
+                                              ? `改于 ${formatRelativeTime(group.latestUpdatedAt)}`
+                                              : formatRelativeTime(group.latestCreatedAt)}
+                                    </span>
+                                  );
+                                })()}
                               </div>
                             </div>
                           </button>
@@ -3132,6 +3171,9 @@ export function VaultFullPageApp() {
                     {activeBookmark.discourseCategory && (
                       <span>原板块：{activeBookmark.discourseCategory}</span>
                     )}
+                    <span data-testid="reader-source">
+                      来源：{formatBookmarkSourcesSummary(activeGroup.items)}
+                    </span>
                     {activeGroup.earliestPostCreatedAt && (
                       <span
                         data-testid="reader-post-created-at"
@@ -3143,6 +3185,26 @@ export function VaultFullPageApp() {
                     <span>
                       收藏于 {new Date(activeGroup.latestCreatedAt).toLocaleString('zh-CN')}
                     </span>
+                    {(() => {
+                      const readerImportedAt =
+                        sortBy === 'importedAt' && sortOrder === 'asc'
+                          ? activeGroup.earliestImportedAt
+                          : activeGroup.latestImportedAt;
+                      if (readerImportedAt !== undefined) {
+                        return (
+                          <span
+                            data-testid="reader-imported-at"
+                            title={new Date(readerImportedAt).toLocaleString('zh-CN')}
+                          >
+                            导入于 {new Date(readerImportedAt).toLocaleString('zh-CN')}
+                          </span>
+                        );
+                      }
+                      if (activeGroup.items.some((floor) => hasNativeSource(floor.source))) {
+                        return <span data-testid="reader-imported-at">导入时间：未知</span>;
+                      }
+                      return null;
+                    })()}
                     {activeGroup.hasSnapshot && (
                       <span>
                         快照 {formatBytes(activeGroup.totalSnapshotBytes)} · 约 {estimatedMinutes}{' '}

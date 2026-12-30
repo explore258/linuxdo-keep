@@ -14,7 +14,14 @@ import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { LegacySummary, ReadingFallback } from '@/ui/components/ReadingFallback';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
 import { buildFloorLabel } from '@/ui/lib/topic-grouping';
-import { cn, formatRelativeTime, formatShortDate } from '@/ui/lib/utils';
+import {
+  cn,
+  formatBookmarkSource,
+  formatRelativeTime,
+  formatShortDate,
+  hasNativeSource,
+  validImportTimestamp,
+} from '@/ui/lib/utils';
 
 export interface MultiFloorReaderProps {
   items: BookmarkRecord[];
@@ -172,11 +179,39 @@ export function MultiFloorReader({
                       {floor.postNumber <= 1 ? '主楼 #1' : `第 #${floor.postNumber} 楼`}
                     </Badge>
                     <span className="font-medium text-[var(--text-primary)]">@{floor.author}</span>
+                    <Badge tone="neutral" data-testid="floor-source">
+                      {formatBookmarkSource(floor.source)}
+                    </Badge>
                     <span className="text-[11px] text-[var(--text-muted)]">
                       {floor.postCreatedAt
                         ? `发于 ${formatShortDate(floor.postCreatedAt)}`
                         : `藏于 ${formatRelativeTime(floor.createdAt)}`}
                     </span>
+                    {(() => {
+                      const floorImportedAt = validImportTimestamp(floor.importedAt);
+                      if (floorImportedAt !== undefined) {
+                        return (
+                          <span
+                            data-testid="floor-imported-at"
+                            title={`导入于 ${new Date(floorImportedAt).toLocaleString('zh-CN')}`}
+                            className="text-[11px] text-[var(--text-muted)]"
+                          >
+                            导于 {formatShortDate(floorImportedAt)}
+                          </span>
+                        );
+                      }
+                      if (hasNativeSource(floor.source)) {
+                        return (
+                          <span
+                            data-testid="floor-imported-at"
+                            className="text-[11px] text-[var(--text-muted)]"
+                          >
+                            导入时间：未知
+                          </span>
+                        );
+                      }
+                      return null;
+                    })()}
                     {isMatched && <Badge tone="teal">命中搜索</Badge>}
                     {floor.aliveStatus === 'deleted' && (
                       <Badge tone="rose">

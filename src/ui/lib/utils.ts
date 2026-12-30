@@ -65,7 +65,19 @@ export function formatShortDate(timestamp: number): string {
   return `${y}-${m}-${day}`;
 }
 
-/** 统一收藏列表排序器：支持按收藏时间、原帖发帖时间（缺省时温和回退至收藏时间）与最近更新，及升/降序 */
+const MAX_VALID_TIMESTAMP_MS = 8_640_000_000_000_000;
+
+/** 校验导入时间戳：仅接受正数且落在 JS Date 合法范围内的有限毫秒值，其余按未知处理 */
+export function validImportTimestamp(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value > 0 &&
+    value <= MAX_VALID_TIMESTAMP_MS
+    ? value
+    : undefined;
+}
+
+/** 统一收藏列表排序器：支持按收藏时间、导入时间（缺失始终排后）、原帖发帖时间（缺省时温和回退至收藏时间）与最近修改，及升/降序 */
 export function sortBookmarks(
   items: BookmarkRecord[],
   sortBy: BookmarkSortBy,
@@ -73,6 +85,29 @@ export function sortBookmarks(
   options?: { useStarredAt?: boolean },
 ): BookmarkRecord[] {
   const dir = sortOrder === 'asc' ? 1 : -1;
+
+  if (sortBy === 'importedAt') {
+    return [...items].sort((a, b) => {
+      const impA = validImportTimestamp(a.importedAt);
+      const impB = validImportTimestamp(b.importedAt);
+      if (impA !== undefined && impB === undefined) return -1;
+      if (impA === undefined && impB !== undefined) return 1;
+      if (impA === undefined && impB === undefined) {
+        const createdDiff = b.createdAt - a.createdAt;
+        if (createdDiff !== 0) return createdDiff;
+        const topicDiff = b.topicId - a.topicId;
+        if (topicDiff !== 0) return topicDiff;
+        return b.postNumber - a.postNumber;
+      }
+      const importDiff = (impA! - impB!) * dir;
+      if (importDiff !== 0) return importDiff;
+      const createdDiff = (a.createdAt - b.createdAt) * dir;
+      if (createdDiff !== 0) return createdDiff;
+      const topicDiff = (a.topicId - b.topicId) * dir;
+      if (topicDiff !== 0) return topicDiff;
+      return (a.postNumber - b.postNumber) * dir;
+    });
+  }
 
   const getPrimaryTs = (item: BookmarkRecord): number => {
     if (options?.useStarredAt && sortBy === 'createdAt') {
@@ -94,6 +129,35 @@ export function sortBookmarks(
     if (topicDiff !== 0) return topicDiff;
     return (a.postNumber - b.postNumber) * dir;
   });
+}
+
+export type BookmarkSource = NonNullable<BookmarkRecord['source']>;
+
+export const BOOKMARK_SOURCE_LABELS: Record<BookmarkSource, string> = {
+  inpage: '插件收藏',
+  'native-import': '原站历史导入',
+  'native-sync': '原站增量同步',
+};
+
+export function hasNativeSource(source?: BookmarkRecord['source']): boolean {
+  return source === 'native-import' || source === 'native-sync';
+}
+
+export function formatBookmarkSource(source?: BookmarkRecord['source']): string {
+  if (!source) return '未知';
+  return BOOKMARK_SOURCE_LABELS[source] ?? '未知';
+}
+
+export function formatBookmarkSourcesSummary(
+  items: readonly Pick<BookmarkRecord, 'source'>[],
+): string {
+  if (items.length === 0) return '未知';
+  const labels: string[] = [];
+  for (const item of items) {
+    const label = formatBookmarkSource(item.source);
+    if (!labels.includes(label)) labels.push(label);
+  }
+  return labels.join(' / ');
 }
 
 export const TRASH_RETENTION_OPTIONS: Array<{ value: number; label: string }> = [

@@ -178,6 +178,100 @@ function maxOptional(a?: number, b?: number): number | undefined {
   return Math.max(a, b);
 }
 
+const MAX_VALID_TIMESTAMP_MS = 8_640_000_000_000_000;
+
+function validTimestamp(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value > 0 &&
+    value <= MAX_VALID_TIMESTAMP_MS
+    ? value
+    : undefined;
+}
+
+function minOptional(a?: number, b?: number): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return Math.min(a, b);
+}
+
+const PROVENANCE_TIE_RANK: Record<NonNullable<BookmarkRecord['source']>, number> = {
+  'native-import': 0,
+  'native-sync': 1,
+  inpage: 2,
+};
+
+function sanitizeIncomingSource(source: unknown): BookmarkRecord['source'] {
+  if (source === 'inpage' || source === 'native-import' || source === 'native-sync') {
+    return source;
+  }
+  return undefined;
+}
+
+function pickStableSource(
+  a?: BookmarkRecord['source'],
+  b?: BookmarkRecord['source'],
+): BookmarkRecord['source'] {
+  if (a === b) return a;
+  if (a && !b) return a;
+  if (!a && b) return b;
+  if (a && b) {
+    return PROVENANCE_TIE_RANK[a] <= PROVENANCE_TIE_RANK[b] ? a : b;
+  }
+  return undefined;
+}
+
+/** 方向无关地合并来源与首次原生导入时间：有明确有效导入时间的记录优先，保留最早有效时间及对应来源，同时间稳定裁决，纯旧记录保留已有来源且不补造 */
+function mergeBookmarkProvenance(
+  local: BookmarkRecord,
+  remote: BookmarkRecord,
+): { source?: BookmarkRecord['source']; importedAt?: number } {
+  const localSource = sanitizeIncomingSource(local.source);
+  const remoteSource = sanitizeIncomingSource(remote.source);
+  const localImportedAt = validTimestamp(local.importedAt);
+  const remoteImportedAt = validTimestamp(remote.importedAt);
+  const importedAt = minOptional(localImportedAt, remoteImportedAt);
+
+  // 1. 两侧均有有效导入时间：保留最早有效时间对应的来源；同时间稳定裁决
+  if (localImportedAt !== undefined && remoteImportedAt !== undefined) {
+    if (localImportedAt < remoteImportedAt) {
+      return { source: localSource ?? remoteSource, importedAt };
+    }
+    if (remoteImportedAt < localImportedAt) {
+      return { source: remoteSource ?? localSource, importedAt };
+    }
+    return { source: pickStableSource(localSource, remoteSource), importedAt };
+  }
+
+  // 2. 仅一侧有明确有效原生导入时间：优先采用该侧来源（保留 importedAt，绝不清空）
+  if (localImportedAt !== undefined) {
+    return { source: localSource ?? remoteSource, importedAt };
+  }
+  if (remoteImportedAt !== undefined) {
+    return { source: remoteSource ?? localSource, importedAt };
+  }
+
+  // 3. 两侧均无有效导入时间：纯旧记录保留已有来源；双侧不同有效来源按较早 createdAt 与稳定优先级裁决
+  if (localSource === remoteSource) {
+    return { source: localSource, importedAt: undefined };
+  }
+  if (localSource && !remoteSource) {
+    return { source: localSource, importedAt: undefined };
+  }
+  if (!localSource && remoteSource) {
+    return { source: remoteSource, importedAt: undefined };
+  }
+  const localCreated = validTimestamp(local.createdAt);
+  const remoteCreated = validTimestamp(remote.createdAt);
+  if (localCreated !== undefined && remoteCreated !== undefined && localCreated !== remoteCreated) {
+    return {
+      source: localCreated < remoteCreated ? localSource : remoteSource,
+      importedAt: undefined,
+    };
+  }
+  return { source: pickStableSource(localSource, remoteSource), importedAt: undefined };
+}
+
 function isLegacyMutatedBookmark(record: BookmarkRecord): boolean {
   if (!record.fieldTimestamps) return true;
   const maxClock = maxFieldTimestamp(record.fieldTimestamps);
@@ -1284,7 +1378,13 @@ export async function mergeBackupPayload(
       };
 
       for (const rawBookmark of payload.bookmarks ?? []) {
-        const incoming = withTagNames(rawBookmark);
+        const sanitizedSource = sanitizeIncomingSource(rawBookmark.source);
+        const sanitizedImportedAt = validTimestamp(rawBookmark.importedAt);
+        const incoming = withTagNames({
+          ...rawBookmark,
+          source: sanitizedSource,
+          importedAt: sanitizedImportedAt,
+        });
         const existing = await db.bookmarks.get(incoming.id);
         const tomb = tombstoneMap.get(makeTombstoneId('bookmark', incoming.id));
         const ignored = await db.nativeIgnored.get(incoming.id);
@@ -1902,6 +2002,8 @@ export async function mergeBackupPayload(
         // 私信保护：单调 true，绝不降级
         const isPrivateMessage =
           existing.isPrivateMessage || incoming.isPrivateMessage ? true : incoming.isPrivateMessage;
+        // 来源与首次导入时间保护：方向无关，保留原始来源与最早导入时间，不向旧数据补造
+        const provenance = mergeBookmarkProvenance(existing, incoming);
 
         const mergedBookmark: BookmarkRecord = withTagNames({
           ...existing,
@@ -1916,6 +2018,8 @@ export async function mergeBackupPayload(
           starredAt: finalStarredAt,
           deletedAt: deletedRes.value,
           remindAt: remindRes.value,
+          source: provenance.source,
+          importedAt: provenance.importedAt,
           isPrivateMessage,
           createdAt: Math.min(existing.createdAt, incoming.createdAt),
           updatedAt: Math.max(existing.updatedAt, incoming.updatedAt),

@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useMemo, useRef } from 'react';
-import type { BookmarkRecord, BookmarkSortBy, FolderRecord } from '@/types';
+import type { BookmarkRecord, BookmarkSortBy, FolderRecord, SortOrder } from '@/types';
 import { groupBookmarksByTopic, type TopicBookmarkGroup } from '@/ui/lib/topic-grouping';
 import { BookmarkCard, EmptyBookmarksState } from './BookmarkCard';
 import { PendingDeleteCard } from './PendingDeleteCard';
@@ -11,6 +11,7 @@ export interface VirtualBookmarkListProps {
   groups?: TopicBookmarkGroup[];
   foldersMap: Map<string, FolderRecord>;
   sortBy?: BookmarkSortBy;
+  sortOrder?: SortOrder;
   pendingDeleteKeys?: Set<string>;
   /** 兼容旧调用方的单条挂起集合 */
   pendingDeleteIds?: Set<string>;
@@ -32,6 +33,7 @@ export function VirtualBookmarkList({
   groups,
   foldersMap,
   sortBy = 'createdAt',
+  sortOrder = 'desc',
   pendingDeleteKeys,
   pendingDeleteIds,
   deleteDelayMs = 3000,
@@ -54,8 +56,9 @@ export function VirtualBookmarkList({
       groupBookmarksByTopic(bookmarks, {
         groupByTopic: false,
         sortBy,
+        sortOrder,
       }),
-    [groups, bookmarks, sortBy],
+    [groups, bookmarks, sortBy, sortOrder],
   );
 
   const isRowPending = useCallback(
@@ -146,6 +149,7 @@ export function VirtualBookmarkList({
                   group={group}
                   folder={foldersMap.get(item.folderId)}
                   sortBy={sortBy}
+                  sortOrder={sortOrder}
                   onOpenSnapshot={onOpenSnapshot}
                   onToggleRead={(b) => onToggleRead(b, group)}
                   onToggleStar={(b) => onToggleStar(b, group)}

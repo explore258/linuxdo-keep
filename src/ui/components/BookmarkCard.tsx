@@ -13,10 +13,18 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
-import type { BookmarkRecord, BookmarkSortBy, FolderRecord } from '@/types';
+import type { BookmarkRecord, BookmarkSortBy, FolderRecord, SortOrder } from '@/types';
 import { Badge, Button, EmptyState, FolderChip } from '@/ui/components/ui/primitives';
 import { formatGroupFloorsBrief, type TopicBookmarkGroup } from '@/ui/lib/topic-grouping';
-import { CONTENT_TYPE_LABELS, cn, formatBytes, formatRelativeTime } from '@/ui/lib/utils';
+import {
+  CONTENT_TYPE_LABELS,
+  cn,
+  formatBookmarkSource,
+  formatBookmarkSourcesSummary,
+  formatBytes,
+  formatRelativeTime,
+  validImportTimestamp,
+} from '@/ui/lib/utils';
 
 export interface BookmarkCardProps {
   bookmark: BookmarkRecord;
@@ -24,6 +32,7 @@ export interface BookmarkCardProps {
   group?: TopicBookmarkGroup;
   folder?: FolderRecord;
   sortBy?: BookmarkSortBy;
+  sortOrder?: SortOrder;
   onOpenSnapshot: (bookmarkId: string) => void;
   onToggleRead: (bookmark: BookmarkRecord) => void;
   onToggleStar?: (bookmark: BookmarkRecord) => void;
@@ -38,6 +47,7 @@ export function BookmarkCard({
   group,
   folder,
   sortBy = 'createdAt',
+  sortOrder = 'desc',
   onOpenSnapshot,
   onToggleRead,
   onToggleStar,
@@ -56,7 +66,15 @@ export function BookmarkCard({
   const effectiveSnapshotBytes = group ? group.totalSnapshotBytes : bookmark.snapshotSizeBytes;
   const effectiveCreatedAt = group ? group.latestCreatedAt : bookmark.createdAt;
   const effectiveUpdatedAt = group ? group.latestUpdatedAt : bookmark.updatedAt;
+  const effectiveImportedAt = group
+    ? sortBy === 'importedAt' && sortOrder === 'asc'
+      ? group.earliestImportedAt
+      : group.latestImportedAt
+    : validImportTimestamp(bookmark.importedAt);
   const effectivePostCreatedAt = group ? group.earliestPostCreatedAt : bookmark.postCreatedAt;
+  const sourceLabel = group
+    ? formatBookmarkSourcesSummary(group.items)
+    : formatBookmarkSource(bookmark.source);
   const hasReview = group ? group.hasReview : bookmark.aiStatus === 'review';
   const reviewItem = group
     ? group.items.find((i) => i.aiStatus === 'review' && i.aiSuggestion)
@@ -269,23 +287,40 @@ export function BookmarkCard({
             <span className="truncate">{bookmark.discourseCategory}</span>
           )}
           <span
+            data-testid="card-source"
+            className="shrink-0 rounded-[5px] border border-[var(--border-subtle)] px-1 py-0.2 text-[10px]"
+          >
+            {sourceLabel}
+          </span>
+          <span
+            data-testid="card-time"
             title={
-              sortBy === 'postCreatedAt'
-                ? effectivePostCreatedAt
-                  ? `发帖于 ${new Date(effectivePostCreatedAt).toLocaleString('zh-CN')}`
-                  : '暂未获取原帖发帖时间，回退按收藏时间展示'
-                : sortBy === 'updatedAt'
-                  ? `更新于 ${new Date(effectiveUpdatedAt).toLocaleString('zh-CN')}`
-                  : `收藏于 ${new Date(effectiveCreatedAt).toLocaleString('zh-CN')}`
+              sortBy === 'importedAt'
+                ? effectiveImportedAt !== undefined
+                  ? `导入于 ${new Date(effectiveImportedAt).toLocaleString('zh-CN')}`
+                  : '暂无原生导入时间（插件收藏或旧版数据）'
+                : sortBy === 'postCreatedAt'
+                  ? effectivePostCreatedAt
+                    ? `发帖于 ${new Date(effectivePostCreatedAt).toLocaleString('zh-CN')}`
+                    : '暂未获取原帖发帖时间，回退按收藏时间展示'
+                  : sortBy === 'updatedAt'
+                    ? `修改于 ${new Date(effectiveUpdatedAt).toLocaleString('zh-CN')}`
+                    : effectiveImportedAt !== undefined
+                      ? `收藏于 ${new Date(effectiveCreatedAt).toLocaleString('zh-CN')} · 导入于 ${new Date(effectiveImportedAt).toLocaleString('zh-CN')}`
+                      : `收藏于 ${new Date(effectiveCreatedAt).toLocaleString('zh-CN')}`
             }
           >
-            {sortBy === 'postCreatedAt'
-              ? effectivePostCreatedAt
-                ? `发于 ${formatRelativeTime(effectivePostCreatedAt)}`
-                : `藏于 ${formatRelativeTime(effectiveCreatedAt)}`
-              : sortBy === 'updatedAt'
-                ? `更于 ${formatRelativeTime(effectiveUpdatedAt)}`
-                : formatRelativeTime(effectiveCreatedAt)}
+            {sortBy === 'importedAt'
+              ? effectiveImportedAt !== undefined
+                ? `导于 ${formatRelativeTime(effectiveImportedAt)}`
+                : '无导入时间'
+              : sortBy === 'postCreatedAt'
+                ? effectivePostCreatedAt
+                  ? `发于 ${formatRelativeTime(effectivePostCreatedAt)}`
+                  : `藏于 ${formatRelativeTime(effectiveCreatedAt)}`
+                : sortBy === 'updatedAt'
+                  ? `改于 ${formatRelativeTime(effectiveUpdatedAt)}`
+                  : formatRelativeTime(effectiveCreatedAt)}
           </span>
         </div>
 

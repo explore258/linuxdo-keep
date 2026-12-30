@@ -468,6 +468,7 @@ export async function importNativeBookmarkRecord(
       postCreatedAt: input.postCreatedAt,
       hasSnapshot: false,
       snapshotSizeBytes: 0,
+      importedAt: now,
       createdAt: input.createdAt,
       updatedAt: now,
       fieldTimestamps: initBookmarkFieldTimestamps(now),

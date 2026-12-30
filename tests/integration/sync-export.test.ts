@@ -9,6 +9,7 @@ import {
   deleteBookmark,
   getBookmarksNeedingSnapshotBackfill,
   getSnapshotMarkdown,
+  importNativeBookmarkRecord,
   listMergeConflicts,
   mergeOrDeleteFolder,
   moveBookmarksFolderBatch,
@@ -17,6 +18,7 @@ import {
   resolveMergeConflict,
   restoreBookmark,
   restoreBookmarksBatch,
+  saveBackfilledSnapshot,
   softDeleteBookmark,
   toggleBookmarkStar,
   updateBookmarkNote,
@@ -3356,5 +3358,213 @@ describe('备份合并安全与冲突保留回归（合成数据隔离验证）'
     expect(seqRes.conflictCount).toBe(0);
     expect((await dbSeqA.bookmarks.get(seqId))?.note).toBe('因果快进第二版');
     expect(await listMergeConflicts({ status: 'open', entityId: seqId }, dbSeqA)).toHaveLength(0);
+  });
+
+  it('导入时间 importedAt 与来源 source 在 JSON 往返与双向合并中保持最早有效记录、不清空且不补造旧数据（CSV 表头不变）', async () => {
+    const dbA = openTempDb('prov_a');
+    const dbB = openTempDb('prov_b');
+    const dbEmpty = openTempDb('prov_empty');
+
+    const T_ORIG_CREATE = Date.parse('2024-02-01T00:00:00.000Z');
+    const T_IMPORT_EARLY = Date.parse('2026-12-20T08:00:00.000Z');
+    const T_IMPORT_LATE = Date.parse('2026-12-25T08:00:00.000Z');
+    const T_META_NEW = Date.parse('2026-12-29T12:00:00.000Z');
+
+    // 1. A 侧首次原站历史导入记录 importedAt，B 侧较晚通过增量同步拉入并补抓更新了 meta
+    vi.setSystemTime(T_IMPORT_EARLY);
+    const nativeRes = await importNativeBookmarkRecord(
+      {
+        topicId: 9501,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/9501',
+        title: '历史导入来源测试',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: ['linux'],
+        excerpt: '原站摘录',
+        readStatus: 'read',
+        source: 'native-import',
+        aiStatus: 'skipped',
+        createdAt: T_ORIG_CREATE,
+      },
+      dbA,
+    );
+    expect(nativeRes.bookmark?.importedAt).toBe(T_IMPORT_EARLY);
+    expect(nativeRes.bookmark?.createdAt).toBe(T_ORIG_CREATE);
+
+    vi.setSystemTime(T_IMPORT_LATE);
+    await importNativeBookmarkRecord(
+      {
+        topicId: 9501,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/9501',
+        title: '历史导入来源测试',
+        author: 'alice',
+        discourseCategory: '开发调优',
+        discourseTags: ['linux'],
+        excerpt: '原站摘录',
+        readStatus: 'unread',
+        source: 'native-sync',
+        aiStatus: 'skipped',
+        createdAt: T_ORIG_CREATE,
+      },
+      dbB,
+    );
+    vi.setSystemTime(T_META_NEW);
+    await saveBackfilledSnapshot('9501:1', '# B 侧后补抓的正文', undefined, dbB);
+
+    // 2. 旧版无 source / 无 importedAt 记录：往返与合并后绝不补造
+    const baseLegacy = {
+      id: '9502:1',
+      topicId: 9502,
+      postNumber: 1,
+      url: 'https://linux.do/t/topic/9502',
+      title: '旧版无来源证据书签',
+      author: 'legacy',
+      discourseCategory: '',
+      discourseTags: [],
+      folderId: 'inbox',
+      tags: [],
+      summary: '',
+      contentType: 'other' as const,
+      timeliness: 'evergreen' as const,
+      extractedLinks: [],
+      aiStatus: 'skipped' as const,
+      readStatus: 'unread' as const,
+      aliveStatus: 'alive' as const,
+      hasSnapshot: false,
+      snapshotSizeBytes: 0,
+      createdAt: T_ORIG_CREATE,
+      updatedAt: T_ORIG_CREATE,
+    };
+    await dbA.bookmarks.put(baseLegacy);
+    await dbB.bookmarks.put({ ...baseLegacy, updatedAt: T_META_NEW });
+
+    // 3. 有明确原生导入时间的记录 vs 无 importedAt 的插件收藏：优先保留有效导入时间与对应来源，绝不清空 importedAt
+    const rec9501A = (await dbA.bookmarks.get('9501:1'))!;
+    await dbA.bookmarks.put({
+      ...rec9501A,
+      id: '9503:1',
+      topicId: 9503,
+      source: 'native-sync',
+      importedAt: T_IMPORT_EARLY,
+      updatedAt: T_IMPORT_EARLY,
+    });
+    await dbB.bookmarks.put({
+      ...rec9501A,
+      id: '9503:1',
+      topicId: 9503,
+      source: 'inpage',
+      importedAt: undefined,
+      updatedAt: T_META_NEW,
+    });
+
+    // 4. 相同 importedAt 时间戳的不同原生来源：稳定裁决（native-import 优先于 native-sync）
+    await dbA.bookmarks.put({
+      ...rec9501A,
+      id: '9504:1',
+      topicId: 9504,
+      source: 'native-sync',
+      importedAt: T_IMPORT_EARLY,
+      updatedAt: T_IMPORT_EARLY,
+    });
+    await dbB.bookmarks.put({
+      ...rec9501A,
+      id: '9504:1',
+      topicId: 9504,
+      source: 'native-import',
+      importedAt: T_IMPORT_EARLY,
+      updatedAt: T_IMPORT_EARLY,
+    });
+
+    // 5. 纯旧记录无 importedAt：已知来源（如 inpage / native-import）与无来源旧备份合并时保留已有来源
+    await dbA.bookmarks.put({
+      ...baseLegacy,
+      id: '9505:1',
+      topicId: 9505,
+      source: 'inpage',
+      importedAt: undefined,
+    });
+    await dbB.bookmarks.put({
+      ...baseLegacy,
+      id: '9505:1',
+      topicId: 9505,
+      source: undefined,
+      importedAt: 0, // 非法时间 0 按未知处理
+      updatedAt: T_META_NEW,
+    });
+
+    // 6. 非法导入时间（负值 / 超出 JS Date 范围）合并时清洗为 undefined，不覆盖合法值
+    await dbA.bookmarks.put({
+      ...rec9501A,
+      id: '9506:1',
+      topicId: 9506,
+      source: 'native-import',
+      importedAt: -100,
+    });
+    await dbB.bookmarks.put({
+      ...rec9501A,
+      id: '9506:1',
+      topicId: 9506,
+      source: 'native-import',
+      importedAt: 9e15,
+    });
+
+    // JSON 导出并导入空库：往返精确保留 source 与 importedAt，旧数据保持 undefined，非法时间按未知清洗
+    const payloadA = jsonRoundTrip(
+      await buildSanitizedBackupPayload({ db: dbA, includeSnapshots: true, includeTrashed: true }),
+    );
+    const payloadB = jsonRoundTrip(
+      await buildSanitizedBackupPayload({ db: dbB, includeSnapshots: true, includeTrashed: true }),
+    );
+
+    await mergeBackupPayload(jsonRoundTrip(payloadA), dbEmpty);
+    expect(await dbEmpty.bookmarks.get('9501:1')).toMatchObject({
+      source: 'native-import',
+      importedAt: T_IMPORT_EARLY,
+      createdAt: T_ORIG_CREATE,
+    });
+    const legacyRoundTrip = await dbEmpty.bookmarks.get('9502:1');
+    expect(legacyRoundTrip?.source).toBeUndefined();
+    expect(legacyRoundTrip?.importedAt).toBeUndefined();
+    expect((await dbEmpty.bookmarks.get('9506:1'))?.importedAt).toBeUndefined();
+
+    // CSV 表头及列顺序保持不变
+    const csv = exportBookmarksToCsv(
+      await dbEmpty.bookmarks.toArray(),
+      await dbEmpty.folders.toArray(),
+    );
+    expect(csv.split('\n')[0]).toBe(
+      '\uFEFF标题,链接,分类,星标,标签,AI 摘要,个人批注,类型,时效性,作者,原板块,状态,发帖时间,收藏时间,原站摘录,旧版摘要（来源未确认）',
+    );
+
+    // 双向合并：A←B 与 B←A 结果一致
+    const mergedAB = await clonePayloadToCleanDb('prov_ab', payloadA);
+    await mergeBackupPayload(jsonRoundTrip(payloadB), mergedAB);
+    const mergedBA = await clonePayloadToCleanDb('prov_ba', payloadB);
+    await mergeBackupPayload(jsonRoundTrip(payloadA), mergedBA);
+
+    for (const db of [mergedAB, mergedBA]) {
+      expect(await db.bookmarks.get('9501:1')).toMatchObject({
+        source: 'native-import',
+        importedAt: T_IMPORT_EARLY,
+        hasSnapshot: true,
+      });
+      const legacyRow = await db.bookmarks.get('9502:1');
+      expect(legacyRow?.source).toBeUndefined();
+      expect(legacyRow?.importedAt).toBeUndefined();
+      expect(await db.bookmarks.get('9503:1')).toMatchObject({
+        source: 'native-sync',
+        importedAt: T_IMPORT_EARLY,
+      });
+      expect(await db.bookmarks.get('9504:1')).toMatchObject({
+        source: 'native-import',
+        importedAt: T_IMPORT_EARLY,
+      });
+      const row9505 = await db.bookmarks.get('9505:1');
+      expect(row9505?.source).toBe('inpage');
+      expect(row9505?.importedAt).toBeUndefined();
+      expect((await db.bookmarks.get('9506:1'))?.importedAt).toBeUndefined();
+    }
   });
 });
