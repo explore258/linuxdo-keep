@@ -127,6 +127,8 @@ pnpm zip:firefox          # Firefox 压缩包
 
 更多复测方法见 [多楼层、AI 队列与收藏库性能验收](./docs/acceptance.md)。
 
+接手开发可先读[项目交接](./docs/handoff.md)，再按任务选择[修复、功能、界面或发布工作流](./docs/workflows/README.md)。
+
 </details>
 
 ---

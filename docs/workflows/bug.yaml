@@ -1,0 +1,64 @@
+format: 2
+name: DoKeep · 缺陷修复
+short_name: 缺陷修复
+description: 用隔离数据复现，验证修复前后行为，独立复核后交付。
+when: 导入异常、正文缺失、同步暂停、界面回归等已有功能故障。
+limits:
+  send_back: 3
+  parallel: 1
+steps:
+  - id: scope
+    name: 统筹 · 定义故障
+    mode: auto
+    prompt: |
+      先看 docs/handoff.md 和 docs/workflows/README.md，核对项目、分支、基线、工作区与授权。输出目标、排除项、验收用例、风险、隔离目录及交付边界。全程保留已有改动，不接触真实浏览器和个人数据，仅用模拟数据。每步传递基线、文件、证据和未验证项。区分用户观察、预期行为和推测。标明扩展来源、涉及页面、最小复现与数据保护要求。
+    next: reproduce
+    options:
+      permission: read-only
+  - id: reproduce
+    name: 执行 · 复现定位
+    mode: auto
+    prompt: |
+      按任务范围构造合成用例，记录触发路径、失败输出、涉及文件与根因。必要时编写最小失败测试，不改生产逻辑。无法复现时列出已排除条件和下一条所需证据，禁止凭猜测修改。
+    branches:
+      - label: 已定位
+        to: fix
+      - label: 证据不足
+        end: dropped
+  - id: fix
+    name: 执行 · 修复和回归
+    mode: auto
+    prompt: |
+      依据复现证据做最小修复，补充先失败后通过的回归用例。返工时逐项处理复核意见。涉及原站时覆盖异常响应、重试、重复写入和用户数据保留。需要时更新未发布日志。在独立工作树验证本次差异，避免覆盖用户正在使用的 .output。按改动运行相关测试、pnpm typecheck、pnpm lint 和 pnpm test。涉及浏览器交互时加跑 pnpm test:e2e，涉及跨浏览器时验证 Firefox 构建。列出命令、结果、失败和未测项。不得用历史结果代替。
+    branches:
+      - label: 验证通过
+        to: audit
+      - label: 修复未通过
+        to: fix
+      - label: 环境受阻
+        end: dropped
+  - id: audit
+    name: 复核 · 独立验收
+    mode: auto
+    prompt: |
+      独立检查实际差异、新文件和本轮测试证据，逐条对应验收条件，检查用户原有修改、旧数据兼容、权限与回滚风险。记录审过的基线、文件和差异标识。缺证据或有阻断问题时给出文件位置、复现和可验证的返工条件。只读，不自行修改。确认失败用例能命中原问题，核对修复前后证据。
+    branches:
+      - label: 通过
+        to: deliver
+      - label: 退回修复
+        to: fix
+      - label: 需调整范围
+        end: dropped
+    options:
+      permission: read-only
+      review_of: [fix]
+  - id: deliver
+    name: 执行 · 交付变更
+    mode: auto
+    prompt: |
+      仅交付本轮通过独立复核的差异。核对基线、实际文件和暂存区，出现范围外改动或证据不符就暂停。执行 git diff --check。已有明确授权时仅暂存本次文件，核对暂存差异后提交并按授权推送指定分支，核对远端提交。无授权则保留本地差异。禁止强推、打标签或发布。汇报修改、测试、未测项、实际提交和远端状态。
+    branches:
+      - label: 已交付
+        end: done
+      - label: 交付受阻
+        end: dropped
