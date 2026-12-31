@@ -1,0 +1,81 @@
+// @vitest-environment happy-dom
+import { fireEvent, render, screen } from '@testing-library/react';
+import { createRef } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_READER_PREFS, type ReaderPrefs } from '@/types';
+import {
+  ReaderTypographyMenu,
+  resolveReaderFontFamily,
+} from '@/ui/components/ReaderTypographyMenu';
+
+describe('ReaderTypographyMenu', () => {
+  it('resolveReaderFontFamily 仅返回本地字体栈且区分 sans/serif/mono', () => {
+    expect(resolveReaderFontFamily('sans')).toContain('sans-serif');
+    expect(resolveReaderFontFamily('serif')).toContain('serif');
+    expect(resolveReaderFontFamily('mono')).toContain('monospace');
+  });
+
+  it('可修改字体、字号、行距、段距、净宽、暖纸主题、开关偏好并支持重置默认值', () => {
+    const onChange = vi.fn();
+    const onClose = vi.fn();
+    const anchorRef = createRef<HTMLButtonElement>();
+
+    const customPrefs: ReaderPrefs = {
+      ...DEFAULT_READER_PREFS,
+      fontSize: 19,
+      readingTheme: 'paper',
+    };
+
+    render(
+      <div>
+        <button ref={anchorRef} type="button">
+          Aa
+        </button>
+        <ReaderTypographyMenu
+          open
+          anchorRef={anchorRef}
+          prefs={customPrefs}
+          onChange={onChange}
+          onClose={onClose}
+        />
+      </div>,
+    );
+
+    expect(screen.getByTestId('reader-typography-menu')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('reader-font-serif'));
+    expect(onChange).toHaveBeenLastCalledWith({ fontFamily: 'serif' });
+
+    fireEvent.click(screen.getByTestId('reader-size-21'));
+    expect(onChange).toHaveBeenLastCalledWith({ fontSize: 21 });
+
+    fireEvent.click(screen.getByTestId('reader-lh-2'));
+    expect(onChange).toHaveBeenLastCalledWith({ lineHeight: 2 });
+
+    fireEvent.click(screen.getByTestId('reader-gap-19'));
+    expect(onChange).toHaveBeenLastCalledWith({ paragraphGap: 19 });
+
+    fireEvent.click(screen.getByTestId('reader-width-860'));
+    expect(onChange).toHaveBeenLastCalledWith({ contentWidth: 860 });
+
+    fireEvent.click(screen.getByTestId('reader-theme-paper'));
+    expect(onChange).toHaveBeenLastCalledWith({ readingTheme: 'paper' });
+
+    fireEvent.click(screen.getByTestId('reader-pref-expand-summary'));
+    expect(onChange).toHaveBeenLastCalledWith({ expandAiSummary: false });
+
+    fireEvent.click(screen.getByTestId('reader-pref-auto-outline'));
+    expect(onChange).toHaveBeenLastCalledWith({ autoShowOutline: false });
+
+    // 非默认排版时展示重置按钮
+    fireEvent.click(screen.getByTestId('reader-typo-reset-btn'));
+    expect(onChange).toHaveBeenLastCalledWith({
+      fontFamily: DEFAULT_READER_PREFS.fontFamily,
+      fontSize: DEFAULT_READER_PREFS.fontSize,
+      lineHeight: DEFAULT_READER_PREFS.lineHeight,
+      paragraphGap: DEFAULT_READER_PREFS.paragraphGap,
+      contentWidth: DEFAULT_READER_PREFS.contentWidth,
+      readingTheme: DEFAULT_READER_PREFS.readingTheme,
+    });
+  });
+});

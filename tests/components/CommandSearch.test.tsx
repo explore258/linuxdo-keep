@@ -103,4 +103,67 @@ describe('CommandSearch 全局命令面板', () => {
     await user.click(screen.getByText('查看使用帮助与快捷键'));
     expect(onOpenHelp).toHaveBeenCalledTimes(1);
   });
+
+  it('按 Esc 关闭命令面板并将焦点归还到打开前的触发按钮', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <div>
+        <button type="button" data-testid="cmd-opener">
+          打开命令
+        </button>
+        <CommandSearch
+          open={false}
+          onOpenChange={vi.fn()}
+          bookmarks={bookmarks}
+          folders={folders}
+          onSelectBookmark={vi.fn()}
+          onSelectFolder={vi.fn()}
+          onOpenOptions={vi.fn()}
+        />
+      </div>,
+    );
+
+    const opener = screen.getByTestId('cmd-opener');
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
+
+    const onOpenChange = vi.fn();
+    rerender(
+      <div>
+        <button type="button" data-testid="cmd-opener">
+          打开命令
+        </button>
+        <CommandSearch
+          open
+          onOpenChange={onOpenChange}
+          bookmarks={bookmarks}
+          folders={folders}
+          onSelectBookmark={vi.fn()}
+          onSelectFolder={vi.fn()}
+          onOpenOptions={vi.fn()}
+        />
+      </div>,
+    );
+
+    await user.keyboard('{Escape}');
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+
+    rerender(
+      <div>
+        <button type="button" data-testid="cmd-opener">
+          打开命令
+        </button>
+        <CommandSearch
+          open={false}
+          onOpenChange={onOpenChange}
+          bookmarks={bookmarks}
+          folders={folders}
+          onSelectBookmark={vi.fn()}
+          onSelectFolder={vi.fn()}
+          onOpenOptions={vi.fn()}
+        />
+      </div>,
+    );
+    expect(document.activeElement).toBe(opener);
+  });
 });

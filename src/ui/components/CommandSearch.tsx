@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BookmarkRecord, FolderRecord } from '@/types';
 import { FolderIcon } from '@/ui/components/ui/primitives';
 import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
@@ -51,18 +51,39 @@ export function CommandSearch({
   onOpenOptions,
 }: CommandSearchProps) {
   const [query, setQuery] = useState('');
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  // 在 React 提交 autoFocus 前先记录触发元素，关闭时准确归还焦点
+  if (open && !wasOpenRef.current && typeof document !== 'undefined') {
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
+  }
+
+  useEffect(() => {
+    if (!open && wasOpenRef.current) {
+      const prev = prevFocusRef.current;
+      prevFocusRef.current = null;
+      if (prev?.isConnected) {
+        prev.focus();
+      }
+    }
+    wasOpenRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if ((e.metaKey || e.ctrlKey || e.altKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         onOpenChange(!open);
       } else if (e.key === 'Escape' && open) {
+        e.preventDefault();
+        e.stopPropagation();
         onOpenChange(false);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, onOpenChange]);
 
   useEffect(() => {

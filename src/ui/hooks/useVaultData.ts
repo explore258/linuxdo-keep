@@ -1,9 +1,9 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { browser } from 'wxt/browser';
 import { ensureDefaultFolders, vaultDb } from '@/core/db';
 import { getStorageStats, summarizeBookmarks } from '@/core/db/repository';
-import { getSettings, mergeSettings } from '@/core/settings/store';
+import { getSettings, isSettingsWritePending, mergeSettings } from '@/core/settings/store';
 import { type AppSettings, type BookmarkRecord, DEFAULT_SETTINGS } from '@/types';
 
 const SETTINGS_STORAGE_KEY = 'dokeep_settings_v1';
@@ -28,7 +28,7 @@ function applyDocumentTheme(mode: AppSettings['theme']): void {
     (mode !== 'light' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
   root.classList.toggle('dark', isDark);
   root.style.colorScheme = isDark ? 'dark' : 'light';
-  root.style.backgroundColor = isDark ? '#0d1117' : '#f8fafc';
+  root.style.backgroundColor = isDark ? '#10161e' : '#f8fafc';
   try {
     window.localStorage.setItem(THEME_SYNC_CACHE_KEY, mode);
   } catch {
@@ -74,32 +74,52 @@ export function useAppSettings() {
     return syncTheme ? { ...DEFAULT_SETTINGS, theme: syncTheme } : DEFAULT_SETTINGS;
   });
   const [loaded, setLoaded] = useState(() => cachedSettings !== null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   const setSettings = (next: AppSettings) => {
     cachedSettings = next;
+    setLoadError(null);
     setSettingsState(next);
   };
 
+  const retryLoad = useCallback(() => {
+    setLoadError(null);
+    setLoadAttempt((prev) => prev + 1);
+  }, []);
+
   useEffect(() => {
     let active = true;
-    void getSettings().then((s) => {
-      cachedSettings = s;
-      if (active) {
-        setSettingsState(s);
-        setLoaded(true);
-      }
-    });
+    void loadAttempt;
+    getSettings()
+      .then((s) => {
+        cachedSettings = s;
+        if (active) {
+          setLoadError(null);
+          setSettingsState(s);
+          setLoaded(true);
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : '读取本地配置失败';
+        setLoadError(msg || '读取本地配置失败');
+        setLoaded(false);
+      });
 
     const onStorageChanged = (
       changes: Record<string, { newValue?: unknown }>,
       areaName: string,
     ) => {
       if (areaName !== 'local' || !changes[SETTINGS_STORAGE_KEY]) return;
+      // 本页仍有连续排队的乐观写入（如快速连点 Aa 多项开关）时，忽略中间态回推防界面闪烁
+      if (isSettingsWritePending()) return;
       const merged = mergeSettings(
         changes[SETTINGS_STORAGE_KEY]?.newValue as Partial<AppSettings> | undefined,
       );
       cachedSettings = merged;
       if (active) {
+        setLoadError(null);
         setSettingsState(merged);
         setLoaded(true);
       }
@@ -110,7 +130,7 @@ export function useAppSettings() {
       active = false;
       browser.storage?.onChanged?.removeListener(onStorageChanged);
     };
-  }, []);
+  }, [loadAttempt]);
 
   // 仅在真实配置加载完成后才应用并镜像主题，避免新挂载弹窗抢刷，同时响应系统深浅色切换
   useEffect(() => {
@@ -126,5 +146,5 @@ export function useAppSettings() {
     };
   }, [loaded, settings.theme]);
 
-  return { settings, setSettings, loaded };
+  return { settings, setSettings, loaded, loadError, retryLoad };
 }

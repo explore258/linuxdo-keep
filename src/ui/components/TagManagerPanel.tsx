@@ -114,33 +114,35 @@ export function TagManagerPanel({
     <div data-testid="tag-manager-panel" className="space-y-4">
       {/* 汇总指标 */}
       <div className="grid grid-cols-3 gap-3 text-xs">
-        <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-slate-500">个人标签总数</div>
-          <div className="mt-1 text-base font-bold text-teal-700 dark:text-teal-400">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+          <div className="text-[var(--text-muted)]">个人标签总数</div>
+          <div className="mt-1 text-base font-bold tabular-nums text-[var(--accent-text)]">
             {tagStats.length}
           </div>
-          <div className="text-[11px] text-slate-400">新增/AI 标签自动大小写对齐</div>
+          <div className="text-[11px] text-[var(--text-muted)]">自动对齐大小写</div>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-slate-500">低频标签（仅 1 篇）</div>
-          <div className="mt-1 text-base font-bold text-amber-600 dark:text-amber-400">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+          <div className="text-[var(--text-muted)]">低频标签（仅 1 篇）</div>
+          <div className="mt-1 text-base font-bold tabular-nums text-[var(--warning-text)]">
             {lowFreqTags.length}
           </div>
-          <div className="text-[11px] text-slate-400">定期清理可保持标签库精炼</div>
+          <div className="text-[11px] text-[var(--text-muted)]">定期清理保持精炼</div>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-slate-500">平均每篇标签</div>
-          <div className="mt-1 text-base font-bold">{avgPerBookmark}</div>
-          <div className="text-[11px] text-slate-400">建议控制在 2~4 个精准标签</div>
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+          <div className="text-[var(--text-muted)]">平均每篇标签</div>
+          <div className="mt-1 text-base font-bold tabular-nums text-[var(--text-primary)]">
+            {avgPerBookmark}
+          </div>
+          <div className="text-[11px] text-[var(--text-muted)]">建议 2~4 个</div>
         </div>
       </div>
 
       {/* 工具与批量清理栏 */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative w-48">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
               <Input
                 aria-label="筛选标签"
                 value={filterText}
@@ -153,22 +155,22 @@ export function TagManagerPanel({
                   type="button"
                   aria-label="清空标签筛选"
                   onClick={() => setFilterText('')}
-                  className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  className="absolute right-2 top-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
 
-            <div className="inline-flex rounded-lg border border-slate-200 p-0.5 text-[11px] dark:border-slate-700">
+            <div className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => setOnlyLowFreq(false)}
                 className={cn(
                   'rounded-md px-2 py-1 font-medium transition cursor-pointer',
                   !onlyLowFreq
-                    ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
-                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800',
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
                 )}
               >
                 全部 ({tagStats.length})
@@ -179,8 +181,8 @@ export function TagManagerPanel({
                 className={cn(
                   'rounded-md px-2 py-1 font-medium transition cursor-pointer',
                   onlyLowFreq
-                    ? 'bg-amber-500 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800',
+                    ? 'bg-[var(--warning-soft)] text-[var(--warning-text)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
                 )}
               >
                 仅看低频 ({lowFreqTags.length})
@@ -206,7 +208,7 @@ export function TagManagerPanel({
         {confirmCleanup && lowFreqTags.length > 0 && (
           <div
             data-testid="cleanup-low-freq-confirm"
-            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger-text)]"
           >
             <div className="min-w-0 flex-1">
               将从所有收藏中移除 <strong>{lowFreqTags.length}</strong> 个仅出现 1
@@ -239,13 +241,13 @@ export function TagManagerPanel({
         {/* 标签列表 */}
         <div className="mt-4">
           {visibleStats.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400 dark:border-slate-800">
+            <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center text-xs text-[var(--text-muted)]">
               {tagStats.length === 0
                 ? '当前还没有个人标签。你可以在精读页点击原帖标签一键转入，或开启 AI 分类自动生成。'
                 : '没有符合筛选条件的标签'}
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 dark:divide-slate-800 dark:border-slate-800">
+            <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
               {visibleStats.map(({ tag, count }) => {
                 const isEditing = editingTag === tag;
                 const isMerging = mergingTag === tag;
@@ -257,7 +259,7 @@ export function TagManagerPanel({
                     className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <Tag className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <Tag className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                       {isEditing ? (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Input
@@ -289,7 +291,7 @@ export function TagManagerPanel({
                         </div>
                       ) : (
                         <>
-                          <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                          <span className="truncate font-medium text-[var(--text-primary)]">
                             #{tag}
                           </span>
                           <Badge tone={count > 1 ? 'teal' : 'neutral'}>{count} 篇</Badge>
@@ -299,12 +301,12 @@ export function TagManagerPanel({
 
                     {isMerging ? (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-slate-500">合并到：</span>
+                        <span className="text-[11px] text-[var(--text-muted)]">合并到：</span>
                         <select
                           aria-label={`选择将 ${tag} 合并到的目标标签`}
                           value={mergeTarget}
                           onChange={(e) => setMergeTarget(e.target.value)}
-                          className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className="h-7 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                         >
                           {tagStats
                             .filter((s) => s.tag !== tag)

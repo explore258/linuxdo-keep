@@ -145,10 +145,10 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await optionsPage.getByLabel('AI 整理范围').selectOption('all');
     await optionsPage.getByRole('button', { name: '提交 3 篇审核' }).click();
 
-    // 3.3 切到 AI 审核台等待全部 3 条导入书签完成 Mock LLM 分类后一键全部通过
+    // 3.3 切到 AI 审核台等待全部 3 条导入书签完成 Mock LLM 分类后一键全部采纳
     await optionsPage.getByTestId('tab-review').click();
     await expect(optionsPage.getByTestId('ai-review-row')).toHaveCount(3, { timeout: 15_000 });
-    await optionsPage.getByRole('button', { name: '一键全部通过' }).click();
+    await optionsPage.getByRole('button', { name: '一键全部采纳' }).click();
     await expect(optionsPage.getByTestId('ai-review-row')).toHaveCount(0);
 
     // 3.4 导出 JSON 备份并强断言不含明文 API Key
@@ -203,9 +203,9 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await navOpenedVault.waitForLoadState();
     expect(navOpenedVault.url()).toContain(`chrome-extension://${extensionId}/vault.html`);
 
-    // 在设置中关闭「左侧栏显示 DoKeep 快捷入口」，已打开的论坛标签页实时移除入口；重新开启实时恢复
+    // 在设置「通用设置」中关闭「左侧栏显示 DoKeep 快捷入口」，已打开的论坛标签页实时移除入口；重新开启实时恢复
     await navOpenedVault.getByTestId('vault-open-settings-btn').click();
-    await navOpenedVault.getByTestId('tab-llm').click();
+    await navOpenedVault.getByTestId('tab-general').click();
     await navOpenedVault.getByTestId('setting-show-sidebar-nav').uncheck();
     await expect(sidebarNavItem).toHaveCount(0);
     await navOpenedVault.getByTestId('setting-show-sidebar-nav').check();
@@ -255,8 +255,9 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await vaultPage.getByTestId('toggle-images-btn').click();
     await expect(reader.getByTestId('snapshot-image')).toHaveCount(1);
 
-    // 3. 大屏内联修改分类与添加自定义标签
-    await vaultPage.getByLabel('修改当前帖子所属分类').selectOption('tools');
+    // 3. 大屏内联修改分类（左下锚定菜单）与添加自定义标签
+    await vaultPage.getByTestId('reader-category-btn').click();
+    await vaultPage.getByTestId('reader-category-option-tools').click();
     await vaultPage.getByRole('button', { name: '加标签' }).click();
     const tagInput = vaultPage.getByPlaceholder('输入标签回车');
     await tagInput.fill('精读实测');
@@ -291,7 +292,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await vaultPage.getByTestId('vault-open-settings-btn').click();
     const modal = vaultPage.getByTestId('settings-modal');
     await expect(modal).toBeVisible();
-    await expect(modal).toContainText('当前没有待审核的 AI 分类建议');
+    await expect(modal).toContainText('当前没有待审核的 AI 建议');
     expect(context.pages().length).toBe(pageCountBefore);
 
     await modal.getByTestId('tab-sync').click();
@@ -748,7 +749,8 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('settings-modal')).toBeHidden();
 
     // 把帖子归入「海外基建」，确认卡片分类胶囊实时显示
-    await vaultPage.getByLabel('修改当前帖子所属分类').selectOption(customId!);
+    await vaultPage.getByTestId('reader-category-btn').click();
+    await vaultPage.getByTestId(`reader-category-option-${customId!}`).click();
     await expect(vaultPage.getByTestId('vault-list-item').first()).toContainText('海外基建');
 
     // 5. 再次打开分类管理，将「海外基建」合并到「开源工具」，验证帖子自动迁入「开源工具」且旧分类消失
@@ -827,7 +829,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     }));
     expect(firstPaintDark).toEqual({
       hasDarkClass: true,
-      bg: 'rgb(13, 17, 23)',
+      bg: 'rgb(16, 22, 30)',
       colorScheme: 'dark',
     });
 
@@ -1095,7 +1097,8 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     const vaultPage = await context.newPage();
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
-    await vaultPage.getByLabel('修改当前帖子所属分类').selectOption('tools');
+    await vaultPage.getByTestId('reader-category-btn').click();
+    await vaultPage.getByTestId('reader-category-option-tools').click();
     await expect(vaultPage.getByTestId('vault-list-item').first()).toContainText('开源工具');
 
     // 2. 回到原帖再点击收藏 #14 楼 → 自动直接继承归入「开源工具」，并在大屏合并为 1 张 2楼 卡片
@@ -1201,7 +1204,8 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await vaultPage.getByTestId('vault-group-toggle').click();
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(3);
     await vaultPage.getByTestId('vault-list-item').filter({ hasText: '#14' }).click();
-    await vaultPage.getByLabel('修改当前帖子所属分类').selectOption('resources');
+    await vaultPage.getByTestId('reader-category-btn').click();
+    await vaultPage.getByTestId('reader-category-option-resources').click();
 
     await vaultPage.getByTestId('vault-group-toggle').click();
     await vaultPage.locator('aside').getByRole('button', { name: '开源工具' }).click();

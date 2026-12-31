@@ -1,7 +1,10 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowDownWideNarrow,
+  ArrowLeft,
+  ArrowUp,
   ArrowUpNarrowWide,
   BookOpen,
   Check,
@@ -16,6 +19,7 @@ import {
   Copy,
   ExternalLink,
   FileSearch,
+  FolderCog,
   FolderPlus,
   HelpCircle,
   Image as ImageIcon,
@@ -32,6 +36,7 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -46,7 +51,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { isLlmConfigured } from '@/core/ai/client';
 import {
   addTagToBookmark,
@@ -55,13 +68,16 @@ import {
   createFolder,
   deleteBookmark,
   deleteFolder,
-  dismissAiSuggestionsBatch,
+  dismissAiSuggestionsBatchDetailed,
   emptyTrash,
   getSnapshotMarkdown,
+  getSuggestionVersion,
   markAllBookmarksRead,
   moveBookmarksFolderBatch,
   permanentlyDeleteBookmarksBatch,
   purgeExpiredTrash,
+  type ReviewSkipReason,
+  reorderFolders,
   restoreBookmark,
   restoreBookmarksBatch,
   softDeleteBookmark,
@@ -72,21 +88,35 @@ import {
   updateBookmarksReadStatusBatch,
   updateBookmarksStarBatch,
   updateBookmarksTagsBatch,
+  updateFolder,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
 import { appendIgnoredNativeBookmarkIds, patchSettings } from '@/core/settings/store';
 import { exportBookmarksToObsidianMarkdown } from '@/core/sync/exporter';
 import { computeTagStats, getPromotableDiscourseTags } from '@/core/tags/normalize';
-import type { BookmarkRecord, BookmarkSortBy, ReadStatus, SortOrder } from '@/types';
+import type { BookmarkRecord, BookmarkSortBy, ReaderPrefs, ReadStatus, SortOrder } from '@/types';
 import { BulkActionBar } from '@/ui/components/BulkActionBar';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { extractMarkdownHeadings, MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { MultiFloorReader } from '@/ui/components/MultiFloorReader';
 import { NativeTaskPanel } from '@/ui/components/NativeTaskPanel';
 import { PendingDeleteCard } from '@/ui/components/PendingDeleteCard';
+import { type OutlineEntry, ReaderOutline } from '@/ui/components/ReaderOutline';
+import {
+  ReaderTypographyMenu,
+  resolveReaderFontFamily,
+} from '@/ui/components/ReaderTypographyMenu';
 import { LegacySummary, ReadingFallback } from '@/ui/components/ReadingFallback';
+import {
+  createInitialReviewDraft,
+  isDraftEffectivelyDirty,
+  type ReviewDraft,
+  type ReviewSessionSummary,
+  ReviewWorkspace,
+} from '@/ui/components/ReviewWorkspace';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
+import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
 import {
   Badge,
   Button,
@@ -122,7 +152,67 @@ import {
   validImportTimestamp,
 } from '@/ui/lib/utils';
 
+function formatSkipReasons(items: Array<{ reason: ReviewSkipReason }>): string {
+  const counts = new Map<ReviewSkipReason, number>();
+  for (const item of items) {
+    counts.set(item.reason, (counts.get(item.reason) ?? 0) + 1);
+  }
+  const labels: Record<ReviewSkipReason, string> = {
+    missing: '已不存在',
+    deleted: '已删除',
+    not_review: '状态已变',
+    suggestion_changed: '建议已更新',
+    existing_only: '需新建分类',
+    empty_folder: '空目录',
+    override_missing: '目标分类已删',
+  };
+  return Array.from(counts.entries())
+    .map(([reason, n]) => `${labels[reason]} ${n}`)
+    .join('、');
+}
+
+interface FrozenReviewBatch {
+  action: 'approve' | 'dismiss';
+  onlyExistingFolders: boolean;
+  isBulkScope: boolean;
+  frozenIds: string[];
+  expectedSuggestions: Record<string, string>;
+  expectedFolderIds: Record<string, string>;
+  frozenDraftRevisions: Record<string, number>;
+  folderOverrides: Record<string, string>;
+  tagOverrides: Record<string, string[]>;
+  summaryOverrides: Record<string, string>;
+  dirtyDraftIds: string[];
+  conflictingDraftIds: string[];
+  newFolderNames: string[];
+  eligibleDirtyCount: number;
+}
+
 type SmartView = 'all' | 'starred' | 'unread' | 'review' | 'broken' | 'trash';
+
+interface ReadingAnchor {
+  scrollTop: number;
+  anchorScope?: 'content' | 'floor';
+  anchorType?: 'id' | 'index';
+  anchorId?: string;
+  anchorIndex?: number;
+  offsetTop?: number;
+}
+
+interface SavedReadingView {
+  smartView: SmartView;
+  selectedFolderId: string | null;
+  selectedTag: string | null;
+  searchQuery: string;
+  fullTextSearch: boolean;
+  sortBy: BookmarkSortBy;
+  sortOrder: SortOrder;
+  selectedId: string;
+  groupKey: string;
+  title: string;
+  listScrollTop: number;
+  readerAnchor: ReadingAnchor | null;
+}
 
 function readHashParam(key: string): string | null {
   const hash = window.location.hash || '';
@@ -149,6 +239,8 @@ function readInitialSmartView(): SmartView {
 function readInitialSettingsTab(): SettingsTabKey | null {
   const tab = readHashParam('settings');
   if (
+    tab === 'general' ||
+    tab === 'reading' ||
     tab === 'review' ||
     tab === 'folders' ||
     tab === 'tags' ||
@@ -170,10 +262,26 @@ function getExtensionVersion(): string {
         chrome?: { runtime?: { getManifest?: () => { version?: string } } };
       }
     ).chrome?.runtime?.getManifest?.();
-    return manifest?.version ?? '1.4.0';
+    return manifest?.version ?? '1.5.0';
   } catch {
-    return '1.4.0';
+    return '1.5.0';
   }
+}
+
+const WIDE_LAYOUT_MIN_WIDTH = 1040;
+const MEDIUM_LAYOUT_MIN_WIDTH = 820;
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter(
+    (el) =>
+      !el.hasAttribute('hidden') &&
+      el.getAttribute('aria-hidden') !== 'true' &&
+      el.getClientRects().length > 0,
+  );
 }
 
 export function VaultFullPageApp() {
@@ -181,10 +289,35 @@ export function VaultFullPageApp() {
   const folders = useVaultFolders();
   const { settings, setSettings, loaded: settingsLoaded } = useAppSettings();
 
+  const vaultRootRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1366,
+  );
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [drawerSidebarOpen, setDrawerSidebarOpen] = useState(false);
+  const [narrowPane, setNarrowPane] = useState<'list' | 'reader'>(() =>
+    readHashParam('id') ? 'reader' : 'list',
+  );
+  const isNarrowLayout = containerWidth < MEDIUM_LAYOUT_MIN_WIDTH;
+  const isMediumLayout =
+    containerWidth >= MEDIUM_LAYOUT_MIN_WIDTH && containerWidth < WIDE_LAYOUT_MIN_WIDTH;
+  const isWideLayout = containerWidth >= WIDE_LAYOUT_MIN_WIDTH;
+  const layoutMode = isNarrowLayout ? 'narrow' : isMediumLayout ? 'medium' : 'wide';
+  const savedListScrollTopRef = useRef(0);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const inlineSidebarCollapseRef = useRef<HTMLButtonElement>(null);
+  const drawerAsideRef = useRef<HTMLElement>(null);
+  const drawerPrevFocusRef = useRef<HTMLElement | null>(null);
+  const drawerCloseReasonRef = useRef<'trigger' | 'nav' | 'viewport' | 'modal' | null>(null);
+  const wasDrawerActiveRef = useRef(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
   const [smartView, setSmartView] = useState<SmartView>(() => readInitialSmartView());
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [reviewConfidenceFilter, setReviewConfidenceFilter] = useState<'all' | 'low' | 'high'>(
+    'all',
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [fullTextSearch, setFullTextSearch] = useState(false);
   const [sortBy, setSortBy] = useState<BookmarkSortBy>('createdAt');
@@ -199,22 +332,65 @@ export function VaultFullPageApp() {
 
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [folderMenuId, setFolderMenuId] = useState<string | null>(null);
+  const folderMenuAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameFolderValue, setRenameFolderValue] = useState('');
   const [newTagText, setNewTagText] = useState('');
   const [addingTag, setAddingTag] = useState(false);
+  const [reviewDrafts, setReviewDrafts] = useState<Record<string, ReviewDraft>>({});
+  const [pendingBatchAction, setPendingBatchAction] = useState<FrozenReviewBatch | null>(null);
+  const [reviewSessionSummary, setReviewSessionSummary] = useState<ReviewSessionSummary | null>(
+    null,
+  );
+  const [pendingDirtyAction, setPendingDirtyAction] = useState<{
+    label: string;
+    onConfirm: () => void;
+  } | null>(null);
+  const reviewActionLockRef = useRef(false);
+  const draftRevisionsRef = useRef<Map<string, number>>(new Map());
 
   const [groupSnapshots, setGroupSnapshots] = useState<Record<string, string>>({});
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [readProgress, setReadProgress] = useState(0);
-  const [tocOpen, setTocOpen] = useState(false);
+  const [manualOutlineChoice, setManualOutlineChoice] = useState<Record<string, boolean>>({});
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
+  const [typographyOpen, setTypographyOpen] = useState(false);
+  const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
   const [readerMoreOpen, setReaderMoreOpen] = useState(false);
+  const [summaryExpanded, setSummaryExpanded] = useState(true);
+  const [timeDetailsExpanded, setTimeDetailsExpanded] = useState(false);
+  const [savedReturnView, setSavedReturnView] = useState<SavedReadingView | null>(null);
+  const [readerPaneWidth, setReaderPaneWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.max(0, window.innerWidth - 572) : 794,
+  );
+  const showInlineSidebar = !focusMode && isWideLayout && sidebarOpen;
+  const isDrawerActive = !isWideLayout && !focusMode && drawerSidebarOpen;
+  const showListPane = !focusMode && (!isNarrowLayout || narrowPane === 'list');
+  const showReaderPane = focusMode || !isNarrowLayout || narrowPane === 'reader';
   const [noteDraft, setNoteDraft] = useState('');
   const [noteExpanded, setNoteExpanded] = useState(false);
   const [metaDetailsExpanded, setMetaDetailsExpanded] = useState(false);
   const [noteSaveState, setNoteSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const readerMainRef = useRef<HTMLElement>(null);
   const readerScrollRef = useRef<HTMLDivElement>(null);
-  const readerMoreRef = useRef<HTMLDivElement>(null);
+  const categoryBtnRef = useRef<HTMLButtonElement>(null);
+  const typographyBtnRef = useRef<HTMLButtonElement>(null);
+  const tocBtnRef = useRef<HTMLButtonElement>(null);
+  const readerMoreBtnRef = useRef<HTMLButtonElement>(null);
+  const readingPositionsRef = useRef<Map<string, ReadingAnchor>>(new Map());
+  const pendingPositionRestoreRef = useRef<{ groupKey: string; anchor: ReadingAnchor } | null>(
+    null,
+  );
+  const pendingReturnRestoreRef = useRef<SavedReadingView | null>(null);
+  const prevGroupKeyRef = useRef<string | null>(null);
+  const summaryInitDoneRef = useRef(false);
+  const summaryManualToggleRef = useRef(false);
+  const latestReaderPrefsRef = useRef<ReaderPrefs>(settings.reader);
+  const readerPatchSeqRef = useRef(0);
+  latestReaderPrefsRef.current = settings.reader;
   const noteDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noteOwnerIdRef = useRef<string | null>(null);
   const noteDraftRef = useRef('');
@@ -252,8 +428,63 @@ export function VaultFullPageApp() {
 
   const listParentRef = useRef<HTMLDivElement>(null);
   const isTrashView = !selectedFolderId && smartView === 'trash';
+  const isReviewView = !selectedFolderId && smartView === 'review';
   const isUnreadSmartViewRef = useRef(false);
   isUnreadSmartViewRef.current = !selectedFolderId && smartView === 'unread';
+
+  // 监听容器实际宽度以切换宽/中/窄屏布局（禁用整页缩放）
+  useEffect(() => {
+    const el = vaultRootRef.current;
+    if (!el) return;
+    const syncWidth = () => {
+      const next = Math.round(el.getBoundingClientRect().width || window.innerWidth);
+      if (next > 0) setContainerWidth(next);
+    };
+    syncWidth();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncWidth);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', syncWidth);
+    return () => window.removeEventListener('resize', syncWidth);
+  }, []);
+
+  // 监听阅读区实际宽度以决定大纲停靠（>=960px）或覆盖抽屉（<960px）
+  useEffect(() => {
+    if (!showReaderPane) return;
+    const el = readerMainRef.current;
+    if (!el) return;
+    const syncReaderWidth = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next > 0) setReaderPaneWidth(next);
+    };
+    syncReaderWidth();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncReaderWidth);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', syncReaderWidth);
+    return () => window.removeEventListener('resize', syncReaderWidth);
+  }, [showReaderPane]);
+
+  // 首次读取设置完成后同步 AI 摘要默认展开偏好
+  useEffect(() => {
+    if (!settingsLoaded || summaryInitDoneRef.current) return;
+    summaryInitDoneRef.current = true;
+    if (!summaryManualToggleRef.current) {
+      setSummaryExpanded(settings.reader.expandAiSummary);
+    }
+  }, [settingsLoaded, settings.reader.expandAiSummary]);
+
+  // 切回宽屏或进入专注模式时关闭抽屉导航（记录 viewport 原因以便后续将焦点移至可见控件）
+  useEffect(() => {
+    if ((isWideLayout || focusMode) && drawerSidebarOpen) {
+      drawerCloseReasonRef.current = 'viewport';
+      setDrawerSidebarOpen(false);
+    }
+  }, [isWideLayout, focusMode, drawerSidebarOpen]);
 
   // 打开大屏阅读库时按配置保留天数静默清理过期回收站
   useEffect(() => {
@@ -291,6 +522,7 @@ export function VaultFullPageApp() {
       if (targetId) {
         setSelectedId(targetId);
         pendingScrollFloorIdRef.current = targetId;
+        setNarrowPane('reader');
         if (!targetView) setSmartView('all');
         setSelectedFolderId(null);
         setSelectedTag(null);
@@ -354,6 +586,33 @@ export function VaultFullPageApp() {
     return new Set(searchEngine?.searchIds(searchQuery));
   }, [searchQuery, searchEngine]);
 
+  const reviewConfidenceStats = useMemo(() => {
+    let total = 0;
+    let matchedTotal = 0;
+    let low = 0;
+    let high = 0;
+    const selectedTagLower = selectedTag?.toLowerCase();
+    for (const b of bookmarks) {
+      if (b.aiStatus !== 'review') continue;
+      total++;
+      if (searchMatchedIds && !searchMatchedIds.has(b.id)) continue;
+      if (
+        selectedTagLower &&
+        !b.tags.some((t) => t.toLowerCase() === selectedTagLower) &&
+        !b.discourseTags.some((t) => t.toLowerCase() === selectedTagLower)
+      ) {
+        continue;
+      }
+      matchedTotal++;
+      const conf = b.aiSuggestion?.confidence;
+      if (typeof conf === 'number' && Number.isFinite(conf)) {
+        if (conf < 0.8) low++;
+        else if (conf >= 0.9) high++;
+      }
+    }
+    return { total, matchedTotal, low, high };
+  }, [bookmarks, searchMatchedIds, selectedTag]);
+
   const filteredBookmarks = useMemo(() => {
     let base = isTrashView ? trashBookmarks : bookmarks;
     if (searchMatchedIds) {
@@ -381,6 +640,12 @@ export function VaultFullPageApp() {
         if (b.readStatus !== 'unread' && !sessionReadIds.has(b.id)) return false;
       } else if (smartView === 'review') {
         if (b.aiStatus !== 'review') return false;
+        if (reviewConfidenceFilter !== 'all') {
+          const conf = b.aiSuggestion?.confidence;
+          if (typeof conf !== 'number' || !Number.isFinite(conf)) return false;
+          if (reviewConfidenceFilter === 'low' && conf >= 0.8) return false;
+          if (reviewConfidenceFilter === 'high' && conf < 0.9) return false;
+        }
       } else if (smartView === 'broken') {
         if (b.aliveStatus !== 'deleted' && b.aliveStatus !== 'forbidden') return false;
       }
@@ -410,18 +675,19 @@ export function VaultFullPageApp() {
     selectedFolderId,
     smartView,
     selectedTag,
+    reviewConfidenceFilter,
     sortBy,
     sortOrder,
     sessionReadIds,
   ]);
 
-  // 回收站始终单楼平铺，便于精确找回某条回复；普通视图按用户设置决定按帖合并或平铺
-  const effectiveGroupByTopic = !isTrashView && settings.groupByTopic;
+  // 回收站与 AI 待审核始终单楼平铺，便于精确审阅/多选某一条回复（不将同帖 A/B 合并为 1 条）
+  const effectiveGroupByTopic = !isTrashView && !isReviewView && settings.groupByTopic;
 
   const displayGroups = useMemo<TopicBookmarkGroup[]>(() => {
-    if (isTrashView) {
+    if (isTrashView || isReviewView) {
       return filteredBookmarks.map((item) => ({
-        key: `trash:${item.id}`,
+        key: `${isTrashView ? 'trash' : 'review'}:${item.id}`,
         topicId: item.topicId,
         primary: item,
         items: [item],
@@ -452,6 +718,7 @@ export function VaultFullPageApp() {
     });
   }, [
     isTrashView,
+    isReviewView,
     filteredBookmarks,
     effectiveGroupByTopic,
     sortBy,
@@ -460,37 +727,74 @@ export function VaultFullPageApp() {
     smartView,
   ]);
 
-  // 统计当前待审核列表的新建目录与已有目录条目，用于顶部一键批量栏
+  // 统计当前审核批量操作范围（多选时仅算所选，否则按当前筛选后逐条记录计，绝不按聚合卡片计数）
+  const reviewHasActiveFilter = Boolean(
+    searchQuery.trim() || selectedTag || reviewConfidenceFilter !== 'all',
+  );
   const reviewBatchMeta = useMemo(() => {
-    if (selectedFolderId || smartView !== 'review') {
+    if (!isReviewView) {
       return {
         reviewIds: [] as string[],
+        reviewItems: [] as BookmarkRecord[],
         existingFolderCount: 0,
+        emptyFolderCount: 0,
         newFolderNames: [] as string[],
+        isBulkScope: false,
       };
     }
+    const sourceItems = bulkMode
+      ? filteredBookmarks.filter((b) => bulkSelectedIds.has(b.id))
+      : filteredBookmarks;
     const existingLower = new Set(folders.map((f) => f.name.trim().toLowerCase()));
-    const reviewIds: string[] = [];
-    const newFolderSet = new Set<string>();
+    const seen = new Set<string>();
+    const reviewItems: BookmarkRecord[] = [];
+    const newFolderMap = new Map<string, string>();
     let existingFolderCount = 0;
+    let emptyFolderCount = 0;
 
-    for (const item of filteredBookmarks) {
-      if (item.aiStatus !== 'review' || !item.aiSuggestion) continue;
-      reviewIds.push(item.id);
-      const name = item.aiSuggestion.folderName.trim();
-      if (name && !existingLower.has(name.toLowerCase())) {
-        newFolderSet.add(name);
-      } else {
+    for (const item of sourceItems) {
+      if (item.aiStatus !== 'review' || !item.aiSuggestion || seen.has(item.id)) continue;
+      seen.add(item.id);
+      reviewItems.push(item);
+
+      const draft = reviewDrafts[item.id];
+      const currentVersion = getSuggestionVersion(item.aiSuggestion);
+      const isDraftVersionValid = Boolean(draft && draft.suggestionVersion === currentVersion);
+      const draftOverride = isDraftVersionValid ? draft?.overrideFolderId : undefined;
+      if (draftOverride && foldersMap.has(draftOverride)) {
         existingFolderCount++;
+        continue;
+      }
+      const name = item.aiSuggestion.folderName.trim();
+      if (!name) {
+        emptyFolderCount++;
+      } else {
+        const lower = name.toLowerCase();
+        if (!existingLower.has(lower)) {
+          if (!newFolderMap.has(lower)) newFolderMap.set(lower, name);
+        } else {
+          existingFolderCount++;
+        }
       }
     }
 
     return {
-      reviewIds,
+      reviewIds: reviewItems.map((b) => b.id),
+      reviewItems,
       existingFolderCount,
-      newFolderNames: Array.from(newFolderSet),
+      emptyFolderCount,
+      newFolderNames: Array.from(newFolderMap.values()),
+      isBulkScope: bulkMode,
     };
-  }, [selectedFolderId, smartView, filteredBookmarks, folders]);
+  }, [
+    isReviewView,
+    bulkMode,
+    bulkSelectedIds,
+    filteredBookmarks,
+    folders,
+    foldersMap,
+    reviewDrafts,
+  ]);
 
   // 统计「待整理」目录中尚未进入 AI 排队/审核的条目
   const inboxClassifiableIds = useMemo(() => {
@@ -548,9 +852,12 @@ export function VaultFullPageApp() {
         .join('\u0002')
     : '';
 
-  // 按需并行解压当前精读帖子（及同帖连读楼层）的离线快照
+  const loadedGroupSnapshotsRef = useRef<Record<string, string>>({});
+
+  // 按需并行解压当前精读帖子（及同帖连读楼层）的离线快照；仅元数据变动（批注/星标/已读）静默核对不卸载正文，防止阅读滚动回顶
   useEffect(() => {
     if (!activeGroupSnapSig) {
+      loadedGroupSnapshotsRef.current = {};
       setGroupSnapshots({});
       setSnapshotLoading(false);
       return;
@@ -560,12 +867,17 @@ export function VaultFullPageApp() {
       .map((entry) => entry.split('\u0001')[0])
       .filter((id): id is string => Boolean(id));
     if (targetIds.length === 0) {
+      loadedGroupSnapshotsRef.current = {};
       setGroupSnapshots({});
       setSnapshotLoading(false);
       return;
     }
+    const prevLoaded = loadedGroupSnapshotsRef.current;
+    const allAlreadyLoaded = targetIds.every((id) => id in prevLoaded);
     let active = true;
-    setSnapshotLoading(true);
+    if (!allAlreadyLoaded) {
+      setSnapshotLoading(true);
+    }
     void Promise.all(
       targetIds.map(async (id) => {
         const md = await getSnapshotMarkdown(id);
@@ -578,7 +890,14 @@ export function VaultFullPageApp() {
         for (const [id, md] of entries) {
           map[id] = md;
         }
-        setGroupSnapshots(map);
+        const prev = loadedGroupSnapshotsRef.current;
+        const prevKeys = Object.keys(prev);
+        const unchanged =
+          prevKeys.length === entries.length && entries.every(([id, md]) => prev[id] === md);
+        if (!unchanged) {
+          loadedGroupSnapshotsRef.current = map;
+          setGroupSnapshots(map);
+        }
       })
       .finally(() => {
         if (active) setSnapshotLoading(false);
@@ -596,6 +915,38 @@ export function VaultFullPageApp() {
   // 精读停留 3 秒自动标记已读（连读模式同步标已读该帖展示的全部未读楼层）
   const activeBookmarkId = activeBookmark?.id ?? null;
   const activeGroupKey = activeGroup?.key ?? null;
+
+  // 提取单楼或多楼分级大纲（多楼使用 floor-{id} 前缀避免重名标题冲突并附带楼层标识）
+  const outlineEntries = useMemo<OutlineEntry[]>(() => {
+    if (!activeGroup) return [];
+    if (activeGroup.isMultiPost) {
+      const list: OutlineEntry[] = [];
+      for (const floor of activeGroup.items) {
+        const md = groupSnapshots[floor.id] ?? '';
+        if (!md) continue;
+        const floorLabel = buildFloorLabel(floor.postNumber);
+        for (const h of extractMarkdownHeadings(md, `floor-${floor.id}`)) {
+          list.push({ ...h, floorLabel });
+        }
+      }
+      return list;
+    }
+    return extractMarkdownHeadings(snapshotMd, 'single');
+  }, [activeGroup, groupSnapshots, snapshotMd]);
+
+  const hasToc = outlineEntries.length >= 3;
+  const canDockOutline = readerPaneWidth >= 960;
+  const outlineMode: 'docked' | 'overlay' = canDockOutline ? 'docked' : 'overlay';
+  const effectiveOutlineOpen =
+    hasToc &&
+    (activeGroupKey && activeGroupKey in manualOutlineChoice
+      ? Boolean(manualOutlineChoice[activeGroupKey])
+      : settings.reader.autoShowOutline && canDockOutline && outlineEntries.length >= 4);
+  const anyReaderMenuOpen =
+    categoryMenuOpen ||
+    readerMoreOpen ||
+    typographyOpen ||
+    (effectiveOutlineOpen && outlineMode === 'overlay');
   const activeGroupUnreadSig = activeGroup
     ? activeGroup.items
         .filter((b) => b.readStatus === 'unread')
@@ -604,7 +955,15 @@ export function VaultFullPageApp() {
     : '';
 
   useEffect(() => {
-    if (isTrashView || !settings.autoMarkReadOnOpen || !activeGroupKey || !activeGroupUnreadSig) {
+    if (
+      isTrashView ||
+      isReviewView ||
+      !settings.autoMarkReadOnOpen ||
+      !showReaderPane ||
+      isDrawerActive ||
+      !activeGroupKey ||
+      !activeGroupUnreadSig
+    ) {
       return;
     }
 
@@ -647,7 +1006,15 @@ export function VaultFullPageApp() {
       clear();
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [isTrashView, activeGroupKey, activeGroupUnreadSig, settings.autoMarkReadOnOpen]);
+  }, [
+    isTrashView,
+    isReviewView,
+    showReaderPane,
+    isDrawerActive,
+    activeGroupKey,
+    activeGroupUnreadSig,
+    settings.autoMarkReadOnOpen,
+  ]);
 
   const visibleSelectedBookmarks = useMemo(
     () => filteredBookmarks.filter((b) => bulkSelectedIds.has(b.id)),
@@ -664,13 +1031,19 @@ export function VaultFullPageApp() {
   const allVisibleSelected =
     filteredBookmarks.length > 0 && visibleSelectedBookmarks.length === filteredBookmarks.length;
 
-  // 多选模式键盘快捷键：Esc 退出，Ctrl/Cmd+A 全选当前列表
+  // 多选模式键盘快捷键：Esc 退出，Ctrl/Cmd+A 全选当前列表（尊重 IME 组合态与输入框）
   useEffect(() => {
     if (!bulkMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (commandOpen || settingsOpen) return;
-      const tagName = (e.target as HTMLElement | null)?.tagName;
-      const inInput = tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT';
+      if (e.isComposing || e.keyCode === 229) return;
+      if (commandOpen || settingsOpen || drawerSidebarOpen || anyReaderMenuOpen) return;
+      const target = e.target as HTMLElement | null;
+      const tagName = target?.tagName;
+      const inInput =
+        tagName === 'INPUT' ||
+        tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' ||
+        Boolean(target?.isContentEditable);
 
       if (e.key === 'Escape' && !inInput) {
         e.preventDefault();
@@ -686,7 +1059,14 @@ export function VaultFullPageApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bulkMode, commandOpen, settingsOpen, filteredBookmarks]);
+  }, [
+    bulkMode,
+    commandOpen,
+    settingsOpen,
+    drawerSidebarOpen,
+    anyReaderMenuOpen,
+    filteredBookmarks,
+  ]);
 
   const getItemKey = useCallback(
     (index: number) => {
@@ -701,9 +1081,9 @@ export function VaultFullPageApp() {
   const estimateItemSize = useCallback(
     (index: number) => {
       const group = displayGroups[index];
-      if (group && !isTrashView && pendingDeleteKeys.has(group.key)) return 72;
-      if (group?.isMultiPost) return 144;
-      return isTrashView ? 136 : 124;
+      if (group && !isTrashView && pendingDeleteKeys.has(group.key)) return 76;
+      if (group?.isMultiPost) return 154;
+      return isTrashView ? 142 : 134;
     },
     [displayGroups, isTrashView, pendingDeleteKeys],
   );
@@ -716,6 +1096,21 @@ export function VaultFullPageApp() {
     overscan: 8,
   });
 
+  // 窄屏从详情返回列表时同步恢复列表滚动偏移与虚拟化内部偏移，避免竞态归零
+  useEffect(() => {
+    if (!isNarrowLayout || narrowPane !== 'list') return;
+    const saved = savedListScrollTopRef.current;
+    if (saved <= 0) return;
+    const apply = () => {
+      if (!listParentRef.current) return;
+      listParentRef.current.scrollTop = saved;
+      virtualizer.scrollToOffset(saved);
+    };
+    apply();
+    const rafId = requestAnimationFrame(apply);
+    return () => cancelAnimationFrame(rafId);
+  }, [isNarrowLayout, narrowPane, virtualizer]);
+
   const flash = useCallback((msg: string, undoRestoreIds?: string[]) => {
     setNotice({ text: msg, undoRestoreIds });
     setTimeout(
@@ -726,10 +1121,10 @@ export function VaultFullPageApp() {
     );
   }, []);
 
-  const exitBulkMode = () => {
+  const exitBulkMode = useCallback(() => {
     setBulkMode(false);
     setBulkSelectedIds(new Set());
-  };
+  }, []);
 
   const handleToggleBulkSelectGroup = (group: TopicBookmarkGroup) => {
     const ids = group.items.map((b) => b.id);
@@ -796,8 +1191,30 @@ export function VaultFullPageApp() {
         pendingScrollFloorIdRef.current = firstMatched.id;
       }
     }
+    // 若当前在审核工作台且存在未保存草稿，拦截切篇提示用户处理
+    if (isReviewView && activeBookmark && activeBookmark.id !== item.id) {
+      const currDraft = reviewDrafts[activeBookmark.id];
+      if (isDraftEffectivelyDirty(currDraft, activeBookmark, folders)) {
+        setPendingDirtyAction({
+          label: '是否先保存草稿再切换条目',
+          onConfirm: () => {
+            setSelectedId(item.id);
+            lastClickedGroupKeyRef.current = group.key;
+            if (isNarrowLayout) {
+              savedListScrollTopRef.current = listParentRef.current?.scrollTop ?? 0;
+              setNarrowPane('reader');
+            }
+          },
+        });
+        return;
+      }
+    }
     setSelectedId(item.id);
     lastClickedGroupKeyRef.current = group.key;
+    if (isNarrowLayout) {
+      savedListScrollTopRef.current = listParentRef.current?.scrollTop ?? 0;
+      setNarrowPane('reader');
+    }
   };
 
   const handleBulkSelectAllToggle = () => {
@@ -1070,6 +1487,43 @@ export function VaultFullPageApp() {
     flash(`已删除分类「${name}」，其下收藏已移回待整理`);
   };
 
+  const handleStartRenameFolder = (folderId: string, currentName: string) => {
+    setFolderMenuId(null);
+    setRenamingFolderId(folderId);
+    setRenameFolderValue(currentName);
+  };
+
+  const handleSubmitRenameFolder = async () => {
+    const targetId = renamingFolderId;
+    if (!targetId) return;
+    const trimmed = renameFolderValue.trim();
+    if (!trimmed) {
+      setRenamingFolderId(null);
+      return;
+    }
+    try {
+      const updated = await updateFolder(targetId, { name: trimmed });
+      setRenamingFolderId(null);
+      flash(`已重命名分类为「${updated.name}」`);
+    } catch (err) {
+      flash((err as Error).message || '重命名失败');
+    }
+  };
+
+  const handleMoveFolderOrder = async (folderId: string, direction: 'up' | 'down') => {
+    setFolderMenuId(null);
+    const ids = folders.map((f) => f.id);
+    const idx = ids.indexOf(folderId);
+    if (idx <= 0) return; // index 0 is system inbox
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx <= 0 || targetIdx >= ids.length) return;
+    const nextIds = [...ids];
+    const [moved] = nextIds.splice(idx, 1);
+    nextIds.splice(targetIdx, 0, moved!);
+    await reorderFolders(nextIds);
+    flash('已更新分类顺序');
+  };
+
   const handleChangeGroupFolder = async (group: TopicBookmarkGroup, folderId: string) => {
     const folderName = foldersMap.get(folderId)?.name ?? folderId;
     if (group.isMultiPost) {
@@ -1169,35 +1623,517 @@ export function VaultFullPageApp() {
     }
   };
 
-  const handleBatchApproveReview = async (onlyExistingFolders: boolean) => {
-    if (reviewBatchMeta.reviewIds.length === 0) return;
-    setBatchReviewBusy(true);
-    try {
-      const res = await applyAiSuggestionsBatch(reviewBatchMeta.reviewIds, {
-        allowCreateFolder: !onlyExistingFolders,
-        onlyExistingFolders,
-      });
-      if (res.appliedCount === 0) {
-        flash('没有可采纳的已有分类条目，请点击“一键全部采纳”或“逐条审核”');
-      } else {
-        const createdText =
-          res.createdFolders.length > 0 ? `，新建分类：${res.createdFolders.join('、')}` : '';
-        flash(`已批量采纳 ${res.appliedCount} 条 AI 建议${createdText}`);
+  const pickAdjacentReviewId = useCallback(
+    (processedIds: string[]) => {
+      const processedSet = new Set(processedIds);
+      const list = filteredBookmarks;
+      const currentIdx = activeBookmark ? list.findIndex((b) => b.id === activeBookmark.id) : 0;
+      for (let i = Math.max(0, currentIdx + 1); i < list.length; i++) {
+        if (!processedSet.has(list[i]!.id)) return list[i]!.id;
       }
-    } finally {
-      setBatchReviewBusy(false);
+      for (let i = Math.max(0, currentIdx - 1); i >= 0; i--) {
+        if (!processedSet.has(list[i]!.id)) return list[i]!.id;
+      }
+      return null;
+    },
+    [filteredBookmarks, activeBookmark],
+  );
+
+  const runWithReviewDraftGuard = useCallback(
+    (label: string, action: () => void) => {
+      if (isReviewView && activeBookmark) {
+        const currDraft = reviewDrafts[activeBookmark.id];
+        if (isDraftEffectivelyDirty(currDraft, activeBookmark, folders)) {
+          setPendingDirtyAction({ label, onConfirm: action });
+          return;
+        }
+      }
+      action();
+    },
+    [isReviewView, activeBookmark, reviewDrafts, folders],
+  );
+
+  const recordSessionSummary = useCallback(
+    (delta: {
+      appliedCount: number;
+      skippedCount: number;
+      createdFolders: string[];
+      targetFolderId?: string;
+    }) => {
+      setReviewSessionSummary((prev) => ({
+        appliedCount: (prev?.appliedCount ?? 0) + delta.appliedCount,
+        skippedCount: (prev?.skippedCount ?? 0) + delta.skippedCount,
+        createdFolders: Array.from(
+          new Set([...(prev?.createdFolders ?? []), ...delta.createdFolders]),
+        ),
+        lastTargetFolderId: delta.targetFolderId ?? prev?.lastTargetFolderId,
+      }));
+    },
+    [],
+  );
+
+  const handleApproveReviewItem = useCallback(
+    async (bookmark: BookmarkRecord, draft: ReviewDraft): Promise<boolean> => {
+      if (!bookmark.aiSuggestion || reviewActionLockRef.current) return false;
+      reviewActionLockRef.current = true;
+      setBatchReviewBusy(true);
+      try {
+        const nextId = pickAdjacentReviewId([bookmark.id]);
+        const expectedVersion =
+          draft.suggestionVersion || getSuggestionVersion(bookmark.aiSuggestion);
+        const submitDraftRev = draftRevisionsRef.current.get(bookmark.id) ?? 0;
+        const updated = await applyAiSuggestionToBookmark(bookmark.id, bookmark.aiSuggestion, {
+          allowCreateFolder: !draft.overrideFolderId,
+          overrideFolderId: draft.overrideFolderId || undefined,
+          overrideTags: draft.tags,
+          overrideSummary: draft.summary,
+          expectedSuggestionVersion: expectedVersion,
+          requireReviewStatus: true,
+        });
+        if (!updated) {
+          flash('该记录已删除、已处理或建议已更新，已跳过未覆盖');
+          return false;
+        }
+        setReviewDrafts((prev) => {
+          const curr = prev[bookmark.id];
+          if (curr && curr.suggestionVersion !== expectedVersion) return prev;
+          if ((draftRevisionsRef.current.get(bookmark.id) ?? 0) !== submitDraftRev) return prev;
+          const next = { ...prev };
+          delete next[bookmark.id];
+          return next;
+        });
+        const createdNew =
+          !draft.overrideFolderId &&
+          !folders.some(
+            (f) =>
+              f.name.trim().toLowerCase() ===
+              bookmark.aiSuggestion!.folderName.trim().toLowerCase(),
+          )
+            ? [bookmark.aiSuggestion.folderName.trim()]
+            : [];
+        recordSessionSummary({
+          appliedCount: 1,
+          skippedCount: 0,
+          createdFolders: createdNew,
+          targetFolderId: updated.folderId,
+        });
+        setSelectedId(nextId);
+        const folderName =
+          foldersMap.get(updated.folderId)?.name ??
+          createdNew[0] ??
+          bookmark.aiSuggestion.folderName;
+        flash(`已采纳并归入「${folderName}」`);
+        return true;
+      } catch (err) {
+        flash(`采纳失败（事务已回滚，未写入改动，可重试）：${(err as Error).message}`);
+        return false;
+      } finally {
+        reviewActionLockRef.current = false;
+        setBatchReviewBusy(false);
+      }
+    },
+    [pickAdjacentReviewId, folders, foldersMap, recordSessionSummary, flash],
+  );
+
+  const handleDismissReviewItem = useCallback(
+    async (bookmark: BookmarkRecord) => {
+      if (reviewActionLockRef.current) return;
+      reviewActionLockRef.current = true;
+      setBatchReviewBusy(true);
+      try {
+        const nextId = pickAdjacentReviewId([bookmark.id]);
+        const expectedSuggestions = {
+          [bookmark.id]: getSuggestionVersion(bookmark.aiSuggestion),
+        };
+        const submitDraftRev = draftRevisionsRef.current.get(bookmark.id) ?? 0;
+        const res = await dismissAiSuggestionsBatchDetailed([bookmark.id], {
+          expectedSuggestions,
+        });
+        if (res.dismissedCount === 0) {
+          const reasonText =
+            res.skippedItems.length > 0 ? `（${formatSkipReasons(res.skippedItems)}）` : '';
+          flash(`未能忽略该建议${reasonText}`);
+          return;
+        }
+        setReviewDrafts((prev) => {
+          const curr = prev[bookmark.id];
+          if (curr && curr.suggestionVersion !== expectedSuggestions[bookmark.id]) return prev;
+          if ((draftRevisionsRef.current.get(bookmark.id) ?? 0) !== submitDraftRev) return prev;
+          const next = { ...prev };
+          delete next[bookmark.id];
+          return next;
+        });
+        setSelectedId(nextId);
+        flash('已忽略该建议（保留收藏与离线快照）');
+      } catch (err) {
+        flash(`忽略失败（未写入改动，可重试）：${(err as Error).message}`);
+      } finally {
+        reviewActionLockRef.current = false;
+        setBatchReviewBusy(false);
+      }
+    },
+    [pickAdjacentReviewId, flash],
+  );
+
+  const handleSkipReviewItem = useCallback(
+    (bookmark: BookmarkRecord) => {
+      const list = filteredBookmarks;
+      if (list.length <= 1) return;
+      const idx = list.findIndex((b) => b.id === bookmark.id);
+      const nextItem = list[(idx + 1) % list.length];
+      if (nextItem && nextItem.id !== bookmark.id) {
+        setSelectedId(nextItem.id);
+        flash('已跳过并保留待审核状态');
+      }
+    },
+    [filteredBookmarks, flash],
+  );
+
+  const handleResolvePendingDirty = useCallback(
+    async (mode: 'save' | 'discard' | 'cancel') => {
+      const pending = pendingDirtyAction;
+      if (!pending) return;
+      if (mode === 'cancel') {
+        setPendingDirtyAction(null);
+        return;
+      }
+      if (mode === 'discard' && activeBookmark) {
+        setReviewDrafts((prev) => {
+          const next = { ...prev };
+          delete next[activeBookmark.id];
+          return next;
+        });
+        setPendingDirtyAction(null);
+        pending.onConfirm();
+        return;
+      }
+      if (mode === 'save' && activeBookmark) {
+        const draft =
+          reviewDrafts[activeBookmark.id] ?? createInitialReviewDraft(activeBookmark, folders);
+        const ok = await handleApproveReviewItem(activeBookmark, draft);
+        if (ok) {
+          setPendingDirtyAction(null);
+          pending.onConfirm();
+        }
+      }
+    },
+    [pendingDirtyAction, activeBookmark, reviewDrafts, folders, handleApproveReviewItem],
+  );
+
+  const freezeReviewBatch = useCallback(
+    (
+      items: BookmarkRecord[],
+      action: 'approve' | 'dismiss',
+      onlyExistingFolders: boolean,
+    ): FrozenReviewBatch => {
+      const existingLower = new Set(folders.map((f) => f.name.trim().toLowerCase()));
+      const seen = new Set<string>();
+      const frozenIds: string[] = [];
+      const expectedSuggestions: Record<string, string> = {};
+      const expectedFolderIds: Record<string, string> = {};
+      const frozenDraftRevisions: Record<string, number> = {};
+      const folderOverrides: Record<string, string> = {};
+      const tagOverrides: Record<string, string[]> = {};
+      const summaryOverrides: Record<string, string> = {};
+      const dirtyDraftIds: string[] = [];
+      const conflictingDraftIds: string[] = [];
+      const newFolderMap = new Map<string, string>();
+      let eligibleDirtyCount = 0;
+
+      for (const item of items) {
+        if (item.aiStatus !== 'review' || !item.aiSuggestion || seen.has(item.id)) continue;
+        seen.add(item.id);
+        frozenIds.push(item.id);
+        const currentVersion = getSuggestionVersion(item.aiSuggestion);
+        expectedSuggestions[item.id] = currentVersion;
+        expectedFolderIds[item.id] = item.folderId;
+        frozenDraftRevisions[item.id] = draftRevisionsRef.current.get(item.id) ?? 0;
+
+        const draft = reviewDrafts[item.id];
+        const isVersionMatch = Boolean(draft && draft.suggestionVersion === currentVersion);
+        const isDirty = Boolean(draft && isDraftEffectivelyDirty(draft, item, folders));
+        const isConflicted = Boolean(draft && !isVersionMatch);
+
+        if (isConflicted) {
+          conflictingDraftIds.push(item.id);
+          continue;
+        }
+        if (isDirty && draft) {
+          dirtyDraftIds.push(item.id);
+          const base = createInitialReviewDraft(item, folders);
+          if (draft.overrideFolderId) {
+            folderOverrides[item.id] = draft.overrideFolderId;
+          }
+          if (
+            draft.tags.length !== base.tags.length ||
+            draft.tags.some((t, idx) => t !== base.tags[idx])
+          ) {
+            tagOverrides[item.id] = [...draft.tags];
+          }
+          if (draft.summary !== base.summary) {
+            summaryOverrides[item.id] = draft.summary;
+          }
+        }
+
+        const effectiveOverride = isVersionMatch ? draft?.overrideFolderId : undefined;
+        let isEligibleForExisting = false;
+        if (effectiveOverride && foldersMap.has(effectiveOverride)) {
+          isEligibleForExisting = true;
+        } else {
+          const folderName = item.aiSuggestion.folderName.trim();
+          if (folderName) {
+            const lower = folderName.toLowerCase();
+            if (existingLower.has(lower)) {
+              isEligibleForExisting = true;
+            } else if (!onlyExistingFolders && !newFolderMap.has(lower)) {
+              newFolderMap.set(lower, folderName);
+            }
+          }
+        }
+        if (isDirty && (!onlyExistingFolders || isEligibleForExisting)) {
+          eligibleDirtyCount++;
+        }
+      }
+
+      return {
+        action,
+        onlyExistingFolders,
+        isBulkScope: bulkMode,
+        frozenIds,
+        expectedSuggestions,
+        expectedFolderIds,
+        frozenDraftRevisions,
+        folderOverrides,
+        tagOverrides,
+        summaryOverrides,
+        dirtyDraftIds,
+        conflictingDraftIds,
+        newFolderNames: Array.from(newFolderMap.values()),
+        eligibleDirtyCount,
+      };
+    },
+    [folders, foldersMap, reviewDrafts, bulkMode],
+  );
+
+  const hasFrozenDraftChanged = useCallback((frozen: FrozenReviewBatch) => {
+    for (const id of frozen.frozenIds) {
+      const currentRev = draftRevisionsRef.current.get(id) ?? 0;
+      if (currentRev !== (frozen.frozenDraftRevisions[id] ?? 0)) {
+        return true;
+      }
     }
+    return false;
+  }, []);
+
+  const handleUpdateReviewDraft = useCallback(
+    (id: string, next: ReviewDraft) => {
+      draftRevisionsRef.current.set(id, (draftRevisionsRef.current.get(id) ?? 0) + 1);
+      setReviewDrafts((prev) => ({
+        ...prev,
+        [id]: next,
+      }));
+      if (pendingBatchAction?.frozenIds.includes(id)) {
+        setPendingBatchAction(null);
+        flash('草稿已变更，已取消旧的批量确认，请重新发起');
+      }
+    },
+    [pendingBatchAction, flash],
+  );
+
+  const handleDiscardReviewDraft = useCallback(
+    (id: string) => {
+      draftRevisionsRef.current.set(id, (draftRevisionsRef.current.get(id) ?? 0) + 1);
+      setReviewDrafts((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      if (pendingBatchAction?.frozenIds.includes(id)) {
+        setPendingBatchAction(null);
+        flash('草稿已变更，已取消旧的批量确认，请重新发起');
+      }
+    },
+    [pendingBatchAction, flash],
+  );
+
+  const executeFrozenBatchApprove = useCallback(
+    async (frozen: FrozenReviewBatch, mode: 'applyWithDrafts' | 'skipDrafts') => {
+      if (reviewActionLockRef.current) return;
+      if (hasFrozenDraftChanged(frozen)) {
+        setPendingBatchAction(null);
+        flash('草稿已变更，已取消旧的批量确认，请重新发起');
+        return;
+      }
+      const excluded = new Set<string>(frozen.conflictingDraftIds);
+      if (mode === 'skipDrafts') {
+        for (const id of frozen.dirtyDraftIds) excluded.add(id);
+      }
+      const targetIds = frozen.frozenIds.filter((id) => !excluded.has(id));
+      const conflictSkipCount = frozen.conflictingDraftIds.length;
+      const draftSkipCount = mode === 'skipDrafts' ? frozen.dirtyDraftIds.length : 0;
+
+      if (targetIds.length === 0) {
+        setPendingBatchAction(null);
+        const reasons: string[] = [];
+        if (draftSkipCount > 0) reasons.push(`保留未保存草稿 ${draftSkipCount} 条`);
+        if (conflictSkipCount > 0) reasons.push(`建议版本冲突 ${conflictSkipCount} 条`);
+        flash(`未写入任何改动（${reasons.join('、') || '无可采纳条目'}）`);
+        return;
+      }
+
+      reviewActionLockRef.current = true;
+      setBatchReviewBusy(true);
+      try {
+        const res = await applyAiSuggestionsBatch(targetIds, {
+          allowCreateFolder: !frozen.onlyExistingFolders,
+          onlyExistingFolders: frozen.onlyExistingFolders,
+          folderOverrides: mode === 'applyWithDrafts' ? frozen.folderOverrides : undefined,
+          tagOverrides: mode === 'applyWithDrafts' ? frozen.tagOverrides : undefined,
+          summaryOverrides: mode === 'applyWithDrafts' ? frozen.summaryOverrides : undefined,
+          expectedSuggestions: frozen.expectedSuggestions,
+          expectedFolderIds: frozen.expectedFolderIds,
+        });
+        if (res.appliedCount > 0) {
+          const appliedDraftCount =
+            mode === 'applyWithDrafts'
+              ? res.appliedIds.filter((id) => frozen.dirtyDraftIds.includes(id)).length
+              : 0;
+          setReviewDrafts((prev) => {
+            const next = { ...prev };
+            for (const id of res.appliedIds) {
+              const revUnchanged =
+                (draftRevisionsRef.current.get(id) ?? 0) === (frozen.frozenDraftRevisions[id] ?? 0);
+              if (
+                revUnchanged &&
+                next[id] &&
+                next[id]!.suggestionVersion === frozen.expectedSuggestions[id]
+              ) {
+                delete next[id];
+              }
+            }
+            return next;
+          });
+          recordSessionSummary({
+            appliedCount: res.appliedCount,
+            skippedCount: res.skippedCount + conflictSkipCount + draftSkipCount,
+            createdFolders: res.createdFolders,
+          });
+          if (frozen.isBulkScope) {
+            exitBulkMode();
+          }
+          setSelectedId(pickAdjacentReviewId(res.appliedIds));
+          setPendingBatchAction(null);
+          const parts: string[] = [`已采纳 ${res.appliedCount} 条`];
+          if (appliedDraftCount > 0) {
+            parts.push(`含修订草稿 ${appliedDraftCount} 条`);
+          }
+          if (res.createdFolders.length > 0) {
+            parts.push(`新建分类：${res.createdFolders.join('、')}`);
+          }
+          if (res.skippedCount > 0) {
+            parts.push(`跳过 ${res.skippedCount} 条（${formatSkipReasons(res.skippedItems)}）`);
+          }
+          if (draftSkipCount > 0) {
+            parts.push(`保留未保存草稿 ${draftSkipCount} 条`);
+          }
+          if (conflictSkipCount > 0) {
+            parts.push(`草稿版本冲突未套用 ${conflictSkipCount} 条`);
+          }
+          flash(parts.join('，'));
+          return;
+        }
+        setPendingBatchAction(null);
+        const parts: string[] = [];
+        if (res.skippedCount > 0) {
+          parts.push(`跳过 ${res.skippedCount} 条（${formatSkipReasons(res.skippedItems)}）`);
+        }
+        if (draftSkipCount > 0) parts.push(`保留草稿 ${draftSkipCount} 条`);
+        if (conflictSkipCount > 0) parts.push(`版本冲突 ${conflictSkipCount} 条`);
+        flash(
+          parts.length > 0
+            ? `未写入任何改动：${parts.join('，')}`
+            : '没有可采纳的已有分类条目，请点击“一键全部采纳”或改选分类',
+        );
+      } catch (err) {
+        flash(`批量采纳失败（事务已回滚，未写入任何改动，可重试）：${(err as Error).message}`);
+      } finally {
+        reviewActionLockRef.current = false;
+        setBatchReviewBusy(false);
+      }
+    },
+    [hasFrozenDraftChanged, recordSessionSummary, exitBulkMode, pickAdjacentReviewId, flash],
+  );
+
+  const executeFrozenBatchDismiss = useCallback(
+    async (frozen: FrozenReviewBatch) => {
+      if (reviewActionLockRef.current) return;
+      if (hasFrozenDraftChanged(frozen)) {
+        setPendingBatchAction(null);
+        flash('草稿已变更，已取消旧的批量确认，请重新发起');
+        return;
+      }
+      reviewActionLockRef.current = true;
+      setBatchReviewBusy(true);
+      try {
+        const res = await dismissAiSuggestionsBatchDetailed(frozen.frozenIds, {
+          expectedSuggestions: frozen.expectedSuggestions,
+        });
+        if (res.dismissedCount > 0) {
+          setReviewDrafts((prev) => {
+            const next = { ...prev };
+            for (const id of res.dismissedIds) {
+              const revUnchanged =
+                (draftRevisionsRef.current.get(id) ?? 0) === (frozen.frozenDraftRevisions[id] ?? 0);
+              if (
+                revUnchanged &&
+                next[id] &&
+                next[id]!.suggestionVersion === frozen.expectedSuggestions[id]
+              ) {
+                delete next[id];
+              }
+            }
+            return next;
+          });
+          if (frozen.isBulkScope) {
+            exitBulkMode();
+          }
+          setSelectedId(pickAdjacentReviewId(res.dismissedIds));
+        }
+        setPendingBatchAction(null);
+        const skipText =
+          res.skippedCount > 0
+            ? `，跳过 ${res.skippedCount} 条（${formatSkipReasons(res.skippedItems)}）`
+            : '';
+        flash(`已忽略 ${res.dismissedCount} 条待审核建议（保留收藏与快照）${skipText}`);
+      } catch (err) {
+        flash(`批量忽略失败（未写入任何改动，可重试）：${(err as Error).message}`);
+      } finally {
+        reviewActionLockRef.current = false;
+        setBatchReviewBusy(false);
+      }
+    },
+    [hasFrozenDraftChanged, exitBulkMode, pickAdjacentReviewId, flash],
+  );
+
+  const handleBatchApproveReview = (onlyExistingFolders: boolean) => {
+    if (reviewBatchMeta.reviewItems.length === 0 || reviewActionLockRef.current) return;
+    const frozen = freezeReviewBatch(reviewBatchMeta.reviewItems, 'approve', onlyExistingFolders);
+    if (frozen.dirtyDraftIds.length > 0 || frozen.conflictingDraftIds.length > 0) {
+      setPendingBatchAction(frozen);
+      return;
+    }
+    setPendingBatchAction(null);
+    void executeFrozenBatchApprove(frozen, 'applyWithDrafts');
   };
 
-  const handleBatchDismissReview = async () => {
-    if (reviewBatchMeta.reviewIds.length === 0) return;
-    setBatchReviewBusy(true);
-    try {
-      const count = await dismissAiSuggestionsBatch(reviewBatchMeta.reviewIds);
-      flash(`已忽略 ${count} 条待审核建议`);
-    } finally {
-      setBatchReviewBusy(false);
+  const handleRequestBatchDismissReview = () => {
+    if (reviewBatchMeta.reviewItems.length === 0 || reviewActionLockRef.current) return;
+    if (pendingBatchAction?.action === 'dismiss') {
+      setPendingBatchAction(null);
+      return;
     }
+    const frozen = freezeReviewBatch(reviewBatchMeta.reviewItems, 'dismiss', false);
+    setPendingBatchAction(frozen);
   };
 
   const handleBatchClassifyInbox = async () => {
@@ -1359,10 +2295,7 @@ export function VaultFullPageApp() {
     }
   };
 
-  const tocHeadings = useMemo(() => extractMarkdownHeadings(snapshotMd), [snapshotMd]);
-  const hasToc = tocHeadings.length >= 3;
-
-  // 切帖时同步个人批注、重置阅读进度条与收起浮层（切换前先刷盘未保存批注防丢字）
+  // 切帖时同步个人批注、重置浮层与记忆阅读位置（切换前先刷盘未保存批注防丢字）
   const activeBookmarkNote = activeBookmark?.note ?? '';
   useEffect(() => {
     const prevId = noteOwnerIdRef.current;
@@ -1381,20 +2314,47 @@ export function VaultFullPageApp() {
       noteDraftRef.current = activeBookmarkNote;
       setNoteDraft(activeBookmarkNote);
       setNoteExpanded(Boolean(activeBookmarkNote));
-      setMetaDetailsExpanded(false);
       setNoteSaveState('idle');
-      setReadProgress(0);
-      setTocOpen(false);
-      setReaderMoreOpen(false);
-      if (readerScrollRef.current) {
-        readerScrollRef.current.scrollTop = 0;
-      }
     } else if (!noteDirtyRef.current && activeBookmarkNote !== noteDraftRef.current) {
       noteDraftRef.current = activeBookmarkNote;
       setNoteDraft(activeBookmarkNote);
       if (activeBookmarkNote) setNoteExpanded(true);
     }
   }, [activeBookmarkId, activeBookmarkNote]);
+
+  // 切换文章组时重置面板状态，并按偏好恢复同会话阅读位置
+  useEffect(() => {
+    const prevGroupKey = prevGroupKeyRef.current;
+    if (prevGroupKey === activeGroupKey) return;
+    prevGroupKeyRef.current = activeGroupKey;
+
+    setMetaDetailsExpanded(false);
+    setTimeDetailsExpanded(false);
+    summaryManualToggleRef.current = false;
+    setSummaryExpanded(settings.reader.expandAiSummary);
+    setReadProgress(0);
+    setActiveHeadingId(null);
+    setCategoryMenuOpen(false);
+    setReaderMoreOpen(false);
+    setTypographyOpen(false);
+
+    if (
+      activeGroupKey &&
+      !pendingReturnRestoreRef.current &&
+      !pendingScrollFloorIdRef.current &&
+      settings.reader.rememberReadingPosition
+    ) {
+      const remembered = readingPositionsRef.current.get(activeGroupKey);
+      if (remembered) {
+        pendingPositionRestoreRef.current = { groupKey: activeGroupKey, anchor: remembered };
+        return;
+      }
+    }
+
+    if (!pendingReturnRestoreRef.current && readerScrollRef.current) {
+      readerScrollRef.current.scrollTop = 0;
+    }
+  }, [activeGroupKey, settings.reader.expandAiSummary, settings.reader.rememberReadingPosition]);
 
   // 组件卸载前刷盘待保存批注
   useEffect(() => {
@@ -1405,17 +2365,432 @@ export function VaultFullPageApp() {
     };
   }, []);
 
-  // 点击外部关闭精读顶栏「更多」菜单
+  const closeDrawerSidebar = useCallback(
+    (reason: 'trigger' | 'nav' | 'viewport' | 'modal' = 'trigger') => {
+      drawerCloseReasonRef.current = reason;
+      setDrawerSidebarOpen(false);
+    },
+    [],
+  );
+
+  // 中/窄屏导航抽屉：打开移焦至内部；关闭在 React 移除背景 inert 后按原因落焦至可见控件
   useEffect(() => {
-    if (!readerMoreOpen) return;
-    const onPointerDown = (e: globalThis.MouseEvent) => {
-      if (readerMoreRef.current && !readerMoreRef.current.contains(e.target as Node)) {
-        setReaderMoreOpen(false);
+    if (isDrawerActive && !wasDrawerActiveRef.current) {
+      const aside = drawerAsideRef.current;
+      if (aside) {
+        const focusables = getFocusableElements(aside);
+        if (focusables[0]) {
+          focusables[0].focus();
+        } else {
+          aside.focus();
+        }
+      }
+    } else if (!isDrawerActive && wasDrawerActiveRef.current) {
+      const reason = drawerCloseReasonRef.current ?? 'trigger';
+      drawerCloseReasonRef.current = null;
+      const prev = drawerPrevFocusRef.current;
+      drawerPrevFocusRef.current = null;
+
+      if (reason === 'trigger') {
+        if (prev?.isConnected) {
+          prev.focus();
+        } else if (sidebarToggleRef.current?.isConnected) {
+          sidebarToggleRef.current.focus();
+        } else if (inlineSidebarCollapseRef.current?.isConnected) {
+          inlineSidebarCollapseRef.current.focus();
+        }
+      } else if (reason === 'nav') {
+        const firstListBtn = listParentRef.current?.querySelector<HTMLElement>(
+          '[data-testid="vault-list-item"] button',
+        );
+        if (firstListBtn?.isConnected) {
+          firstListBtn.focus();
+        } else if (sidebarToggleRef.current?.isConnected) {
+          sidebarToggleRef.current.focus();
+        } else if (inlineSidebarCollapseRef.current?.isConnected) {
+          inlineSidebarCollapseRef.current.focus();
+        }
+      } else if (reason === 'viewport') {
+        if (showInlineSidebar && inlineSidebarCollapseRef.current?.isConnected) {
+          inlineSidebarCollapseRef.current.focus();
+        } else if (sidebarToggleRef.current?.isConnected) {
+          sidebarToggleRef.current.focus();
+        } else {
+          const exitFocusBtn = document.querySelector<HTMLElement>(
+            '[data-testid="reader-exit-focus-btn"]',
+          );
+          exitFocusBtn?.focus();
+        }
+      }
+    }
+    wasDrawerActiveRef.current = isDrawerActive;
+  }, [isDrawerActive, showInlineSidebar]);
+
+  // 中/窄屏导航抽屉：Tab/Shift+Tab 焦点闭环、焦点逃逸拦截、Esc 优先关闭并归还触发器
+  useEffect(() => {
+    if (!isDrawerActive) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (commandOpen || settingsOpen) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeDrawerSidebar('trigger');
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const aside = drawerAsideRef.current;
+        if (!aside) return;
+        const focusables = getFocusableElements(aside);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          aside.focus();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || !aside.contains(active) || active === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || !aside.contains(active) || active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
-  }, [readerMoreOpen]);
+
+    const onFocusIn = (e: FocusEvent) => {
+      if (commandOpen || settingsOpen) return;
+      const aside = drawerAsideRef.current;
+      if (!aside) return;
+      const target = e.target as Node | null;
+      if (target && aside.contains(target)) return;
+      const focusables = getFocusableElements(aside);
+      if (focusables[0]) {
+        focusables[0].focus();
+      } else {
+        aside.focus();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
+    };
+  }, [isDrawerActive, commandOpen, settingsOpen, closeDrawerSidebar]);
+
+  const handleOpenSidebar = () => {
+    if (isWideLayout) {
+      setSidebarOpen(true);
+    } else {
+      drawerPrevFocusRef.current = document.activeElement as HTMLElement | null;
+      drawerCloseReasonRef.current = null;
+      setDrawerSidebarOpen(true);
+    }
+  };
+
+  const handleCloseSidebar = () => {
+    if (isWideLayout) {
+      setSidebarOpen(false);
+    } else {
+      closeDrawerSidebar('trigger');
+    }
+  };
+
+  const captureReadingAnchor = useCallback((): ReadingAnchor | null => {
+    const container = readerScrollRef.current;
+    if (!container) return null;
+    const scrollTop = container.scrollTop;
+    if (scrollTop <= 16) {
+      return { scrollTop };
+    }
+    const containerRect = container.getBoundingClientRect();
+    // 避开多楼吸顶楼层导航条遮挡，以实际可见阅读行起点作为锚点基线
+    let readingTop = containerRect.top + 8;
+    const stickyNav = container.querySelector<HTMLElement>('[data-testid="reader-floor-nav"]');
+    if (stickyNav) {
+      const navRect = stickyNav.getBoundingClientRect();
+      if (navRect.bottom > containerRect.top && navRect.top <= containerRect.top + 4) {
+        readingTop = Math.max(readingTop, navRect.bottom + 4);
+      }
+    }
+
+    const pickFromNodes = (
+      nodes: NodeListOf<HTMLElement>,
+      scope: 'content' | 'floor',
+    ): ReadingAnchor | null => {
+      const upperBandBottom = Math.min(containerRect.bottom - 16, readingTop + 140);
+      let firstVisible: { node: HTMLElement; index: number; top: number } | null = null;
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i]!;
+        const rect = node.getBoundingClientRect();
+        if (rect.height <= 0 || rect.bottom <= readingTop || rect.top >= containerRect.bottom) {
+          continue;
+        }
+        if (!firstVisible) {
+          firstVisible = { node, index: i, top: rect.top };
+        }
+        if (rect.top >= readingTop - 8 && rect.top <= upperBandBottom) {
+          return node.id
+            ? {
+                scrollTop,
+                anchorScope: scope,
+                anchorType: 'id',
+                anchorId: node.id,
+                offsetTop: rect.top - containerRect.top,
+              }
+            : {
+                scrollTop,
+                anchorScope: scope,
+                anchorType: 'index',
+                anchorIndex: i,
+                offsetTop: rect.top - containerRect.top,
+              };
+        }
+      }
+      if (!firstVisible) return null;
+      return firstVisible.node.id
+        ? {
+            scrollTop,
+            anchorScope: scope,
+            anchorType: 'id',
+            anchorId: firstVisible.node.id,
+            offsetTop: firstVisible.top - containerRect.top,
+          }
+        : {
+            scrollTop,
+            anchorScope: scope,
+            anchorType: 'index',
+            anchorIndex: firstVisible.index,
+            offsetTop: firstVisible.top - containerRect.top,
+          };
+    };
+
+    // 优先命中正文段落/标题细粒度锚点，无可见正文锚点时才回退到楼层容器
+    const contentAnchor = pickFromNodes(
+      container.querySelectorAll<HTMLElement>('[data-md-anchor]'),
+      'content',
+    );
+    if (contentAnchor) return contentAnchor;
+
+    const floorAnchor = pickFromNodes(
+      container.querySelectorAll<HTMLElement>('[data-testid="reader-floor-section"]'),
+      'floor',
+    );
+    return floorAnchor ?? { scrollTop };
+  }, []);
+
+  const syncActiveHeading = useCallback(
+    (container: HTMLElement) => {
+      if (outlineEntries.length === 0) {
+        setActiveHeadingId(null);
+        return;
+      }
+      const containerRect = container.getBoundingClientRect();
+      let currentId: string | null = outlineEntries[0]?.id ?? null;
+      for (const entry of outlineEntries) {
+        const target = document.getElementById(entry.id);
+        if (!target) continue;
+        const relTop = target.getBoundingClientRect().top - containerRect.top;
+        if (relTop <= 96) {
+          currentId = entry.id;
+        } else {
+          break;
+        }
+      }
+      setActiveHeadingId((prev) => (prev === currentId ? prev : currentId));
+    },
+    [outlineEntries],
+  );
+
+  const restoreReadingAnchor = useCallback(
+    (anchor: ReadingAnchor | null) => {
+      const container = readerScrollRef.current;
+      if (!container || !anchor) return;
+      if (anchor.scrollTop <= 16) {
+        container.scrollTop = anchor.scrollTop;
+      } else {
+        let target: HTMLElement | null = null;
+        if (anchor.anchorType === 'id' && anchor.anchorId) {
+          target = document.getElementById(anchor.anchorId);
+        } else if (anchor.anchorType === 'index' && anchor.anchorIndex !== undefined) {
+          const selector =
+            anchor.anchorScope === 'floor'
+              ? '[data-testid="reader-floor-section"]'
+              : '[data-md-anchor]';
+          const nodes = container.querySelectorAll<HTMLElement>(selector);
+          target = nodes[anchor.anchorIndex] ?? null;
+        }
+        if (target) {
+          const containerRect = container.getBoundingClientRect();
+          const targetRect = target.getBoundingClientRect();
+          const nextTop =
+            container.scrollTop + (targetRect.top - containerRect.top) - (anchor.offsetTop ?? 0);
+          container.scrollTop = Math.max(0, nextTop);
+        } else {
+          container.scrollTop = Math.max(0, anchor.scrollTop);
+        }
+      }
+      const maxScroll = container.scrollHeight - container.clientHeight;
+      setReadProgress(
+        maxScroll <= 0 ? 0 : Math.min(1, Math.max(0, container.scrollTop / maxScroll)),
+      );
+      syncActiveHeading(container);
+    },
+    [syncActiveHeading],
+  );
+
+  const handleToggleOutline = useCallback(() => {
+    if (!activeGroupKey || !hasToc) return;
+    setCategoryMenuOpen(false);
+    setReaderMoreOpen(false);
+    setTypographyOpen(false);
+    setManualOutlineChoice((prev) => ({
+      ...prev,
+      [activeGroupKey]: !effectiveOutlineOpen,
+    }));
+  }, [activeGroupKey, hasToc, effectiveOutlineOpen]);
+
+  const handleCloseOutline = useCallback(() => {
+    if (!activeGroupKey) return;
+    setManualOutlineChoice((prev) => ({
+      ...prev,
+      [activeGroupKey]: false,
+    }));
+  }, [activeGroupKey]);
+
+  const handleScrollReaderTop = useCallback(() => {
+    const container = readerScrollRef.current;
+    if (!container) return;
+    container.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleToggleFocusMode = useCallback(
+    (next?: boolean) => {
+      const anchor = captureReadingAnchor();
+      setCategoryMenuOpen(false);
+      setReaderMoreOpen(false);
+      setTypographyOpen(false);
+      setFocusMode((prev) => (typeof next === 'boolean' ? next : !prev));
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          restoreReadingAnchor(anchor);
+        });
+      });
+    },
+    [captureReadingAnchor, restoreReadingAnchor],
+  );
+
+  const handleReaderPrefsChange = useCallback(
+    (patch: Partial<ReaderPrefs>) => {
+      const anchor = captureReadingAnchor();
+      const nextReader: ReaderPrefs = {
+        ...latestReaderPrefsRef.current,
+        ...patch,
+      };
+      latestReaderPrefsRef.current = nextReader;
+      const seq = ++readerPatchSeqRef.current;
+      setSettings({
+        ...settings,
+        reader: nextReader,
+      });
+      if (patch.expandAiSummary !== undefined) {
+        summaryManualToggleRef.current = false;
+        setSummaryExpanded(patch.expandAiSummary);
+      }
+      if (patch.autoShowOutline !== undefined && activeGroupKey) {
+        setManualOutlineChoice((prev) => {
+          if (!(activeGroupKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[activeGroupKey];
+          return next;
+        });
+      }
+      void patchSettings({ reader: patch })
+        .then((next) => {
+          if (seq === readerPatchSeqRef.current) {
+            latestReaderPrefsRef.current = next.reader;
+            setSettings(next);
+          }
+        })
+        .catch(() => undefined);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          restoreReadingAnchor(anchor);
+        });
+      });
+    },
+    [activeGroupKey, captureReadingAnchor, restoreReadingAnchor, setSettings, settings],
+  );
+
+  const captureReturnViewBeforeSwitch = useCallback(() => {
+    if (!activeGroup || !activeBookmark || isTrashView) return;
+    const anchor = captureReadingAnchor();
+    const listScrollTop = listParentRef.current?.scrollTop ?? savedListScrollTopRef.current ?? 0;
+    setSavedReturnView({
+      smartView,
+      selectedFolderId,
+      selectedTag,
+      searchQuery,
+      fullTextSearch,
+      sortBy,
+      sortOrder,
+      selectedId: activeBookmark.id,
+      groupKey: activeGroup.key,
+      title: activeBookmark.title,
+      listScrollTop,
+      readerAnchor: anchor,
+    });
+  }, [
+    activeGroup,
+    activeBookmark,
+    isTrashView,
+    captureReadingAnchor,
+    smartView,
+    selectedFolderId,
+    selectedTag,
+    searchQuery,
+    fullTextSearch,
+    sortBy,
+    sortOrder,
+  ]);
+
+  const handleReturnToSavedView = useCallback(() => {
+    const target = savedReturnView;
+    if (!target) return;
+    setSavedReturnView(null);
+    pendingReturnRestoreRef.current = target;
+    setSelectedFolderId(target.selectedFolderId);
+    setSmartView(target.smartView);
+    setSelectedTag(target.selectedTag);
+    setSearchQuery(target.searchQuery);
+    setFullTextSearch(target.fullTextSearch);
+    setSortBy(target.sortBy);
+    setSortOrder(target.sortOrder);
+    setSelectedId(target.selectedId);
+    setSessionReadIds(new Set());
+    setConfirmEmptyTrash(false);
+    exitBulkMode();
+    if (isNarrowLayout) {
+      savedListScrollTopRef.current = target.listScrollTop;
+      setNarrowPane('reader');
+    }
+  }, [savedReturnView, exitBulkMode, isNarrowLayout]);
+
+  const handleReturnToList = useCallback(() => {
+    setCategoryMenuOpen(false);
+    setReaderMoreOpen(false);
+    setTypographyOpen(false);
+    setNarrowPane('list');
+  }, []);
 
   const handleReaderScroll = () => {
     const el = readerScrollRef.current;
@@ -1423,9 +2798,16 @@ export function VaultFullPageApp() {
     const maxScroll = el.scrollHeight - el.clientHeight;
     if (maxScroll <= 0) {
       setReadProgress(0);
-      return;
+    } else {
+      setReadProgress(Math.min(1, Math.max(0, el.scrollTop / maxScroll)));
     }
-    setReadProgress(Math.min(1, Math.max(0, el.scrollTop / maxScroll)));
+    syncActiveHeading(el);
+    if (activeGroupKey && settings.reader.rememberReadingPosition) {
+      const anchor = captureReadingAnchor();
+      if (anchor) {
+        readingPositionsRef.current.set(activeGroupKey, anchor);
+      }
+    }
   };
 
   const handleJumpToHeading = (headingId: string) => {
@@ -1434,8 +2816,13 @@ export function VaultFullPageApp() {
     if (!container || !target) return;
     const containerRect = container.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
-    const nextTop = container.scrollTop + (targetRect.top - containerRect.top) - 16;
-    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+    const topOffset = activeGroup?.isMultiPost ? 56 : 16;
+    const nextTop = container.scrollTop + (targetRect.top - containerRect.top) - topOffset;
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: reduced ? 'auto' : 'smooth' });
+    setActiveHeadingId(headingId);
   };
 
   const handleJumpToFloor = useCallback((floorId: string) => {
@@ -1445,8 +2832,99 @@ export function VaultFullPageApp() {
     const containerRect = container.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
     const nextTop = container.scrollTop + (targetRect.top - containerRect.top) - 56;
-    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: reduced ? 'auto' : 'smooth' });
   }, []);
+
+  // 快照就绪后同步初始大纲高亮，并恢复同会话位置或「返回上次阅读」的列表与段落锚点
+  useEffect(() => {
+    if (snapshotLoading) return;
+    const container = readerScrollRef.current;
+    if (container && outlineEntries.length > 0) {
+      syncActiveHeading(container);
+    }
+  }, [snapshotLoading, outlineEntries, syncActiveHeading]);
+
+  const activeGroupSnapshotsReady = useMemo(() => {
+    if (!activeGroup) return true;
+    const needed = activeGroup.items.filter((b) => b.hasSnapshot);
+    return needed.every((b) => b.id in groupSnapshots);
+  }, [activeGroup, groupSnapshots]);
+
+  useEffect(() => {
+    const pending = pendingPositionRestoreRef.current;
+    if (
+      !pending ||
+      snapshotLoading ||
+      !activeGroupSnapshotsReady ||
+      activeGroupKey !== pending.groupKey
+    ) {
+      return;
+    }
+    pendingPositionRestoreRef.current = null;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        restoreReadingAnchor(pending.anchor);
+      });
+    });
+  }, [activeGroupKey, snapshotLoading, activeGroupSnapshotsReady, restoreReadingAnchor]);
+
+  useEffect(() => {
+    const target = pendingReturnRestoreRef.current;
+    if (!target) return;
+    if (
+      smartView !== target.smartView ||
+      selectedFolderId !== target.selectedFolderId ||
+      selectedTag !== target.selectedTag ||
+      searchQuery !== target.searchQuery
+    ) {
+      return;
+    }
+
+    const restoreListScroll = () => {
+      if (listParentRef.current) {
+        listParentRef.current.scrollTop = target.listScrollTop;
+      }
+      virtualizer.scrollToOffset(target.listScrollTop);
+    };
+
+    const existsInView = displayGroups.some((g) => g.items.some((b) => b.id === target.selectedId));
+    if (!existsInView) {
+      pendingReturnRestoreRef.current = null;
+      restoreListScroll();
+      requestAnimationFrame(restoreListScroll);
+      const fallbackId = displayGroups[0]?.primary.id ?? null;
+      setSelectedId(fallbackId);
+      flash(fallbackId ? '原阅读条目已不在当前视图，已切换至相邻条目' : '原阅读条目已被移动或删除');
+      return;
+    }
+
+    if (snapshotLoading || !activeGroupSnapshotsReady) return;
+    if (!activeGroup?.items.some((b) => b.id === target.selectedId)) return;
+
+    pendingReturnRestoreRef.current = null;
+    restoreListScroll();
+    requestAnimationFrame(() => {
+      restoreListScroll();
+      requestAnimationFrame(() => {
+        restoreReadingAnchor(target.readerAnchor);
+      });
+    });
+  }, [
+    smartView,
+    selectedFolderId,
+    selectedTag,
+    searchQuery,
+    displayGroups,
+    snapshotLoading,
+    activeGroupSnapshotsReady,
+    activeGroup,
+    virtualizer,
+    restoreReadingAnchor,
+    flash,
+  ]);
 
   // 通过 Hash 跳指定楼层或搜索命中非主楼层时，快照加载完自动平滑滚动到目标楼层
   useEffect(() => {
@@ -1493,10 +2971,13 @@ export function VaultFullPageApp() {
 
   const estimatedMinutes = Math.max(1, Math.round(snapshotMd.length / 450));
 
-  // 精读区高频键盘流快捷键：J/K(↑/↓) 切帖、F 专注模式、S 星标、R 已读、O 打开原帖、Esc 退出专注或浮层
+  // 精读区高频键盘流快捷键：/ 聚焦搜索、J/K(↑/↓) 切帖、F 专注模式、S 星标、R 已读、O 打开原帖、Esc 逐层退出
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (commandOpen || settingsOpen || bulkMode) return;
+      if (e.isComposing || e.keyCode === 229) return;
+      if (commandOpen || settingsOpen || drawerSidebarOpen || anyReaderMenuOpen || bulkMode) {
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       const tagName = target?.tagName;
@@ -1504,33 +2985,38 @@ export function VaultFullPageApp() {
         tagName === 'INPUT' ||
         tagName === 'TEXTAREA' ||
         tagName === 'SELECT' ||
-        target?.isContentEditable
+        target?.isContentEditable ||
+        target?.closest('[role="menu"], [role="dialog"]')
       ) {
         return;
       }
 
       if (e.key === 'Escape') {
-        if (readerMoreOpen) {
-          e.preventDefault();
-          setReaderMoreOpen(false);
-          return;
-        }
-        if (tocOpen) {
-          e.preventDefault();
-          setTocOpen(false);
-          return;
-        }
         if (focusMode) {
           e.preventDefault();
-          setFocusMode(false);
+          handleToggleFocusMode(false);
+          return;
+        }
+        if (isNarrowLayout && narrowPane === 'reader') {
+          e.preventDefault();
+          handleReturnToList();
+        }
+        return;
+      }
+
+      if (e.key === '/') {
+        if (showListPane && searchInputRef.current) {
+          e.preventDefault();
+          searchInputRef.current.focus();
+          searchInputRef.current.select();
         }
         return;
       }
 
       const lower = e.key.toLowerCase();
-      if (lower === 'f' && activeBookmark) {
+      if (lower === 'f' && activeBookmark && !isReviewView) {
         e.preventDefault();
-        setFocusMode((v) => !v);
+        handleToggleFocusMode();
         return;
       }
 
@@ -1541,8 +3027,10 @@ export function VaultFullPageApp() {
         const nextIdx = Math.min(displayGroups.length - 1, idx + 1);
         const nextGroup = displayGroups[nextIdx];
         if (nextGroup) {
-          setSelectedId(nextGroup.primary.id);
-          virtualizer.scrollToIndex(nextIdx, { align: 'auto' });
+          runWithReviewDraftGuard('是否先保存草稿再切换条目', () => {
+            setSelectedId(nextGroup.primary.id);
+            virtualizer.scrollToIndex(nextIdx, { align: 'auto' });
+          });
         }
         return;
       }
@@ -1554,13 +3042,15 @@ export function VaultFullPageApp() {
         const prevIdx = Math.max(0, idx - 1);
         const prevGroup = displayGroups[prevIdx];
         if (prevGroup) {
-          setSelectedId(prevGroup.primary.id);
-          virtualizer.scrollToIndex(prevIdx, { align: 'auto' });
+          runWithReviewDraftGuard('是否先保存草稿再切换条目', () => {
+            setSelectedId(prevGroup.primary.id);
+            virtualizer.scrollToIndex(prevIdx, { align: 'auto' });
+          });
         }
         return;
       }
 
-      if (!activeGroup || !activeBookmark || isTrashView) return;
+      if (!activeGroup || !activeBookmark || isTrashView || isReviewView) return;
 
       if (lower === 's') {
         e.preventDefault();
@@ -1590,238 +3080,381 @@ export function VaultFullPageApp() {
   }, [
     commandOpen,
     settingsOpen,
+    drawerSidebarOpen,
+    anyReaderMenuOpen,
     bulkMode,
-    readerMoreOpen,
-    tocOpen,
     focusMode,
+    isNarrowLayout,
+    narrowPane,
+    showListPane,
     activeGroup,
     activeBookmark,
     displayGroups,
     isTrashView,
+    isReviewView,
+    runWithReviewDraftGuard,
     handleOpenOriginalPost,
+    handleReturnToList,
+    handleToggleFocusMode,
     handleToggleGroupStar,
     virtualizer,
     flash,
   ]);
 
-  return (
-    <div
-      data-testid="vault-fullpage"
-      data-focus-mode={focusMode ? 'true' : 'false'}
-      className="flex h-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
-    >
-      {/* 1. 左侧目录导航栏（最底层 --bg-base） */}
-      {!focusMode && sidebarOpen && (
-        <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-base)]">
-          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
-            <div className="flex items-center gap-2">
-              <VaultLogo className="h-7 w-7" />
-              <div>
-                <div className="text-xs font-semibold leading-tight">DoKeep</div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  独立阅读库 · v{appVersion}
-                </div>
-              </div>
+  const activeFolder = activeBookmark ? foldersMap.get(activeBookmark.folderId) : undefined;
+
+  const readerThemeClass =
+    settings.reader.readingTheme === 'paper'
+      ? 'dokeep-reader-theme-paper'
+      : settings.reader.readingTheme === 'light'
+        ? 'dokeep-reader-theme-light'
+        : settings.reader.readingTheme === 'dark'
+          ? 'dokeep-reader-theme-dark'
+          : '';
+
+  const articleStyle = useMemo<CSSProperties>(
+    () =>
+      ({
+        maxWidth:
+          settings.reader.contentWidth === 'full'
+            ? '100%'
+            : `${settings.reader.contentWidth + 64}px`,
+        '--reader-font-family': resolveReaderFontFamily(settings.reader.fontFamily),
+        '--reader-font-size': `${settings.reader.fontSize}px`,
+        '--reader-line-height': String(settings.reader.lineHeight),
+        '--reader-para-gap': `${settings.reader.paragraphGap}px`,
+      }) as CSSProperties,
+    [settings.reader],
+  );
+
+  const renderSidebarContent = (isDrawer: boolean) => (
+    <>
+      <div className="flex h-[58px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <VaultLogo className="h-7 w-7 shrink-0" />
+          <div className="min-w-0">
+            <div className="truncate text-[15px] font-bold leading-tight tracking-tight text-[var(--text-primary)]">
+              DoKeep
             </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="收起左侧栏"
-              onClick={() => setSidebarOpen(false)}
-            >
-              <PanelLeftClose className="h-4 w-4" />
-            </Button>
+            <div className="truncate text-[11px] text-[var(--text-muted)]">
+              独立阅读库 · v{appVersion}
+            </div>
+          </div>
+        </div>
+        <Button
+          ref={!isDrawer ? inlineSidebarCollapseRef : undefined}
+          variant="ghost"
+          size="icon"
+          aria-label={isDrawer ? '关闭左侧导航' : '收起左侧栏'}
+          title={isDrawer ? '关闭导航 (Esc)' : '收起导航'}
+          onClick={handleCloseSidebar}
+        >
+          <PanelLeftClose className="h-4 w-4" />
+        </Button>
+      </div>
+
+      <div className="flex-1 space-y-5 overflow-y-auto px-2.5 py-3 text-[13px]">
+        {/* 智能视图 */}
+        <div className="space-y-0.5">
+          <div className="flex items-center justify-between px-2 pb-1">
+            <span className="text-[12px] font-medium tracking-wide text-[var(--text-muted)]">
+              我的收藏
+            </span>
+          </div>
+          {[
+            { key: 'all' as const, label: '全部收藏', count: bookmarks.length, icon: Inbox },
+            {
+              key: 'starred' as const,
+              label: '星标精选',
+              count: stats.starredCount,
+              icon: Star,
+            },
+            { key: 'unread' as const, label: '未读待看', count: unreadCount, icon: Circle },
+            {
+              key: 'review' as const,
+              label: 'AI 待审核',
+              count: stats.reviewAiCount,
+              icon: Sparkles,
+            },
+            {
+              key: 'broken' as const,
+              label: '失效 / 无权限',
+              count: brokenCount,
+              icon: AlertTriangle,
+            },
+            {
+              key: 'trash' as const,
+              label: '回收站',
+              count: trashBookmarks.length,
+              icon: Trash2,
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = !selectedFolderId && smartView === item.key;
+            const isStarNav = item.key === 'starred';
+            const isHighlightCount =
+              item.count > 0 && (item.key === 'unread' || item.key === 'review');
+            const countTone =
+              item.count === 0
+                ? 'text-[var(--text-muted)] opacity-45'
+                : active
+                  ? isStarNav
+                    ? 'text-[var(--warning-text)]'
+                    : 'text-[var(--accent-text)]'
+                  : isStarNav
+                    ? 'text-[var(--warning-text)]'
+                    : isHighlightCount
+                      ? 'text-[var(--accent-text)]'
+                      : 'text-[var(--text-muted)]';
+            return (
+              <button
+                key={item.key}
+                type="button"
+                data-testid={`nav-${item.key}`}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => {
+                  const switchNav = () => {
+                    if (selectedFolderId !== null || smartView !== item.key) {
+                      captureReturnViewBeforeSwitch();
+                    }
+                    setSelectedFolderId(null);
+                    setSmartView(item.key);
+                    setSessionReadIds(new Set());
+                    setConfirmEmptyTrash(false);
+                    setPendingBatchAction(null);
+                    if (item.key !== 'review') {
+                      setPendingDirtyAction(null);
+                      setReviewConfidenceFilter('all');
+                      if (sortBy === 'confidence') setSortBy('createdAt');
+                    }
+                    exitBulkMode();
+                    if (isNarrowLayout) {
+                      savedListScrollTopRef.current = 0;
+                      setNarrowPane('list');
+                    }
+                    if (isDrawer) closeDrawerSidebar('nav');
+                  };
+                  if (isReviewView && item.key !== 'review') {
+                    runWithReviewDraftGuard('是否先保存草稿再离开审核台', switchNav);
+                  } else {
+                    switchNav();
+                  }
+                }}
+                className={cn(
+                  'flex min-h-8 w-full items-center justify-between rounded-[var(--radius-control)] px-2.5 py-1.5 font-medium transition-colors duration-120 ease-out cursor-pointer',
+                  active
+                    ? isStarNav
+                      ? 'bg-[var(--warning-soft)] text-[var(--warning-text)]'
+                      : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Icon
+                    className={cn(
+                      'h-4 w-4 shrink-0',
+                      isStarNav && (active || item.count > 0)
+                        ? 'fill-amber-400 text-amber-500'
+                        : active
+                          ? 'text-[var(--accent-text)]'
+                          : 'text-[var(--text-muted)]',
+                    )}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <span
+                  className={cn('ml-2 shrink-0 text-[12px] font-medium tabular-nums', countTone)}
+                >
+                  {item.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {settingsLoaded && (
+          <NativeTaskPanel
+            settings={settings}
+            bookmarks={bookmarks}
+            reviewCount={stats.reviewAiCount}
+            onOpenReview={() => {
+              if (!isReviewView) captureReturnViewBeforeSwitch();
+              setSelectedFolderId(null);
+              setSmartView('review');
+              setSessionReadIds(new Set());
+              exitBulkMode();
+              if (isNarrowLayout) {
+                savedListScrollTopRef.current = 0;
+                setNarrowPane('list');
+              }
+              if (isDrawer) closeDrawerSidebar('nav');
+            }}
+            onOpenBroken={() => {
+              captureReturnViewBeforeSwitch();
+              setSelectedFolderId(null);
+              setSmartView('broken');
+              setSessionReadIds(new Set());
+              exitBulkMode();
+              if (isNarrowLayout) {
+                savedListScrollTopRef.current = 0;
+                setNarrowPane('list');
+              }
+              if (isDrawer) closeDrawerSidebar('nav');
+            }}
+            openSettings={(tab) => {
+              if (isDrawer) closeDrawerSidebar('modal');
+              openSettingsModal(tab);
+            }}
+            flash={flash}
+          />
+        )}
+
+        {/* 自定义分类目录（语义专属极简图标 + 空目录柔和降噪） */}
+        <div className="space-y-0.5">
+          <div className="flex items-center justify-between px-2 pb-1">
+            <span className="text-[12px] font-medium tracking-wide text-[var(--text-muted)]">
+              分类目录
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="sidebar-manage-folders-btn"
+                onClick={() => {
+                  if (isDrawer) closeDrawerSidebar('modal');
+                  openSettingsModal('folders');
+                }}
+                className="rounded px-1 py-0.5 text-[12px] text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:underline cursor-pointer"
+              >
+                管理
+              </button>
+              <button
+                type="button"
+                aria-label="新建分类"
+                title="新建分类"
+                onClick={() => setCreatingFolder((v) => !v)}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] hover:text-[var(--accent-text)] cursor-pointer"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
-          <div className="flex-1 space-y-5 overflow-y-auto px-2.5 py-3 text-xs">
-            {/* 智能视图 */}
-            <div className="space-y-0.5">
-              <div className="flex items-center justify-between px-2 pb-1">
-                <span className="text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
-                  视图
-                </span>
-              </div>
-              {[
-                { key: 'all' as const, label: '全部收藏', count: bookmarks.length, icon: Inbox },
-                {
-                  key: 'starred' as const,
-                  label: '星标精选',
-                  count: stats.starredCount,
-                  icon: Star,
-                },
-                { key: 'unread' as const, label: '未读待看', count: unreadCount, icon: Circle },
-                {
-                  key: 'review' as const,
-                  label: 'AI 待审核',
-                  count: stats.reviewAiCount,
-                  icon: Sparkles,
-                },
-                {
-                  key: 'broken' as const,
-                  label: '失效 / 无权限',
-                  count: brokenCount,
-                  icon: AlertTriangle,
-                },
-                {
-                  key: 'trash' as const,
-                  label: '回收站',
-                  count: trashBookmarks.length,
-                  icon: Trash2,
-                },
-              ].map((item) => {
-                const Icon = item.icon;
-                const active = !selectedFolderId && smartView === item.key;
-                const isStarNav = item.key === 'starred';
-                const isHighlightCount =
-                  item.count > 0 && (item.key === 'unread' || item.key === 'review');
-                const countTone =
-                  item.count === 0
-                    ? 'text-[var(--text-muted)] opacity-35'
-                    : active
-                      ? isStarNav
-                        ? 'text-amber-600 dark:text-amber-300'
-                        : 'text-[var(--accent-text)]'
-                      : isStarNav
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : isHighlightCount
-                          ? 'text-[var(--accent-text)]'
-                          : 'text-[var(--text-muted)]';
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    data-testid={`nav-${item.key}`}
-                    onClick={() => {
-                      setSelectedFolderId(null);
-                      setSmartView(item.key);
-                      setSessionReadIds(new Set());
-                      setConfirmEmptyTrash(false);
-                      exitBulkMode();
-                    }}
-                    className={cn(
-                      'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition-colors duration-120 ease-out cursor-pointer',
-                      active
-                        ? isStarNav
-                          ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                          : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                        : 'text-[var(--text-secondary)] hover:bg-slate-200/50 dark:hover:bg-white/[0.04]',
-                    )}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Icon
-                        className={cn(
-                          'h-3.5 w-3.5',
-                          isStarNav && (active || item.count > 0)
-                            ? 'fill-amber-400 text-amber-500'
-                            : active
-                              ? 'text-[var(--accent-text)]'
-                              : 'text-[var(--text-muted)]',
-                        )}
-                      />
-                      {item.label}
-                    </span>
-                    <span className={cn('text-[11px] font-medium tabular-nums', countTone)}>
-                      {item.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {settingsLoaded && (
-              <NativeTaskPanel
-                settings={settings}
-                bookmarks={bookmarks}
-                openSettings={openSettingsModal}
-                flash={flash}
+          {creatingFolder && (
+            <div className="mb-1.5 flex items-center gap-1 px-1">
+              <Input
+                autoFocus
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleCreateFolder();
+                  if (e.key === 'Escape') setCreatingFolder(false);
+                }}
+                placeholder="新分类名…"
+                className="h-7 text-[12px]"
               />
-            )}
+              <Button variant="primary" size="xs" onClick={() => void handleCreateFolder()}>
+                加
+              </Button>
+            </div>
+          )}
 
-            {/* 自定义分类目录（语义专属极简图标 + 空目录柔和降噪） */}
-            <div className="space-y-0.5">
-              <div className="flex items-center justify-between px-2 pb-1">
-                <span className="text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
-                  分类目录
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="sidebar-manage-folders-btn"
-                    onClick={() => openSettingsModal('folders')}
-                    className="text-[11px] text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:underline cursor-pointer"
-                  >
-                    管理
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="新建分类"
-                    onClick={() => setCreatingFolder((v) => !v)}
-                    className="rounded-md p-0.5 text-[var(--text-muted)] transition-colors duration-120 hover:bg-slate-200/60 hover:text-[var(--accent-text)] dark:hover:bg-white/[0.06] cursor-pointer"
-                  >
-                    <FolderPlus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              {creatingFolder && (
-                <div className="mb-1.5 flex items-center gap-1 px-1">
-                  <Input
-                    autoFocus
-                    value={newFolderName}
-                    onChange={(e) => setNewFolderName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleCreateFolder();
-                      if (e.key === 'Escape') setCreatingFolder(false);
-                    }}
-                    placeholder="新分类名…"
-                    className="h-7 text-[11px]"
-                  />
-                  <Button variant="primary" size="xs" onClick={() => void handleCreateFolder()}>
-                    加
-                  </Button>
-                </div>
-              )}
-
-              {folders.map((folder) => {
-                const active = selectedFolderId === folder.id;
-                const count = folderCounts.get(folder.id) ?? 0;
-                const isEmpty = count === 0;
-                return (
-                  <div
-                    key={folder.id}
-                    className={cn(
-                      'group flex items-center justify-between rounded-lg px-2.5 py-1.5 font-medium transition-all duration-120 ease-out',
-                      active
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                        : cn(
-                            'text-[var(--text-secondary)] hover:bg-slate-200/50 dark:hover:bg-white/[0.04]',
-                            isEmpty && 'opacity-55 hover:opacity-100',
-                          ),
-                    )}
-                  >
+          {folders.map((folder, folderIdx) => {
+            const active = selectedFolderId === folder.id;
+            const count = folderCounts.get(folder.id) ?? 0;
+            const isEmpty = count === 0;
+            const isRenaming = renamingFolderId === folder.id;
+            const isMenuOpen = folderMenuId === folder.id;
+            const canMoveUp = !folder.isSystem && folderIdx > 1;
+            const canMoveDown = !folder.isSystem && folderIdx < folders.length - 1;
+            return (
+              <div
+                key={folder.id}
+                data-testid={`sidebar-folder-row-${folder.id}`}
+                className={cn(
+                  'group flex min-h-8 items-center justify-between rounded-[var(--radius-control)] px-2.5 py-1.5 font-medium transition-colors duration-120 ease-out',
+                  active
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : cn(
+                        'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
+                        isEmpty && 'opacity-65 hover:opacity-100',
+                      ),
+                )}
+              >
+                {isRenaming ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-1">
+                    <Input
+                      autoFocus
+                      data-testid={`sidebar-rename-input-${folder.id}`}
+                      aria-label={`重命名分类 ${folder.name}`}
+                      value={renameFolderValue}
+                      onChange={(e) => setRenameFolderValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === 'Enter') void handleSubmitRenameFolder();
+                        if (e.key === 'Escape') setRenamingFolderId(null);
+                      }}
+                      className="h-6 min-w-0 flex-1 text-[12px]"
+                    />
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      data-testid={`sidebar-rename-save-${folder.id}`}
+                      onClick={() => void handleSubmitRenameFolder()}
+                    >
+                      存
+                    </Button>
+                  </div>
+                ) : (
+                  <>
                     <button
                       type="button"
-                      onClick={() => {
-                        setSelectedFolderId(folder.id);
-                        setSessionReadIds(new Set());
-                        exitBulkMode();
+                      aria-current={active ? 'page' : undefined}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        const menuBtn = e.currentTarget
+                          .closest(`[data-testid="sidebar-folder-row-${folder.id}"]`)
+                          ?.querySelector<HTMLButtonElement>(
+                            `[data-testid="sidebar-folder-menu-${folder.id}"]`,
+                          );
+                        folderMenuAnchorRef.current = menuBtn ?? null;
+                        setFolderMenuId(folder.id);
                       }}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                      onClick={() => {
+                        const go = () => {
+                          if (selectedFolderId !== folder.id) {
+                            captureReturnViewBeforeSwitch();
+                          }
+                          setSelectedFolderId(folder.id);
+                          setSessionReadIds(new Set());
+                          exitBulkMode();
+                          if (isNarrowLayout) {
+                            savedListScrollTopRef.current = 0;
+                            setNarrowPane('list');
+                          }
+                          if (isDrawer) closeDrawerSidebar('nav');
+                        };
+                        if (isReviewView) {
+                          runWithReviewDraftGuard('是否先保存草稿再切换分类', go);
+                        } else {
+                          go();
+                        }
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                     >
                       <FolderIcon
                         folderId={folder.id}
                         icon={folder.icon}
                         className={cn(
-                          'h-3.5 w-3.5 shrink-0',
+                          'h-4 w-4 shrink-0',
                           active ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)]',
                         )}
                       />
                       <span className="truncate">{folder.name}</span>
                     </button>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-0.5">
                       <span
                         className={cn(
-                          'text-[11px] tabular-nums',
+                          'text-[12px] tabular-nums',
                           active
                             ? 'text-[var(--accent-text)]'
                             : isEmpty
@@ -1831,177 +3464,378 @@ export function VaultFullPageApp() {
                       >
                         {count}
                       </span>
-                      {!folder.isSystem && (
-                        <button
-                          type="button"
-                          aria-label={`删除分类 ${folder.name}`}
-                          onClick={() => void handleDeleteFolder(folder.id, folder.name)}
-                          className="hidden rounded p-0.5 text-[var(--text-muted)] hover:text-rose-500 group-hover:inline-flex cursor-pointer"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* 高频标签 */}
-            {topTags.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between px-2">
-                  <span className="text-[11px] font-medium tracking-wider text-[var(--text-muted)]">
-                    热门标签
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {selectedTag && (
                       <button
                         type="button"
-                        onClick={() => setSelectedTag(null)}
-                        className="text-[11px] text-[var(--accent-text)] hover:underline cursor-pointer"
+                        data-testid={`sidebar-folder-menu-${folder.id}`}
+                        aria-label={`分类 ${folder.name} 更多操作`}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        title="重命名、排序、合并或删除迁移"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          folderMenuAnchorRef.current = e.currentTarget;
+                          setFolderMenuId(isMenuOpen ? null : folder.id);
+                        }}
+                        className={cn(
+                          'rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)] cursor-pointer',
+                          isMenuOpen
+                            ? 'inline-flex opacity-100'
+                            : 'hidden group-hover:inline-flex group-focus-within:inline-flex',
+                        )}
                       >
-                        清除
+                        <MoreHorizontal className="h-3.5 w-3.5" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="sidebar-manage-tags-btn"
-                      onClick={() => openSettingsModal('tags')}
-                      className="text-[11px] text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:underline cursor-pointer"
-                    >
-                      管理
-                    </button>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-1 px-1.5">
-                  {topTags.map(([tag, count]) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => {
-                        setSelectedTag(selectedTag === tag ? null : tag);
-                        exitBulkMode();
-                      }}
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11px] transition-colors duration-120 cursor-pointer',
-                        selectedTag === tag
-                          ? 'bg-[var(--accent)] text-white'
-                          : 'bg-slate-200/60 text-[var(--text-secondary)] hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.11]',
-                      )}
-                    >
-                      <span>#{tag}</span>
-                      <span className="opacity-60">{count}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-2 border-t border-[var(--border-subtle)] p-2.5 text-[11px] text-[var(--text-muted)]">
-            <div className="px-1">
-              快照 {stats.snapshotCount} 份 · {formatBytes(stats.snapshotCompressedBytes)}
-            </div>
-            <div className="flex items-center gap-1">
-              <Button
-                data-testid="vault-open-settings-btn"
-                variant="outline"
-                size="xs"
-                className="flex-1"
-                onClick={() => openSettingsModal('review')}
-              >
-                <Settings className="h-3.5 w-3.5" />
-                管理与设置
-              </Button>
-              <Button
-                data-testid="vault-open-help-btn"
-                variant="outline"
-                size="icon"
-                aria-label="使用帮助与快捷键"
-                title="使用帮助与快捷键"
-                onClick={() => openSettingsModal('help')}
-              >
-                <HelpCircle className="h-3.5 w-3.5" />
-              </Button>
-              <Button
-                variant="outline"
-                size="icon"
-                aria-label="切换明暗主题"
-                title="切换明暗主题"
-                onClick={() => void toggleTheme()}
-              >
-                {settings.theme === 'dark' ? (
-                  <Sun className="h-3.5 w-3.5" />
-                ) : (
-                  <Moon className="h-3.5 w-3.5" />
+                      <AnchoredMenu
+                        open={isMenuOpen}
+                        anchorRef={folderMenuAnchorRef}
+                        align="start"
+                        offset={6}
+                        testId={`sidebar-folder-popover-${folder.id}`}
+                        ariaLabel={`${folder.name} 分类操作`}
+                        onClose={() => setFolderMenuId(null)}
+                        className="w-44"
+                      >
+                        {!folder.isSystem && (
+                          <>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              data-testid={`sidebar-folder-rename-${folder.id}`}
+                              onClick={() => handleStartRenameFolder(folder.id, folder.name)}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                            >
+                              <Pencil className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                              重命名
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={!canMoveUp}
+                              data-testid={`sidebar-folder-up-${folder.id}`}
+                              onClick={() => void handleMoveFolderOrder(folder.id, 'up')}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] disabled:opacity-40 cursor-pointer"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                              上移
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={!canMoveDown}
+                              data-testid={`sidebar-folder-down-${folder.id}`}
+                              onClick={() => void handleMoveFolderOrder(folder.id, 'down')}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] disabled:opacity-40 cursor-pointer"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                              下移
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setFolderMenuId(null);
+                            if (isDrawer) closeDrawerSidebar('modal');
+                            openSettingsModal('folders');
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                        >
+                          <FolderCog className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          {folder.isSystem ? '编辑图标与说明' : '合并 / 管理分类'}
+                        </button>
+                        {!folder.isSystem && (
+                          <>
+                            <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setFolderMenuId(null);
+                                void handleDeleteFolder(folder.id, folder.name);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--danger-text)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              移回待整理并删除
+                            </button>
+                          </>
+                        )}
+                      </AnchoredMenu>
+                    </div>
+                  </>
                 )}
-              </Button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* 高频标签 */}
+        {topTags.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-2">
+              <span className="text-[12px] font-medium tracking-wide text-[var(--text-muted)]">
+                热门标签
+              </span>
+              <div className="flex items-center gap-2">
+                {selectedTag && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTag(null)}
+                    className="text-[12px] text-[var(--accent-text)] hover:underline cursor-pointer"
+                  >
+                    清除
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="sidebar-manage-tags-btn"
+                  onClick={() => {
+                    if (isDrawer) closeDrawerSidebar('modal');
+                    openSettingsModal('tags');
+                  }}
+                  className="text-[12px] text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:underline cursor-pointer"
+                >
+                  管理
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5 px-1.5">
+              {topTags.map(([tag, count]) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => {
+                    captureReturnViewBeforeSwitch();
+                    setSelectedTag(selectedTag === tag ? null : tag);
+                    exitBulkMode();
+                    if (isNarrowLayout) {
+                      savedListScrollTopRef.current = 0;
+                      setNarrowPane('list');
+                    }
+                    if (isDrawer) closeDrawerSidebar('nav');
+                  }}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-[var(--radius-chip)] px-2 py-0.5 text-[12px] transition-colors duration-120 cursor-pointer',
+                    selectedTag === tag
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-[var(--bg-muted)] text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
+                  )}
+                >
+                  <span>#{tag}</span>
+                  <span className="opacity-65 tabular-nums">{count}</span>
+                </button>
+              ))}
             </div>
           </div>
+        )}
+      </div>
+
+      <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)] px-2.5 py-2.5 text-[12px] text-[var(--text-muted)]">
+        <div className="truncate px-0.5 tabular-nums">
+          快照 {stats.snapshotCount} 份 · {formatBytes(stats.snapshotCompressedBytes)}
+        </div>
+        <div className="flex items-center gap-1">
+          <Button
+            data-testid="vault-open-settings-btn"
+            variant="outline"
+            size="md"
+            className="min-w-0 flex-1 justify-start gap-1.5 px-2 whitespace-nowrap"
+            onClick={() => {
+              if (isDrawer) closeDrawerSidebar('modal');
+              openSettingsModal('review');
+            }}
+          >
+            <Settings className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">管理与设置</span>
+          </Button>
+          <Button
+            data-testid="vault-open-help-btn"
+            variant="outline"
+            size="icon"
+            className="h-8 w-7 shrink-0"
+            aria-label="使用帮助与快捷键"
+            title="使用帮助与快捷键"
+            onClick={() => {
+              if (isDrawer) closeDrawerSidebar('modal');
+              openSettingsModal('help');
+            }}
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-8 w-7 shrink-0"
+            aria-label="切换明暗主题"
+            title="切换明暗主题"
+            onClick={() => void toggleTheme()}
+          >
+            {settings.theme === 'dark' ? (
+              <Sun className="h-3.5 w-3.5" />
+            ) : (
+              <Moon className="h-3.5 w-3.5" />
+            )}
+          </Button>
+        </div>
+      </div>
+    </>
+  );
+
+  return (
+    <div
+      ref={vaultRootRef}
+      data-testid="vault-fullpage"
+      data-focus-mode={focusMode ? 'true' : 'false'}
+      data-layout-mode={layoutMode}
+      data-narrow-pane={isNarrowLayout ? narrowPane : undefined}
+      className="relative flex h-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+    >
+      {/* 1. 左侧目录导航栏（宽屏内联：188–242px；中/窄屏以抽屉形式展开） */}
+      {showInlineSidebar && (
+        <aside
+          aria-label="主导航"
+          className="flex w-[clamp(188px,13.3%,242px)] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-base)]"
+        >
+          {renderSidebarContent(false)}
         </aside>
       )}
 
-      {/* 2. 中间收藏列表栏（中间层 --bg-canvas） */}
-      {!focusMode && (
-        <section className="flex w-[320px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] lg:w-[370px]">
-          <div className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5">
-            <div className="flex items-center gap-1.5">
-              {!sidebarOpen && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="展开左侧栏"
-                  onClick={() => setSidebarOpen(true)}
-                >
-                  <PanelLeftOpen className="h-4 w-4" />
-                </Button>
-              )}
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-                <Input
-                  aria-label="搜索收藏"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜标题、摘要、标签…"
-                  className="pl-8 pr-7"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    aria-label="清空搜索"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-              <Button
-                variant={fullTextSearch ? 'primary' : 'outline'}
-                size="sm"
-                title="按需解压快照参与全文检索"
-                onClick={() => setFullTextSearch((v) => !v)}
-              >
-                <FileSearch className="h-3.5 w-3.5" />
-              </Button>
-              <Button
-                variant="outline"
-                size="icon"
-                aria-label="全局命令搜索"
-                title="命令面板 (Alt+K)"
-                onClick={() => setCommandOpen(true)}
-              >
-                <CommandIcon className="h-3.5 w-3.5" />
-              </Button>
-            </div>
+      {isDrawerActive && (
+        <div data-testid="vault-sidebar-drawer" className="fixed inset-0 z-40 flex">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="关闭导航遮罩"
+            onClick={() => closeDrawerSidebar('trigger')}
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
+          />
+          <aside
+            ref={drawerAsideRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="导航目录"
+            tabIndex={-1}
+            className="relative z-10 flex h-full w-[clamp(220px,78vw,264px)] flex-col border-r border-[var(--border-strong)] bg-[var(--bg-base)] shadow-[var(--shadow-popover)] focus:outline-none"
+          >
+            {renderSidebarContent(true)}
+          </aside>
+        </div>
+      )}
 
+      {/* 2. 中间收藏列表栏（中间层 --bg-canvas，宽/中屏 298–410px，窄屏全宽切换） */}
+      {showListPane && (
+        <section
+          aria-label="收藏列表"
+          data-testid="vault-list-pane"
+          inert={isDrawerActive}
+          aria-hidden={isDrawerActive || undefined}
+          className={cn(
+            'dokeep-list-pane flex min-w-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]',
+            isNarrowLayout ? 'w-full border-r-0' : 'w-[clamp(298px,22%,410px)] shrink-0',
+          )}
+        >
+          {!showReaderPane && savedReturnView && (
+            <div
+              data-testid="reader-return-bar"
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs text-[var(--accent-text)]"
+            >
+              <button
+                type="button"
+                data-testid="reader-return-btn"
+                onClick={handleReturnToSavedView}
+                className="flex min-w-0 flex-1 items-center gap-1.5 truncate font-medium hover:underline cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">返回上次阅读：{savedReturnView.title}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="reader-return-dismiss-btn"
+                aria-label="关闭返回上次阅读提示"
+                onClick={() => setSavedReturnView(null)}
+                className="rounded p-0.5 hover:bg-[var(--bg-control-hover)] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+          <div className="flex h-[58px] shrink-0 items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3">
+            {!showInlineSidebar && (
+              <Button
+                ref={sidebarToggleRef}
+                data-testid="vault-expand-sidebar-btn"
+                variant="ghost"
+                size="icon"
+                aria-label="展开左侧栏"
+                title="展开导航"
+                onClick={handleOpenSidebar}
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </Button>
+            )}
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute top-2 left-2.5 h-4 w-4 text-[var(--text-muted)]" />
+              <Input
+                ref={searchInputRef}
+                data-testid="vault-search-input"
+                aria-label="搜索收藏"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder="搜标题、摘要、标签…"
+                className="h-8 bg-[var(--bg-control)] pl-8 pr-8 text-[13px]"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute top-1.5 right-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <kbd className="pointer-events-none absolute top-1.5 right-2 rounded border border-[var(--border-strong)] px-1 font-mono text-[11px] leading-[18px] text-[var(--text-muted)]">
+                  /
+                </kbd>
+              )}
+            </div>
+            <Button
+              variant={fullTextSearch ? 'primary' : 'outline'}
+              size="icon"
+              aria-label="切换全文检索"
+              aria-pressed={fullTextSearch}
+              title="按需解压快照参与全文检索"
+              onClick={() => setFullTextSearch((v) => !v)}
+            >
+              <FileSearch className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label="全局命令搜索"
+              title="命令面板 (Alt+K)"
+              onClick={() => setCommandOpen(true)}
+            >
+              <CommandIcon className="h-4 w-4" />
+            </Button>
+          </div>
+
+          <div className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
             {bulkMode ? (
               <div
                 data-testid="vault-bulk-header"
-                className="flex items-center justify-between gap-2 rounded-lg bg-teal-50/90 px-2.5 py-1.5 text-[11px] dark:bg-teal-500/15"
+                className="flex items-center justify-between gap-2 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1.5 text-[12px]"
               >
-                <span className="font-semibold text-teal-800 dark:text-teal-200">
+                <span className="font-semibold text-[var(--accent-text)] tabular-nums">
                   {displayGroups.length < filteredBookmarks.length
                     ? `已选 ${visibleSelectedGroupCount} / ${displayGroups.length} 帖（${visibleSelectedBookmarks.length} 条）`
                     : `已选 ${visibleSelectedBookmarks.length} / ${filteredBookmarks.length}`}
@@ -2011,7 +3845,7 @@ export function VaultFullPageApp() {
                     type="button"
                     data-testid="vault-bulk-select-all"
                     onClick={handleBulkSelectAllToggle}
-                    className="font-medium text-teal-700 hover:underline dark:text-teal-300 cursor-pointer"
+                    className="font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
                   >
                     {allVisibleSelected ? '全不选' : '全选'}
                   </button>
@@ -2019,7 +3853,7 @@ export function VaultFullPageApp() {
                     type="button"
                     data-testid="vault-bulk-invert"
                     onClick={handleBulkInvertSelection}
-                    className="text-slate-600 hover:text-teal-700 hover:underline dark:text-slate-300 dark:hover:text-teal-300 cursor-pointer"
+                    className="text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:underline cursor-pointer"
                   >
                     反选
                   </button>
@@ -2027,41 +3861,95 @@ export function VaultFullPageApp() {
                     type="button"
                     data-testid="vault-bulk-exit"
                     onClick={exitBulkMode}
-                    className="rounded bg-white px-1.5 py-0.5 font-medium text-slate-600 shadow-2xs hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white cursor-pointer"
+                    className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--text-primary)] shadow-2xs hover:border-[var(--accent)] cursor-pointer"
                   >
                     完成
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="flex items-center justify-between text-[11px] text-slate-500">
-                <span className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[12px] text-[var(--text-muted)]">
+                <span className="flex items-center gap-1.5 whitespace-nowrap tabular-nums">
                   {!selectedFolderId && smartView === 'starred' && (
                     <span
                       data-testid="starred-page-badge"
-                      className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400"
+                      className="inline-flex items-center gap-1 font-semibold text-[var(--warning-text)]"
                     >
-                      <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                      <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
                       星标精选
                     </span>
                   )}
                   {isTrashView && (
                     <span
                       data-testid="trash-page-badge"
-                      className="inline-flex items-center gap-1 font-semibold text-rose-600 dark:text-rose-400"
+                      className="inline-flex items-center gap-1 font-semibold text-[var(--danger-text)]"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5" />
                       回收站
                     </span>
                   )}
-                  <span>
-                    {displayGroups.length < filteredBookmarks.length
-                      ? `共 ${displayGroups.length} 帖 · ${filteredBookmarks.length} 条`
-                      : `共 ${filteredBookmarks.length} 篇`}
-                  </span>
+                  {isReviewView ? (
+                    <span
+                      data-testid="review-queue-count"
+                      className="font-medium text-[var(--text-primary)]"
+                    >
+                      {reviewHasActiveFilter
+                        ? `待审核 ${filteredBookmarks.length} / ${reviewConfidenceStats.total}`
+                        : `待审核 ${reviewConfidenceStats.total}`}
+                    </span>
+                  ) : (
+                    <span>
+                      {displayGroups.length < filteredBookmarks.length
+                        ? `共 ${displayGroups.length} 帖 · ${filteredBookmarks.length} 条`
+                        : `共 ${filteredBookmarks.length} 篇`}
+                    </span>
+                  )}
                 </span>
-                <div className="flex items-center gap-1.5">
-                  {!isTrashView && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {isReviewView && (
+                    <fieldset
+                      data-testid="review-confidence-filters"
+                      aria-label="置信度筛选"
+                      className="inline-flex items-center gap-0.5 rounded-[var(--radius-chip)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]"
+                    >
+                      {(
+                        [
+                          { key: 'all', label: '全部', count: reviewConfidenceStats.matchedTotal },
+                          { key: 'low', label: '<80%', count: reviewConfidenceStats.low },
+                          { key: 'high', label: '≥90%', count: reviewConfidenceStats.high },
+                        ] as const
+                      ).map((opt) => {
+                        const active = reviewConfidenceFilter === opt.key;
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            data-testid={`review-filter-${opt.key}`}
+                            aria-pressed={active}
+                            onClick={() => {
+                              const nextKey = active && opt.key !== 'all' ? 'all' : opt.key;
+                              if (nextKey === reviewConfidenceFilter) return;
+                              runWithReviewDraftGuard('是否先保存草稿再切换置信度筛选', () => {
+                                setReviewConfidenceFilter(nextKey);
+                                setPendingBatchAction(null);
+                                setBulkSelectedIds(new Set());
+                              });
+                            }}
+                            className={cn(
+                              'inline-flex h-5 items-center gap-1 rounded px-1.5 font-medium tabular-nums transition-colors cursor-pointer',
+                              active
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
+                            )}
+                          >
+                            <span>{opt.label}</span>
+                            {opt.key !== 'all' && <span className="opacity-75">{opt.count}</span>}
+                          </button>
+                        );
+                      })}
+                    </fieldset>
+                  )}
+                  {!isTrashView && !isReviewView && (
                     <button
                       type="button"
                       data-testid="vault-group-toggle"
@@ -2078,20 +3966,20 @@ export function VaultFullPageApp() {
                       }
                       onClick={() => void toggleGroupByTopic()}
                       className={cn(
-                        'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition cursor-pointer',
+                        'inline-flex h-6 items-center gap-1 rounded-[var(--radius-chip)] border px-1.5 text-[11px] font-medium transition-colors cursor-pointer',
                         settings.groupByTopic
                           ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                          : 'border-slate-200 text-slate-600 hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300',
+                          : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]',
                       )}
                     >
                       {settings.groupByTopic ? (
                         <>
-                          <Layers className="h-3 w-3" />
+                          <Layers className="h-3.5 w-3.5" />
                           按帖
                         </>
                       ) : (
                         <>
-                          <List className="h-3 w-3" />
+                          <List className="h-3.5 w-3.5" />
                           平铺
                         </>
                       )}
@@ -2103,9 +3991,9 @@ export function VaultFullPageApp() {
                       data-testid="vault-bulk-toggle"
                       title="进入批量多选（也可直接 Shift+点击 或 Ctrl+点击卡片）"
                       onClick={() => setBulkMode(true)}
-                      className="inline-flex items-center gap-1 rounded border border-slate-200 px-1.5 py-0.5 text-[11px] text-slate-600 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+                      className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-chip)] border border-[var(--border-strong)] px-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
                     >
-                      <ListChecks className="h-3 w-3" />
+                      <ListChecks className="h-3.5 w-3.5" />
                       多选
                     </button>
                   )}
@@ -2116,12 +4004,13 @@ export function VaultFullPageApp() {
                         aria-label="排序方式"
                         value={sortBy}
                         onChange={(e) => setSortBy(e.target.value as BookmarkSortBy)}
-                        className="rounded border border-slate-200 bg-transparent px-1.5 py-0.5 text-[11px] dark:border-slate-700"
+                        className="h-6 rounded-[var(--radius-chip)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-secondary)]"
                       >
                         <option value="createdAt">按收藏时间</option>
                         <option value="importedAt">按导入时间</option>
                         <option value="postCreatedAt">按发帖时间</option>
                         <option value="updatedAt">按最近修改</option>
+                        {isReviewView && <option value="confidence">按置信度</option>}
                       </select>
                       <button
                         type="button"
@@ -2146,12 +4035,12 @@ export function VaultFullPageApp() {
                               : '升序：最早在前（点击切换为最新在前）'
                         }
                         onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
-                        className="inline-flex h-[22px] w-[22px] items-center justify-center rounded border border-slate-200 text-slate-600 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-chip)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
                       >
                         {sortOrder === 'desc' ? (
-                          <ArrowDownWideNarrow className="h-3 w-3" />
+                          <ArrowDownWideNarrow className="h-3.5 w-3.5" />
                         ) : (
-                          <ArrowUpNarrowWide className="h-3 w-3" />
+                          <ArrowUpNarrowWide className="h-3.5 w-3.5" />
                         )}
                       </button>
                     </div>
@@ -2200,7 +4089,7 @@ export function VaultFullPageApp() {
                     data-testid="trash-retention-select"
                     value={settings.trashRetentionDays}
                     onChange={(e) => void handleTrashRetentionChange(Number(e.target.value))}
-                    className="h-6 rounded border border-slate-200 bg-white px-1.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    className="h-6 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)]"
                   >
                     {TRASH_RETENTION_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -2264,7 +4153,7 @@ export function VaultFullPageApp() {
             {!selectedFolderId && smartView === 'unread' && unreadCount > 0 && (
               <div
                 data-testid="unread-action-bar"
-                className="flex items-center justify-between gap-2 rounded-lg bg-slate-100/90 px-2.5 py-1.5 text-[11px] dark:bg-slate-900"
+                className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]"
               >
                 <span className="truncate text-slate-500 dark:text-slate-400">
                   {settings.autoMarkReadOnOpen
@@ -2284,71 +4173,194 @@ export function VaultFullPageApp() {
               </div>
             )}
 
-            {/* AI 待审核顶部批量操作条 */}
-            {!selectedFolderId &&
-              smartView === 'review' &&
-              reviewBatchMeta.reviewIds.length > 0 && (
-                <div
-                  data-testid="review-batch-bar"
-                  className="space-y-1.5 rounded-lg border border-amber-200/80 bg-amber-50/80 p-2 text-[11px] dark:border-amber-500/30 dark:bg-amber-500/10"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-amber-900 dark:text-amber-200">
-                      待审核 {reviewBatchMeta.reviewIds.length} 条
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => openSettingsModal('review')}
-                        className="text-[10px] text-amber-800 hover:underline dark:text-amber-300 cursor-pointer"
-                      >
-                        逐条审
-                      </button>
-                      <span className="text-amber-400">·</span>
-                      <button
-                        type="button"
-                        data-testid="vault-review-dismiss-all"
-                        disabled={batchReviewBusy}
-                        onClick={() => void handleBatchDismissReview()}
-                        className="text-[10px] text-slate-500 hover:text-rose-600 hover:underline dark:text-slate-400 cursor-pointer"
-                      >
-                        全部忽略
-                      </button>
-                    </div>
-                  </div>
-
-                  {reviewBatchMeta.newFolderNames.length > 0 && (
-                    <div className="truncate text-[10px] text-amber-800/90 dark:text-amber-300/90">
-                      将新建目录：{reviewBatchMeta.newFolderNames.join('、')}
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      data-testid="vault-review-approve-all"
-                      variant="primary"
-                      size="xs"
+            {/* AI 待审核常驻批量操作条（中性炭灰背景，按逐条记录精确计数，避免重复待审核计数） */}
+            {isReviewView && (
+              <div
+                data-testid="review-batch-bar"
+                className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--text-secondary)] tabular-nums">
+                    {reviewBatchMeta.isBulkScope
+                      ? `已选 ${reviewBatchMeta.reviewIds.length} 条`
+                      : reviewHasActiveFilter
+                        ? `当前范围 ${reviewBatchMeta.reviewIds.length} 条`
+                        : '批量处理'}
+                  </span>
+                  {reviewBatchMeta.reviewIds.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="vault-review-dismiss-all"
                       disabled={batchReviewBusy}
-                      onClick={() => void handleBatchApproveReview(false)}
+                      onClick={handleRequestBatchDismissReview}
+                      className="text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--danger-text)] hover:underline cursor-pointer disabled:opacity-45"
                     >
-                      <CheckCheck className="h-3 w-3" />
-                      {batchReviewBusy ? '处理中…' : '一键全部采纳'}
-                    </Button>
-                    {reviewBatchMeta.newFolderNames.length > 0 &&
-                      reviewBatchMeta.existingFolderCount > 0 && (
+                      {reviewBatchMeta.isBulkScope ? '忽略所选' : '全部忽略'}
+                    </button>
+                  )}
+                </div>
+
+                {reviewBatchMeta.newFolderNames.length > 0 && (
+                  <div
+                    data-testid="review-new-folders-preview"
+                    className="break-words text-[10.5px] leading-snug text-[var(--warning-text)]"
+                  >
+                    将新建目录（{reviewBatchMeta.newFolderNames.length}）：
+                    {reviewBatchMeta.newFolderNames.join('、')}
+                  </div>
+                )}
+
+                {reviewBatchMeta.emptyFolderCount > 0 && (
+                  <div
+                    data-testid="review-empty-folders-warning"
+                    className="text-[10.5px] text-[var(--danger-text)]"
+                  >
+                    含 {reviewBatchMeta.emptyFolderCount} 条空目录建议（批量将跳过）
+                  </div>
+                )}
+
+                {pendingBatchAction?.action === 'approve' && (
+                  <div
+                    data-testid="review-batch-draft-guard"
+                    role="alert"
+                    className="space-y-1.5 rounded-md border border-amber-400/70 bg-[var(--bg-surface)] p-2 text-[11px] text-[var(--text-primary)]"
+                  >
+                    <div className="font-medium text-[var(--warning-text)]">
+                      本批冻结 {pendingBatchAction.frozenIds.length} 条
+                      {pendingBatchAction.onlyExistingFolders ? '（仅已有分类）' : ''}
+                    </div>
+                    <div className="space-y-0.5 text-[10.5px] text-[var(--text-secondary)]">
+                      {pendingBatchAction.dirtyDraftIds.length > 0 && (
+                        <div data-testid="review-batch-draft-count">
+                          含 {pendingBatchAction.dirtyDraftIds.length} 条未保存草稿（其中{' '}
+                          {pendingBatchAction.eligibleDirtyCount} 条可随本批一并采纳）
+                        </div>
+                      )}
+                      {pendingBatchAction.conflictingDraftIds.length > 0 && (
+                        <div
+                          data-testid="review-batch-conflict-count"
+                          className="text-[var(--danger-text)]"
+                        >
+                          含 {pendingBatchAction.conflictingDraftIds.length}{' '}
+                          条建议已更新（旧草稿将跳过，不覆盖新建议）
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {pendingBatchAction.dirtyDraftIds.length > 0 && (
                         <Button
-                          data-testid="vault-review-approve-existing"
-                          variant="outline"
+                          data-testid="review-batch-apply-with-drafts"
+                          variant="primary"
                           size="xs"
                           disabled={batchReviewBusy}
-                          onClick={() => void handleBatchApproveReview(true)}
+                          onClick={() =>
+                            void executeFrozenBatchApprove(pendingBatchAction, 'applyWithDrafts')
+                          }
                         >
-                          仅采纳已有 ({reviewBatchMeta.existingFolderCount})
+                          带草稿一并采纳
                         </Button>
                       )}
+                      <Button
+                        data-testid="review-batch-skip-drafts"
+                        variant="outline"
+                        size="xs"
+                        disabled={batchReviewBusy}
+                        onClick={() =>
+                          void executeFrozenBatchApprove(pendingBatchAction, 'skipDrafts')
+                        }
+                      >
+                        跳过草稿采纳其余
+                      </Button>
+                      <Button
+                        data-testid="review-batch-cancel-draft-guard"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setPendingBatchAction(null)}
+                      >
+                        取消保留草稿
+                      </Button>
+                    </div>
                   </div>
+                )}
+
+                {pendingBatchAction?.action === 'dismiss' && (
+                  <div
+                    data-testid="review-dismiss-confirm-bar"
+                    role="alert"
+                    className="space-y-1.5 rounded-md border border-[var(--danger-text)]/40 bg-[var(--bg-surface)] px-2 py-1.5 text-[11px] text-[var(--danger-text)]"
+                  >
+                    <div>
+                      确认忽略冻结的{pendingBatchAction.isBulkScope ? '所选 ' : ' '}
+                      {pendingBatchAction.frozenIds.length} 条？（保留收藏与快照）
+                    </div>
+                    {pendingBatchAction.dirtyDraftIds.length > 0 && (
+                      <div
+                        data-testid="review-dismiss-draft-warning"
+                        className="font-semibold text-[var(--danger-text)]"
+                      >
+                        注意：将丢弃 {pendingBatchAction.dirtyDraftIds.length} 条未保存审核草稿！
+                      </div>
+                    )}
+                    {pendingBatchAction.conflictingDraftIds.length > 0 && (
+                      <div className="text-[10.5px] text-[var(--warning-text)]">
+                        含 {pendingBatchAction.conflictingDraftIds.length}{' '}
+                        条建议已更新（将跳过保护）
+                      </div>
+                    )}
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        data-testid="vault-review-dismiss-confirm"
+                        variant="danger"
+                        size="xs"
+                        disabled={batchReviewBusy}
+                        onClick={() => void executeFrozenBatchDismiss(pendingBatchAction)}
+                      >
+                        确认忽略
+                      </Button>
+                      <Button
+                        data-testid="vault-review-dismiss-cancel"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setPendingBatchAction(null)}
+                      >
+                        取消
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    data-testid="vault-review-approve-all"
+                    variant="primary"
+                    size="xs"
+                    disabled={batchReviewBusy || reviewBatchMeta.reviewIds.length === 0}
+                    onClick={() => handleBatchApproveReview(false)}
+                  >
+                    <CheckCheck className="h-3 w-3" />
+                    {batchReviewBusy
+                      ? '处理中…'
+                      : reviewBatchMeta.isBulkScope
+                        ? `采纳所选 · ${reviewBatchMeta.reviewIds.length} 条`
+                        : reviewHasActiveFilter
+                          ? `采纳筛选结果 · ${reviewBatchMeta.reviewIds.length} 条`
+                          : `一键全部采纳 · ${reviewBatchMeta.reviewIds.length} 条`}
+                  </Button>
+                  {reviewBatchMeta.newFolderNames.length > 0 &&
+                    reviewBatchMeta.existingFolderCount > 0 && (
+                      <Button
+                        data-testid="vault-review-approve-existing"
+                        variant="outline"
+                        size="xs"
+                        disabled={batchReviewBusy}
+                        onClick={() => handleBatchApproveReview(true)}
+                      >
+                        仅采纳已有分类 · {reviewBatchMeta.existingFolderCount} 条
+                      </Button>
+                    )}
                 </div>
-              )}
+              </div>
+            )}
 
             {/* 待整理目录顶部一键 AI 整理条 */}
             {selectedFolderId === 'inbox' && inboxClassifiableIds.length > 0 && (
@@ -2373,8 +4385,8 @@ export function VaultFullPageApp() {
             )}
           </div>
 
-          {/* 虚拟滚动列表 */}
-          <div ref={listParentRef} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
+          {/* 虚拟滚动列表（V5 连续列表形态：15px 半粗标题、13px 两行摘要、12px 元信息，细分隔线） */}
+          <div ref={listParentRef} className="min-h-0 flex-1 overflow-y-auto">
             {displayGroups.length === 0 ? (
               !selectedFolderId && smartView === 'starred' ? (
                 <EmptyState
@@ -2386,7 +4398,7 @@ export function VaultFullPageApp() {
               ) : isTrashView ? (
                 <EmptyState
                   compact
-                  icon={<Trash2 className="h-5 w-5 text-slate-400" />}
+                  icon={<Trash2 className="h-5 w-5 text-[var(--text-muted)]" />}
                   title="回收站是空的"
                   description="删除的帖子会先暂存在这里，支持随时恢复、定时自动清除或一键清空"
                 />
@@ -2395,6 +4407,23 @@ export function VaultFullPageApp() {
                   compact
                   icon={<Inbox className="h-5 w-5" />}
                   title="当前筛选条件下暂无收藏"
+                  description={searchQuery ? '试试换个关键词，或清空搜索条件' : undefined}
+                  action={
+                    searchQuery || selectedTag || selectedFolderId || smartView !== 'all' ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setSelectedTag(null);
+                          setSelectedFolderId(null);
+                          setSmartView('all');
+                        }}
+                      >
+                        返回全部收藏
+                      </Button>
+                    ) : undefined
+                  }
                 />
               )
             ) : (
@@ -2438,7 +4467,7 @@ export function VaultFullPageApp() {
                         width: '100%',
                         transform: `translateY(${row.start}px)`,
                       }}
-                      className="pb-2"
+                      className={isPendingDelete ? 'px-2.5 py-1.5' : undefined}
                     >
                       {isPendingDelete ? (
                         <PendingDeleteCard
@@ -2454,35 +4483,37 @@ export function VaultFullPageApp() {
                           data-topic-id={group.topicId}
                           data-floor-count={group.items.length}
                           data-bulk-checked={isBulkChecked ? 'true' : 'false'}
+                          data-selected={isSelected ? 'true' : 'false'}
                           className={cn(
-                            'group relative overflow-hidden rounded-xl border transition-colors duration-120 ease-out',
+                            'group relative overflow-hidden border-b border-[var(--border-subtle)] transition-colors duration-120 ease-out',
                             bulkMode
                               ? isBulkChecked
                                 ? isTrashView
-                                  ? 'border-rose-500/60 bg-rose-500/10'
-                                  : 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'
+                                  ? 'bg-[var(--danger-soft)]'
+                                  : 'bg-[var(--accent-soft)]'
+                                : 'bg-transparent hover:bg-[var(--bg-surface-hover)]'
                               : isSelected
-                                ? 'border-[var(--border-strong)] bg-[var(--bg-surface-hover)] shadow-xs'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]',
+                                ? 'bg-[var(--bg-selected)]'
+                                : 'bg-transparent hover:bg-[var(--bg-surface-hover)]',
                           )}
                         >
-                          {/* 选中态左侧 3px 状态竖条（克制替代整圈亮描边） */}
-                          {!bulkMode && isSelected && (
+                          {/* 选中态 / 多选勾选态左侧 3px 竖条，不单靠颜色区分 */}
+                          {((!bulkMode && isSelected) || (bulkMode && isBulkChecked)) && (
                             <span
                               aria-hidden="true"
                               className={cn(
-                                'absolute top-2 bottom-2 left-0 w-[3px] rounded-r-full',
-                                isTrashView ? 'bg-rose-500' : 'bg-[var(--accent)]',
+                                'absolute top-0 bottom-0 left-0 w-[3px]',
+                                isTrashView ? 'bg-rose-500' : 'bg-[var(--accent-text)]',
                               )}
                             />
                           )}
 
                           <button
                             type="button"
+                            aria-current={!bulkMode && isSelected ? 'true' : undefined}
                             onClick={(e) => handleCardSelectClick(e, group)}
                             className={cn(
-                              'flex w-full items-start gap-2.5 p-3 text-left cursor-pointer',
+                              'flex w-full items-start gap-2.5 px-4 py-3.5 text-left cursor-pointer',
                               !bulkMode && 'pr-14',
                             )}
                           >
@@ -2494,9 +4525,9 @@ export function VaultFullPageApp() {
                                   'mt-0.5 shrink-0 transition-colors duration-120',
                                   isBulkChecked
                                     ? isTrashView
-                                      ? 'text-rose-500'
+                                      ? 'text-[var(--danger-text)]'
                                       : 'text-[var(--accent-text)]'
-                                    : 'text-[var(--text-muted)] opacity-50',
+                                    : 'text-[var(--text-muted)] opacity-60',
                                 )}
                               >
                                 {isBulkChecked ? (
@@ -2511,23 +4542,32 @@ export function VaultFullPageApp() {
                               <div className="flex items-start justify-between gap-2">
                                 <span
                                   className={cn(
-                                    'line-clamp-2 text-[14px] font-semibold leading-snug transition-colors duration-120',
+                                    'line-clamp-2 text-[15px] font-semibold leading-[1.45] transition-colors duration-120',
                                     !bulkMode && isSelected
                                       ? isTrashView
-                                        ? 'text-rose-600 dark:text-rose-300'
+                                        ? 'text-[var(--danger-text)]'
                                         : 'text-[var(--accent-text)]'
                                       : isGroupRead
                                         ? 'text-[var(--text-secondary)]'
                                         : 'text-[var(--text-primary)]',
                                   )}
                                 >
+                                  {!isTrashView && !isGroupRead && (
+                                    <>
+                                      <span
+                                        aria-hidden="true"
+                                        className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-text)] align-middle"
+                                      />
+                                      <span className="sr-only">未读：</span>
+                                    </>
+                                  )}
                                   {item.title}
                                 </span>
                                 {group.isMultiPost ? (
                                   <span
                                     data-testid="vault-group-floor-badge"
                                     title={`已合并同帖 ${group.items.length} 个楼层：${floorsBrief}`}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-text)]"
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-text)]"
                                   >
                                     <Layers className="h-3 w-3" />
                                     {group.items.length}楼
@@ -2542,12 +4582,12 @@ export function VaultFullPageApp() {
                               {group.isMultiPost && (
                                 <div
                                   data-testid="vault-group-floors-brief"
-                                  className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--accent-text)] opacity-85"
+                                  className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--accent-text)] opacity-90"
                                 >
                                   <span className="truncate">{floorsBrief}</span>
                                   {matchedFloors.length > 0 &&
                                     matchedFloors.length < group.items.length && (
-                                      <span className="rounded bg-[var(--accent-soft)] px-1 py-0.2 text-[10px]">
+                                      <span className="rounded bg-[var(--accent-soft)] px-1 py-0.2 text-[11px]">
                                         命中{' '}
                                         {matchedFloors
                                           .slice(0, 2)
@@ -2559,12 +4599,12 @@ export function VaultFullPageApp() {
                               )}
 
                               {(item.summary || item.excerpt || item.legacySummary) && (
-                                <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
+                                <p className="mt-1.5 line-clamp-2 text-[13px] leading-[1.6] text-[var(--text-secondary)]">
                                   {item.summary || item.excerpt || item.legacySummary}
                                 </p>
                               )}
 
-                              <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
+                              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 text-[12px] text-[var(--text-muted)]">
                                 <div className="flex flex-wrap items-center gap-1">
                                   <FolderChip
                                     folderId={folder?.id ?? item.folderId}
@@ -2573,7 +4613,7 @@ export function VaultFullPageApp() {
                                   />
                                   <span
                                     data-testid="vault-item-source"
-                                    className="rounded-[6px] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
+                                    className="rounded-[var(--radius-chip)] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]"
                                   >
                                     {formatBookmarkSourcesSummary(group.items)}
                                   </span>
@@ -2585,8 +4625,52 @@ export function VaultFullPageApp() {
                                       )}
                                     </Badge>
                                   )}
-                                  {!isTrashView && group.hasReview && (
-                                    <Badge tone="indigo">待审核</Badge>
+                                  {!isTrashView && isReviewView && item.aiSuggestion ? (
+                                    <>
+                                      {typeof item.aiSuggestion.confidence === 'number' &&
+                                      Number.isFinite(item.aiSuggestion.confidence) ? (
+                                        <Badge
+                                          data-testid="review-card-confidence"
+                                          tone={
+                                            item.aiSuggestion.confidence >= 0.9
+                                              ? 'emerald'
+                                              : item.aiSuggestion.confidence < 0.8
+                                                ? 'amber'
+                                                : 'neutral'
+                                          }
+                                        >
+                                          {Math.round(item.aiSuggestion.confidence * 100)}%
+                                        </Badge>
+                                      ) : (
+                                        <Badge data-testid="review-card-confidence" tone="neutral">
+                                          未知
+                                        </Badge>
+                                      )}
+                                      {item.aiSuggestion.folderName.trim() && (
+                                        <Badge
+                                          tone={
+                                            folders.some(
+                                              (f) =>
+                                                f.name.trim().toLowerCase() ===
+                                                item.aiSuggestion!.folderName.trim().toLowerCase(),
+                                            )
+                                              ? 'teal'
+                                              : 'amber'
+                                          }
+                                        >
+                                          {folders.some(
+                                            (f) =>
+                                              f.name.trim().toLowerCase() ===
+                                              item.aiSuggestion!.folderName.trim().toLowerCase(),
+                                          )
+                                            ? `建议→${item.aiSuggestion.folderName.trim()}`
+                                            : `新建→${item.aiSuggestion.folderName.trim()}`}
+                                        </Badge>
+                                      )}
+                                    </>
+                                  ) : (
+                                    !isTrashView &&
+                                    group.hasReview && <Badge tone="indigo">待审核</Badge>
                                   )}
                                   {!isTrashView && group.hasDeletedAlive && (
                                     <Badge tone="rose">404</Badge>
@@ -2598,7 +4682,7 @@ export function VaultFullPageApp() {
                                     ? visibleItemTags.map((tag) => (
                                         <span
                                           key={tag}
-                                          className="rounded-[6px] bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-white/[0.05] dark:text-slate-400"
+                                          className="rounded-[var(--radius-chip)] bg-[var(--bg-muted)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
                                         >
                                           #{tag}
                                         </span>
@@ -2608,13 +4692,13 @@ export function VaultFullPageApp() {
                                           key={`orig-${tag}`}
                                           data-testid="vault-discourse-fallback-tag"
                                           title="原帖标签（辅助展示）"
-                                          className="rounded-[6px] border border-dashed border-[var(--border-strong)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]"
+                                          className="rounded-[var(--radius-chip)] border border-dashed border-[var(--border-strong)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]"
                                         >
                                           #{tag}
                                         </span>
                                       ))}
                                   {extraItemTagCount > 0 && (
-                                    <span className="px-0.5 text-[10px] text-[var(--text-muted)]">
+                                    <span className="px-0.5 text-[11px] text-[var(--text-muted)]">
                                       +{extraItemTagCount}
                                     </span>
                                   )}
@@ -2627,7 +4711,7 @@ export function VaultFullPageApp() {
                                   return (
                                     <span
                                       data-testid="vault-item-time"
-                                      className="shrink-0 text-[11px] opacity-75"
+                                      className="shrink-0 text-[12px] tabular-nums"
                                       title={
                                         isTrashView && item.deletedAt
                                           ? `删除于 ${new Date(item.deletedAt).toLocaleString('zh-CN')}`
@@ -2668,7 +4752,7 @@ export function VaultFullPageApp() {
 
                           {/* 卡片右上角快捷操作（默认低调隐退，悬停/聚焦显现，已星标常驻） */}
                           {!bulkMode && (
-                            <div className="absolute top-2.5 right-2 flex items-center gap-0.5">
+                            <div className="absolute top-3 right-2.5 flex items-center gap-0.5">
                               {isTrashView ? (
                                 <>
                                   <button
@@ -2680,7 +4764,7 @@ export function VaultFullPageApp() {
                                       e.stopPropagation();
                                       void handleRestoreBookmark(item.id);
                                     }}
-                                    className="rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
+                                    className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
                                   >
                                     <RotateCcw className="h-3.5 w-3.5" />
                                   </button>
@@ -2693,7 +4777,7 @@ export function VaultFullPageApp() {
                                       e.stopPropagation();
                                       void handlePermanentDeleteBookmark(item.id);
                                     }}
-                                    className="rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
+                                    className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] cursor-pointer"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>
@@ -2711,13 +4795,13 @@ export function VaultFullPageApp() {
                                       void handleToggleGroupStar(group);
                                     }}
                                     className={cn(
-                                      'rounded-lg p-1 transition-all duration-120 cursor-pointer',
+                                      'rounded-lg p-1.5 transition-all duration-120 cursor-pointer',
                                       group.hasStarred
                                         ? 'text-amber-500 hover:bg-amber-500/12'
                                         : cn(
-                                            'text-[var(--text-muted)] hover:bg-slate-200/60 hover:text-amber-500 dark:hover:bg-white/[0.06]',
+                                            'text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-amber-500',
                                             isSelected
-                                              ? 'opacity-45 hover:opacity-100 group-hover:opacity-100'
+                                              ? 'opacity-55 hover:opacity-100 group-hover:opacity-100'
                                               : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
                                           ),
                                     )}
@@ -2743,9 +4827,9 @@ export function VaultFullPageApp() {
                                       handleSoftDeleteGroup(group);
                                     }}
                                     className={cn(
-                                      'rounded-lg p-1 text-[var(--text-muted)] transition-all duration-120 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer',
+                                      'rounded-lg p-1.5 text-[var(--text-muted)] transition-all duration-120 hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] cursor-pointer',
                                       isSelected
-                                        ? 'opacity-45 hover:opacity-100 group-hover:opacity-100'
+                                        ? 'opacity-55 hover:opacity-100 group-hover:opacity-100'
                                         : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
                                     )}
                                   >
@@ -2764,8 +4848,8 @@ export function VaultFullPageApp() {
             )}
           </div>
 
-          {/* 中间栏吸底批量操作条（仅在多选模式且有选中项时渲染） */}
-          {bulkMode && (
+          {/* 中间栏吸底批量操作条（审核视图多选时由顶部审核批量栏统一承接所选范围操作） */}
+          {bulkMode && !isReviewView && (
             <BulkActionBar
               mode={isTrashView ? 'trash' : 'normal'}
               selectedBookmarks={visibleSelectedBookmarks}
@@ -2789,772 +4873,1108 @@ export function VaultFullPageApp() {
         </section>
       )}
 
-      {/* 3. 右侧宽屏精读主区（阅读高光层 --bg-surface） */}
-      <main className="relative flex min-w-0 flex-1 flex-col bg-[var(--bg-surface)]">
-        {!activeGroup || !activeBookmark ? (
-          <div className="flex flex-1 items-center justify-center">
-            <EmptyState
-              icon={<BookOpen className="h-6 w-6" />}
-              title="选择左侧任意收藏开始精读"
-              description="在 Linux.do 帖子任意楼层点击「☆ 收藏」即可自动保存离线 Markdown 快照与 AI 摘要，在这里享受宽屏沉浸式阅读。"
-              action={
-                <Button variant="primary" size="md" onClick={() => openSettingsModal('llm')}>
-                  前往设置模型 / 导入历史书签
-                </Button>
+      {/* 3. 右侧宽屏精读主区（阅读高光层 --bg-surface，独立阅读主题仅作用于本区域） */}
+      {showReaderPane && (
+        <main
+          ref={readerMainRef}
+          data-reader-theme={settings.reader.readingTheme}
+          inert={isDrawerActive}
+          aria-hidden={isDrawerActive || undefined}
+          className={cn(
+            'relative flex min-w-0 flex-1 flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]',
+            readerThemeClass,
+          )}
+        >
+          {savedReturnView && !focusMode && (
+            <div
+              data-testid="reader-return-bar"
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-4 py-1.5 text-xs text-[var(--accent-text)] sm:px-6"
+            >
+              <button
+                type="button"
+                data-testid="reader-return-btn"
+                onClick={() =>
+                  isReviewView
+                    ? runWithReviewDraftGuard(
+                        '是否先保存草稿再返回上次阅读',
+                        handleReturnToSavedView,
+                      )
+                    : handleReturnToSavedView()
+                }
+                className="flex min-w-0 flex-1 items-center gap-1.5 truncate font-medium hover:underline cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">返回上次阅读：{savedReturnView.title}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="reader-return-dismiss-btn"
+                aria-label="关闭返回上次阅读提示"
+                onClick={() => setSavedReturnView(null)}
+                className="rounded p-0.5 hover:bg-[var(--bg-control-hover)] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {isReviewView ? (
+            <ReviewWorkspace
+              bookmark={activeBookmark}
+              folders={folders}
+              snapshotMarkdown={activeBookmark ? (groupSnapshots[activeBookmark.id] ?? '') : ''}
+              snapshotLoading={snapshotLoading}
+              hideImages={!settings.showSnapshotImages}
+              queueCount={filteredBookmarks.length}
+              hasActiveFilter={reviewHasActiveFilter}
+              busy={batchReviewBusy}
+              draft={activeBookmark ? reviewDrafts[activeBookmark.id] : undefined}
+              sessionSummary={reviewSessionSummary}
+              hasReturnView={Boolean(savedReturnView)}
+              showBackToList={isNarrowLayout}
+              pendingDirtyAction={pendingDirtyAction}
+              onUpdateDraft={handleUpdateReviewDraft}
+              onDiscardDraft={handleDiscardReviewDraft}
+              onApprove={async (b, d) => {
+                await handleApproveReviewItem(b, d);
+              }}
+              onSkip={handleSkipReviewItem}
+              onDismiss={handleDismissReviewItem}
+              onClearFilter={() => {
+                setSearchQuery('');
+                setSelectedTag(null);
+                setReviewConfidenceFilter('all');
+                setPendingBatchAction(null);
+                setBulkSelectedIds(new Set());
+              }}
+              onViewBatchBookmarks={() => {
+                setSelectedFolderId(reviewSessionSummary?.lastTargetFolderId ?? null);
+                setSmartView('all');
+                setSearchQuery('');
+                setSelectedTag(null);
+              }}
+              onReturnToReading={() =>
+                runWithReviewDraftGuard('是否先保存草稿再返回上次阅读', handleReturnToSavedView)
               }
+              onBackToList={handleReturnToList}
+              onOpenRecovery={() => openSettingsModal('import')}
+              onResolvePendingDirty={handleResolvePendingDirty}
+              onOpenOriginal={() => undefined}
             />
-          </div>
-        ) : (
-          <>
-            {/* 顶部精读工具栏（收敛为：分类与状态图标组 + 唯一主操作『打开原帖』 + ⋯ 更多菜单） */}
-            <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-2.5 sm:px-6">
-              <div className="flex min-w-0 items-center gap-1.5">
-                {focusMode && (
+          ) : !activeGroup || !activeBookmark ? (
+            <div className="flex flex-1 flex-col">
+              {isNarrowLayout && (
+                <header className="flex h-[58px] shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-4">
                   <Button
-                    data-testid="reader-exit-focus-btn"
-                    variant="outline"
-                    size="sm"
-                    title="退出专注模式 (F / Esc)"
-                    onClick={() => setFocusMode(false)}
+                    data-testid="vault-mobile-back-btn"
+                    variant="ghost"
+                    size="md"
+                    onClick={handleReturnToList}
                   >
-                    <Minimize2 className="h-3.5 w-3.5" />
-                    退出专注
+                    <ArrowLeft className="h-4 w-4" />
+                    返回列表
                   </Button>
-                )}
-
-                {isTrashView ? (
-                  <>
-                    <Badge tone="rose">
-                      位于回收站 ·{' '}
-                      {activeBookmark.deletedAt
-                        ? formatTrashRemaining(
-                            activeBookmark.deletedAt,
-                            settings.trashRetentionDays,
-                          )
-                        : '暂存中'}
-                    </Badge>
-                    <Button
-                      data-testid="reader-restore-btn"
-                      variant="primary"
-                      size="sm"
-                      onClick={() => void handleRestoreBookmark(activeBookmark.id)}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      恢复收藏
+                </header>
+              )}
+              <div className="flex flex-1 items-center justify-center">
+                <EmptyState
+                  icon={<BookOpen className="h-6 w-6" />}
+                  title="选择左侧任意收藏开始精读"
+                  description="在 Linux.do 帖子任意楼层点击「☆ 收藏」即可自动保存离线 Markdown 快照与 AI 摘要，在这里享受宽屏沉浸式阅读。"
+                  action={
+                    <Button variant="primary" size="md" onClick={() => openSettingsModal('llm')}>
+                      前往设置模型 / 导入历史书签
                     </Button>
-                    <Button
-                      data-testid="reader-perm-delete-btn"
-                      variant="danger"
-                      size="sm"
-                      onClick={() => void handlePermanentDeleteBookmark(activeBookmark.id)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      永久删除
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <select
-                      aria-label="修改当前帖子所属分类"
-                      value={activeBookmark.folderId}
-                      onChange={(e) => void handleChangeGroupFolder(activeGroup, e.target.value)}
-                      className="h-7 max-w-[160px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 text-xs font-medium text-[var(--text-primary)]"
-                    >
-                      {folders.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          分类：{f.name}
-                        </option>
-                      ))}
-                    </select>
-
-                    <div className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
-
-                    <Button
-                      data-testid="reader-star-btn"
-                      data-starred={activeGroup.hasStarred ? 'true' : 'false'}
-                      variant="ghost"
-                      size="icon"
-                      aria-label={activeGroup.hasStarred ? '取消星标' : '加星标'}
-                      title={activeGroup.hasStarred ? '取消星标 (S)' : '加入星标精选 (S)'}
-                      onClick={() => void handleToggleGroupStar(activeGroup)}
-                      className={cn(
-                        activeGroup.hasStarred &&
-                          'bg-amber-500/12 text-amber-600 hover:bg-amber-500/20 dark:text-amber-300',
-                      )}
-                    >
-                      <Star
-                        className={cn(
-                          'h-3.5 w-3.5',
-                          activeGroup.hasStarred && 'fill-amber-400 text-amber-500',
-                        )}
-                      />
-                    </Button>
-
-                    <Button
-                      data-testid="reader-read-btn"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={!activeGroup.hasUnread ? '标为未读' : '标记已读'}
-                      title={!activeGroup.hasUnread ? '已读 · 点击改未读 (R)' : '标记已读 (R)'}
-                      onClick={() => void handleToggleGroupRead(activeGroup)}
-                      className={cn(
-                        !activeGroup.hasUnread && 'text-emerald-600 dark:text-emerald-400',
-                      )}
-                    >
-                      {!activeGroup.hasUnread ? (
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                      ) : (
-                        <Circle className="h-3.5 w-3.5" />
-                      )}
-                    </Button>
-
-                    {!focusMode && (
+                  }
+                />
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* 顶部精读工具栏（58px 高，分类左下锚定菜单 + 状态图标组 + 唯一主操作『打开原帖』 + 右下锚定更多菜单） */}
+              <header className="flex h-[58px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 sm:px-6">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {isNarrowLayout && !focusMode && (
+                    <>
                       <Button
-                        data-testid="reader-focus-btn"
+                        data-testid="vault-mobile-back-btn"
+                        variant="ghost"
+                        size="md"
+                        aria-label="返回收藏列表"
+                        title="返回收藏列表 (Esc)"
+                        onClick={handleReturnToList}
+                      >
+                        <ArrowLeft className="h-4 w-4" />
+                        列表
+                      </Button>
+                      <Button
+                        ref={!showListPane ? sidebarToggleRef : undefined}
+                        data-testid="vault-reader-expand-sidebar-btn"
                         variant="ghost"
                         size="icon"
-                        aria-label="进入专注模式"
-                        title="专注阅读模式 (F)"
-                        onClick={() => setFocusMode(true)}
+                        aria-label="展开左侧栏"
+                        title="展开导航"
+                        onClick={handleOpenSidebar}
                       >
-                        <Maximize2 className="h-3.5 w-3.5" />
+                        <PanelLeftOpen className="h-4 w-4" />
                       </Button>
-                    )}
+                      <div className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+                    </>
+                  )}
 
-                    {hasToc && (
+                  {focusMode && (
+                    <Button
+                      data-testid="reader-exit-focus-btn"
+                      variant="outline"
+                      size="md"
+                      title="退出专注模式 (F / Esc)"
+                      onClick={() => handleToggleFocusMode(false)}
+                    >
+                      <Minimize2 className="h-4 w-4" />
+                      退出专注
+                    </Button>
+                  )}
+
+                  {isTrashView ? (
+                    <>
+                      <Badge tone="rose">
+                        位于回收站 ·{' '}
+                        {activeBookmark.deletedAt
+                          ? formatTrashRemaining(
+                              activeBookmark.deletedAt,
+                              settings.trashRetentionDays,
+                            )
+                          : '暂存中'}
+                      </Badge>
                       <Button
-                        data-testid="reader-toc-btn"
-                        variant={tocOpen ? 'secondary' : 'ghost'}
-                        size="sm"
-                        aria-label="文章目录"
-                        title="长文目录导航"
-                        onClick={() => setTocOpen((v) => !v)}
+                        data-testid="reader-restore-btn"
+                        variant="primary"
+                        size="md"
+                        onClick={() => void handleRestoreBookmark(activeBookmark.id)}
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                        恢复收藏
+                      </Button>
+                      <Button
+                        data-testid="reader-perm-delete-btn"
+                        variant="danger"
+                        size="md"
+                        onClick={() => void handlePermanentDeleteBookmark(activeBookmark.id)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        永久删除
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        ref={categoryBtnRef}
+                        type="button"
+                        data-testid="reader-category-btn"
+                        aria-label="修改当前帖子所属分类"
+                        aria-haspopup="menu"
+                        aria-expanded={categoryMenuOpen}
+                        title={`当前分类：${activeFolder?.name ?? '待整理'}（点击切换）`}
+                        onClick={() => {
+                          setReaderMoreOpen(false);
+                          setTypographyOpen(false);
+                          setCategoryMenuOpen((v) => !v);
+                        }}
                         className={cn(
-                          tocOpen && 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
+                          'inline-flex h-8 max-w-[170px] items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium transition-colors duration-120 cursor-pointer',
+                          categoryMenuOpen
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                            : 'border-[var(--border-strong)] bg-[var(--bg-control)] text-[var(--text-primary)] hover:border-[var(--accent)]/60 hover:bg-[var(--bg-control-hover)]',
                         )}
                       >
-                        <ListTree className="h-3.5 w-3.5" />
-                        目录
+                        <FolderIcon
+                          folderId={activeFolder?.id ?? activeBookmark.folderId}
+                          icon={activeFolder?.icon}
+                          className="h-4 w-4 shrink-0 text-[var(--accent-text)]"
+                        />
+                        <span className="truncate">{activeFolder?.name ?? '待整理'}</span>
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                      </button>
+
+                      <AnchoredMenu
+                        open={categoryMenuOpen}
+                        anchorRef={categoryBtnRef}
+                        align="start"
+                        offset={8}
+                        testId="reader-category-menu"
+                        ariaLabel="选择所属分类"
+                        repositionKey={`${sidebarOpen}-${focusMode}-${containerWidth}`}
+                        onClose={() => setCategoryMenuOpen(false)}
+                        className="w-56"
+                      >
+                        <div className="px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                          移动到分类
+                        </div>
+                        {folders.map((f) => {
+                          const isCurrent = f.id === activeBookmark.folderId;
+                          return (
+                            <button
+                              key={f.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={isCurrent}
+                              data-testid={`reader-category-option-${f.id}`}
+                              data-folder-id={f.id}
+                              onClick={() => {
+                                setCategoryMenuOpen(false);
+                                void handleChangeGroupFolder(activeGroup, f.id);
+                                categoryBtnRef.current?.focus();
+                              }}
+                              className={cn(
+                                'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors duration-120 cursor-pointer',
+                                isCurrent
+                                  ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]'
+                                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]',
+                              )}
+                            >
+                              <FolderIcon
+                                folderId={f.id}
+                                icon={f.icon}
+                                className={cn(
+                                  'h-4 w-4 shrink-0',
+                                  isCurrent
+                                    ? 'text-[var(--accent-text)]'
+                                    : 'text-[var(--text-muted)]',
+                                )}
+                              />
+                              <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                              {isCurrent && (
+                                <Check className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </AnchoredMenu>
+
+                      <div className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+
+                      <Button
+                        data-testid="reader-star-btn"
+                        data-starred={activeGroup.hasStarred ? 'true' : 'false'}
+                        aria-pressed={activeGroup.hasStarred}
+                        variant="ghost"
+                        size="icon"
+                        aria-label={activeGroup.hasStarred ? '取消星标' : '加星标'}
+                        title={activeGroup.hasStarred ? '取消星标 (S)' : '加入星标精选 (S)'}
+                        onClick={() => void handleToggleGroupStar(activeGroup)}
+                        className={cn(
+                          activeGroup.hasStarred &&
+                            'bg-[var(--warning-soft)] text-[var(--warning-text)] hover:bg-amber-500/20',
+                        )}
+                      >
+                        <Star
+                          className={cn(
+                            'h-4 w-4',
+                            activeGroup.hasStarred && 'fill-amber-400 text-amber-500',
+                          )}
+                        />
                       </Button>
+
+                      <Button
+                        data-testid="reader-read-btn"
+                        aria-pressed={!activeGroup.hasUnread}
+                        variant="ghost"
+                        size="icon"
+                        aria-label={!activeGroup.hasUnread ? '标为未读' : '标记已读'}
+                        title={!activeGroup.hasUnread ? '已读 · 点击改未读 (R)' : '标记已读 (R)'}
+                        onClick={() => void handleToggleGroupRead(activeGroup)}
+                        className={cn(
+                          !activeGroup.hasUnread && 'text-emerald-600 dark:text-emerald-400',
+                        )}
+                      >
+                        {!activeGroup.hasUnread ? (
+                          <CheckCircle2 className="h-4 w-4" />
+                        ) : (
+                          <Circle className="h-4 w-4" />
+                        )}
+                      </Button>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    ref={typographyBtnRef}
+                    data-testid="reader-typography-btn"
+                    variant={typographyOpen ? 'secondary' : 'ghost'}
+                    size="md"
+                    aria-label="排版偏好设置"
+                    aria-haspopup="dialog"
+                    aria-expanded={typographyOpen}
+                    title="调整字体、字号、行距、版心宽度与暖纸阅读主题"
+                    onClick={() => {
+                      setCategoryMenuOpen(false);
+                      setReaderMoreOpen(false);
+                      setTypographyOpen((v) => !v);
+                    }}
+                    className={cn(
+                      'px-2.5',
+                      typographyOpen && 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
                     )}
-                  </>
-                )}
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1.5">
-                {!isTrashView && pendingDeleteKeys.has(activeGroup.key) && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleCancelGroupDelete(activeGroup.key)}
-                    className="border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    撤销删除
+                    <span className="font-serif text-[13px] font-semibold">Aa</span>
+                    <span className="hidden xl:inline">排版</span>
                   </Button>
-                )}
 
-                <a
-                  href={activeBookmark.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="打开原帖 (O)"
-                  onClick={() => handleOpenOriginalPost(activeBookmark, activeGroup)}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-2xs transition-all duration-120 ease-out active:scale-[0.97] hover:bg-[var(--accent-hover)]"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  打开原帖
-                </a>
+                  <ReaderTypographyMenu
+                    open={typographyOpen}
+                    anchorRef={typographyBtnRef}
+                    prefs={settings.reader}
+                    repositionKey={`${sidebarOpen}-${focusMode}-${containerWidth}-${readerPaneWidth}`}
+                    onChange={handleReaderPrefsChange}
+                    onClose={() => setTypographyOpen(false)}
+                  />
 
-                {/* ⋯ 更多阅读操作菜单 */}
-                <div ref={readerMoreRef} className="relative">
+                  {hasToc && (
+                    <Button
+                      ref={tocBtnRef}
+                      data-testid="reader-toc-btn"
+                      variant={effectiveOutlineOpen ? 'secondary' : 'ghost'}
+                      size="md"
+                      aria-label="文章大纲"
+                      aria-pressed={effectiveOutlineOpen}
+                      title={
+                        outlineMode === 'docked' ? '展开或收起右侧停靠大纲' : '打开文章大纲抽屉'
+                      }
+                      onClick={handleToggleOutline}
+                      className={cn(
+                        effectiveOutlineOpen && 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
+                      )}
+                    >
+                      <ListTree className="h-4 w-4" />
+                      <span className="hidden xl:inline">大纲</span>
+                    </Button>
+                  )}
+
+                  {!focusMode && (
+                    <Button
+                      data-testid="reader-focus-btn"
+                      variant="ghost"
+                      size="icon"
+                      aria-label="进入专注模式"
+                      title="专注阅读模式 (F)"
+                      onClick={() => handleToggleFocusMode(true)}
+                    >
+                      <Maximize2 className="h-4 w-4" />
+                    </Button>
+                  )}
+
+                  <div className="mx-0.5 hidden h-4 w-px bg-[var(--border-subtle)] sm:block" />
+
+                  {!isTrashView && pendingDeleteKeys.has(activeGroup.key) && (
+                    <Button
+                      variant="outline"
+                      size="md"
+                      onClick={() => handleCancelGroupDelete(activeGroup.key)}
+                      className="border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      撤销删除
+                    </Button>
+                  )}
+
+                  <a
+                    href={activeBookmark.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="打开原帖 (O)"
+                    onClick={() => handleOpenOriginalPost(activeBookmark, activeGroup)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)] shadow-2xs transition-colors duration-120 ease-out active:scale-[0.98] hover:bg-[var(--accent-hover)] whitespace-nowrap"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                    打开原帖
+                  </a>
+
+                  {/* ⋯ 更多阅读操作菜单（右下锚定，边界自动翻转/平移，Esc 归还焦点） */}
                   <Button
+                    ref={readerMoreBtnRef}
                     data-testid="reader-more-btn"
                     variant="outline"
                     size="icon"
                     aria-label="更多阅读操作"
+                    aria-haspopup="menu"
                     aria-expanded={readerMoreOpen}
                     title="更多操作（显图切换、复制 Markdown、重新 AI 分类、删除）"
-                    onClick={() => setReaderMoreOpen((v) => !v)}
+                    onClick={() => {
+                      setCategoryMenuOpen(false);
+                      setTypographyOpen(false);
+                      setReaderMoreOpen((v) => !v);
+                    }}
                   >
                     <MoreHorizontal className="h-4 w-4" />
                   </Button>
 
-                  {readerMoreOpen && (
-                    <div
-                      data-testid="reader-more-menu"
-                      role="menu"
-                      className="absolute right-0 z-30 mt-1.5 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 text-xs shadow-xl"
+                  <AnchoredMenu
+                    open={readerMoreOpen}
+                    anchorRef={readerMoreBtnRef}
+                    align="end"
+                    offset={8}
+                    testId="reader-more-menu"
+                    ariaLabel="更多阅读操作"
+                    repositionKey={`${sidebarOpen}-${focusMode}-${containerWidth}`}
+                    onClose={() => setReaderMoreOpen(false)}
+                    className="w-56"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="toggle-images-btn"
+                      onClick={() => {
+                        void toggleShowImages();
+                        setReaderMoreOpen(false);
+                        readerMoreBtnRef.current?.focus();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] cursor-pointer"
                     >
+                      {settings.showSnapshotImages ? (
+                        <ImageOff className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                      ) : (
+                        <ImageIcon className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+                      )}
+                      <span>{settings.showSnapshotImages ? '切换为无图极速' : '恢复显示图片'}</span>
+                    </button>
+
+                    {snapshotMd && (
                       <button
                         type="button"
                         role="menuitem"
-                        data-testid="toggle-images-btn"
+                        data-testid="reader-copy-md-btn"
                         onClick={() => {
-                          void toggleShowImages();
+                          void handleCopyMarkdown();
                           setReaderMoreOpen(false);
+                          readerMoreBtnRef.current?.focus();
                         }}
-                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] cursor-pointer"
                       >
-                        <span className="flex items-center gap-2">
-                          {settings.showSnapshotImages ? (
-                            <ImageOff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                          ) : (
-                            <ImageIcon className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                          )}
-                          <span>
-                            {settings.showSnapshotImages ? '切换为无图极速' : '恢复显示图片'}
-                          </span>
-                        </span>
+                        {copiedMd ? (
+                          <Check className="h-4 w-4 shrink-0 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                        )}
+                        <span>{copiedMd ? '已复制 Markdown' : '复制离线 Markdown'}</span>
                       </button>
+                    )}
 
-                      {snapshotMd && (
+                    {!isTrashView && (
+                      <>
                         <button
                           type="button"
                           role="menuitem"
-                          data-testid="reader-copy-md-btn"
+                          data-testid="reader-reclassify-btn"
                           onClick={() => {
-                            void handleCopyMarkdown();
+                            void handleReclassifyGroup(activeGroup);
                             setReaderMoreOpen(false);
+                            readerMoreBtnRef.current?.focus();
                           }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] cursor-pointer"
                         >
-                          {copiedMd ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-500" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                          )}
-                          <span>{copiedMd ? '已复制 Markdown' : '复制离线 Markdown'}</span>
+                          <RefreshCw className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                          <span>
+                            {activeGroup.isMultiPost
+                              ? `重新 AI 分类 (${activeGroup.items.length} 楼)`
+                              : '重新 AI 分类'}
+                          </span>
                         </button>
-                      )}
 
-                      {!isTrashView && (
-                        <>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            data-testid="reader-reclassify-btn"
-                            onClick={() => {
-                              void handleReclassifyGroup(activeGroup);
-                              setReaderMoreOpen(false);
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                            <span>
-                              {activeGroup.isMultiPost
-                                ? `重新 AI 分类 (${activeGroup.items.length} 楼)`
-                                : '重新 AI 分类'}
-                            </span>
-                          </button>
+                        <div className="my-1 h-px bg-[var(--border-subtle)]" />
 
-                          <div className="my-1 h-px bg-[var(--border-subtle)]" />
-
-                          <button
-                            type="button"
-                            role="menuitem"
-                            data-testid="reader-trash-btn"
-                            onClick={() => {
-                              handleSoftDeleteGroup(activeGroup);
-                              setReaderMoreOpen(false);
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 transition-colors duration-120 hover:bg-rose-500/10 dark:text-rose-400 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>
-                              {activeGroup.isMultiPost
-                                ? `整帖移入回收站 (${activeGroup.items.length} 楼)`
-                                : '移入回收站'}
-                            </span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </header>
-
-            {/* 顶部 2px 精读进度条（纯 GPU scaleX，零布局回流） */}
-            <div className="h-[2px] w-full shrink-0 bg-transparent">
-              <div
-                data-testid="reader-progress-bar"
-                className="h-full w-full origin-left bg-[var(--accent)] transition-transform duration-75 ease-out"
-                style={{ transform: `scaleX(${readProgress})` }}
-              />
-            </div>
-
-            {/* 长文按需目录浮层（仅正文含 ≥3 个标题且用户展开时显示） */}
-            {hasToc && tocOpen && (
-              <aside
-                data-testid="reader-toc-panel"
-                aria-label="文章目录"
-                className="absolute top-14 right-6 z-20 max-h-[60vh] w-60 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 p-3 text-xs shadow-xl backdrop-blur"
-              >
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="font-semibold text-[var(--text-primary)]">
-                    目录 ({tocHeadings.length})
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="关闭目录"
-                    onClick={() => setTocOpen(false)}
-                    className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                <nav className="space-y-0.5">
-                  {tocHeadings.map((h) => (
-                    <button
-                      key={h.id}
-                      type="button"
-                      onClick={() => handleJumpToHeading(h.id)}
-                      style={{ paddingLeft: `${Math.max(0, h.level - 1) * 10 + 8}px` }}
-                      className="block w-full truncate rounded-md py-1 pr-2 text-left text-[11px] text-[var(--text-secondary)] transition-colors duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
-                      title={h.text}
-                    >
-                      {h.text}
-                    </button>
-                  ))}
-                </nav>
-              </aside>
-            )}
-
-            {/* 宽屏居中正文阅读容器（黄金行宽 46em） */}
-            <div
-              ref={readerScrollRef}
-              onScroll={handleReaderScroll}
-              data-testid="vault-reader-pane"
-              className="min-h-0 flex-1 overflow-y-auto"
-            >
-              <article className="mx-auto max-w-[46em] px-8 py-7">
-                {/* 标题与元信息 */}
-                <div className="space-y-3 border-b border-[var(--border-subtle)] pb-5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {activeGroup.isMultiPost ? (
-                      <Badge tone="teal">
-                        <Layers className="h-3 w-3" />
-                        已合并 {activeGroup.items.length} 个收藏楼层
-                      </Badge>
-                    ) : (
-                      activeBookmark.postNumber > 1 && (
-                        <Badge tone="indigo">第 #{activeBookmark.postNumber} 楼回复</Badge>
-                      )
-                    )}
-                    {activeBookmark.contentType !== 'other' && (
-                      <Badge tone="neutral">
-                        {CONTENT_TYPE_LABELS[activeBookmark.contentType]}
-                      </Badge>
-                    )}
-                    {activeBookmark.timeliness === 'time-sensitive' && (
-                      <Badge tone="amber">
-                        <Clock className="h-3 w-3" />
-                        限时内容
-                      </Badge>
-                    )}
-                    {activeGroup.hasDeletedAlive && (
-                      <Badge tone="rose">
-                        <AlertTriangle className="h-3 w-3" />
-                        原帖已 404（离线快照保护中）
-                      </Badge>
-                    )}
-                    {activeGroup.hasForbiddenAlive && <Badge tone="amber">原帖无权限访问</Badge>}
-                  </div>
-
-                  <h1 className="text-2xl font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
-                    {activeBookmark.title}
-                  </h1>
-
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
-                    <span>作者：@{activeBookmark.author}</span>
-                    {activeBookmark.discourseCategory && (
-                      <span>原板块：{activeBookmark.discourseCategory}</span>
-                    )}
-                    <span data-testid="reader-source">
-                      来源：{formatBookmarkSourcesSummary(activeGroup.items)}
-                    </span>
-                    {activeGroup.earliestPostCreatedAt && (
-                      <span
-                        data-testid="reader-post-created-at"
-                        title={new Date(activeGroup.earliestPostCreatedAt).toLocaleString('zh-CN')}
-                      >
-                        发帖于 {formatShortDate(activeGroup.earliestPostCreatedAt)}
-                      </span>
-                    )}
-                    <span>
-                      收藏于 {new Date(activeGroup.latestCreatedAt).toLocaleString('zh-CN')}
-                    </span>
-                    {(() => {
-                      const readerImportedAt =
-                        sortBy === 'importedAt' && sortOrder === 'asc'
-                          ? activeGroup.earliestImportedAt
-                          : activeGroup.latestImportedAt;
-                      if (readerImportedAt !== undefined) {
-                        return (
-                          <span
-                            data-testid="reader-imported-at"
-                            title={new Date(readerImportedAt).toLocaleString('zh-CN')}
-                          >
-                            导入于 {new Date(readerImportedAt).toLocaleString('zh-CN')}
-                          </span>
-                        );
-                      }
-                      if (activeGroup.items.some((floor) => hasNativeSource(floor.source))) {
-                        return <span data-testid="reader-imported-at">导入时间：未知</span>;
-                      }
-                      return null;
-                    })()}
-                    {activeGroup.hasSnapshot && (
-                      <span>
-                        快照 {formatBytes(activeGroup.totalSnapshotBytes)} · 约 {estimatedMinutes}{' '}
-                        分钟阅读
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* 同帖跨分类温和提示：帮助一键将历史拆散在多分类的同帖楼层归拢 */}
-                {otherFolderSiblings.length > 0 && selectedFolderId && (
-                  <div
-                    data-testid="reader-cross-folder-banner"
-                    className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200/80 bg-teal-50/70 px-3.5 py-2 text-xs text-teal-900 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200"
-                  >
-                    <span>
-                      该帖另有 <strong>{otherFolderSiblings.length}</strong>{' '}
-                      个收藏楼层位于其他分类（
-                      {Array.from(
-                        new Set(
-                          otherFolderSiblings.map(
-                            (b) => foldersMap.get(b.folderId)?.name ?? '待整理',
-                          ),
-                        ),
-                      ).join('、')}
-                      ）
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Button
-                        data-testid="unify-topic-folder-btn"
-                        variant="primary"
-                        size="xs"
-                        onClick={() =>
-                          void handleUnifyTopicToFolder(activeGroup.topicId, selectedFolderId)
-                        }
-                      >
-                        全部归入当前分类
-                      </Button>
-                      <Button
-                        data-testid="view-all-topic-floors-btn"
-                        variant="outline"
-                        size="xs"
-                        onClick={() => {
-                          setSelectedFolderId(null);
-                          setSmartView('all');
-                          setSelectedId(activeBookmark.id);
-                        }}
-                      >
-                        查看全部楼层
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {/* AI 摘要、待审核提示、外链与标签编辑卡片 */}
-                <div className="my-5 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
-                  {activeBookmark.aiStatus === 'review' && activeBookmark.aiSuggestion && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-500/15 dark:text-amber-200">
-                      <span>
-                        AI 建议归入「{activeBookmark.aiSuggestion.folderName}」
-                        {activeBookmark.aiSuggestion.isNewFolder ? '（新分类）' : ''} · 置信度{' '}
-                        {Math.round(activeBookmark.aiSuggestion.confidence * 100)}%
-                        {activeBookmark.aiSuggestion.summary && (
-                          <span className="mt-1 block">
-                            待审核摘要 · {activeBookmark.aiSuggestion.summary}
-                          </span>
-                        )}
-                      </span>
-                      <Button
-                        variant="primary"
-                        size="xs"
-                        onClick={() => void handleApproveInlineSuggestion(activeBookmark)}
-                      >
-                        直接采纳建议
-                      </Button>
-                    </div>
-                  )}
-
-                  {activeBookmark.summary && (
-                    <div className="flex items-start gap-2">
-                      <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
-                      <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-200">
-                        <strong className="mr-2 text-xs text-teal-600 dark:text-teal-400">
-                          AI 摘要
-                        </strong>
-                        {activeBookmark.summary}
-                      </p>
-                    </div>
-                  )}
-
-                  <LegacySummary bookmark={activeBookmark} />
-
-                  {/* 个人标签管理 */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Tag className="h-3.5 w-3.5 text-slate-400" />
-                    {activeGroup.mergedTags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 text-xs text-slate-700 shadow-2xs ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700"
-                      >
-                        #{tag}
                         <button
                           type="button"
-                          aria-label={`移除标签 ${tag}`}
-                          onClick={() => void handleRemoveGroupTag(activeGroup, tag)}
-                          className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    ))}
-
-                    {addingTag ? (
-                      <div className="inline-flex items-center gap-1">
-                        <Input
-                          autoFocus
-                          value={newTagText}
-                          onChange={(e) => setNewTagText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') void handleAddTag(activeBookmark);
-                            if (e.key === 'Escape') setAddingTag(false);
-                          }}
-                          placeholder="输入标签回车"
-                          className="h-6 w-28 text-xs"
-                        />
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setAddingTag(true)}
-                        className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-slate-300 px-2 py-0.5 text-[11px] text-slate-500 hover:border-teal-600 hover:text-teal-700 dark:border-slate-700 cursor-pointer"
-                      >
-                        <Plus className="h-3 w-3" />
-                        加标签
-                      </button>
-                    )}
-                  </div>
-
-                  {/* 可折叠区：原帖标签、提取外链与个人批注（默认折叠，点击展开，保持精读首屏清爽） */}
-                  {(() => {
-                    const promotable = getPromotableDiscourseTags({
-                      tags: activeGroup.mergedTags,
-                      discourseTags: activeGroup.mergedDiscourseTags,
-                    });
-                    const linkCount = activeGroup.mergedExtractedLinks.length;
-                    const trimmedNote = noteDraft.trim();
-                    const hasOnlyNote = promotable.length === 0 && linkCount === 0;
-
-                    return (
-                      <div className="border-t border-[var(--border-subtle)] pt-2">
-                        <button
-                          type="button"
-                          data-testid="reader-meta-toggle"
-                          aria-expanded={metaDetailsExpanded}
+                          role="menuitem"
+                          data-testid="reader-trash-btn"
                           onClick={() => {
-                            const next = !metaDetailsExpanded;
-                            setMetaDetailsExpanded(next);
-                            if (next && hasOnlyNote) {
-                              setNoteExpanded(true);
-                            }
+                            handleSoftDeleteGroup(activeGroup);
+                            setReaderMoreOpen(false);
+                            readerMoreBtnRef.current?.focus();
                           }}
-                          className="flex w-full items-center justify-between gap-2 rounded-md py-0.5 text-[11px] text-[var(--text-muted)] transition-colors duration-120 hover:text-[var(--text-primary)] cursor-pointer"
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--danger-text)] transition-colors duration-120 hover:bg-[var(--danger-soft)] cursor-pointer"
                         >
-                          <span className="flex min-w-0 items-center gap-2 truncate">
-                            {promotable.length > 0 && (
-                              <span className="shrink-0">原帖标签 {promotable.length}</span>
-                            )}
-                            {linkCount > 0 && (
-                              <span className="shrink-0">提取外链 {linkCount}</span>
-                            )}
-                            {trimmedNote ? (
-                              <span className="inline-flex min-w-0 items-center gap-1 truncate text-[var(--accent-text)]">
-                                <StickyNote className="h-3 w-3 shrink-0" />
-                                <span className="truncate">批注：{trimmedNote}</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex shrink-0 items-center gap-1">
-                                <StickyNote className="h-3 w-3 shrink-0 opacity-70" />
-                                个人批注
-                              </span>
-                            )}
-                          </span>
-                          <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium">
-                            {metaDetailsExpanded ? (
-                              <>
-                                收起
-                                <ChevronUp className="h-3.5 w-3.5" />
-                              </>
-                            ) : (
-                              <>
-                                展开
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              </>
-                            )}
+                          <Trash2 className="h-4 w-4 shrink-0" />
+                          <span>
+                            {activeGroup.isMultiPost
+                              ? `整帖移入回收站 (${activeGroup.items.length} 楼)`
+                              : '移入回收站'}
                           </span>
                         </button>
+                      </>
+                    )}
+                  </AnchoredMenu>
+                </div>
+              </header>
 
-                        {metaDetailsExpanded && (
-                          <div
-                            data-testid="reader-meta-details"
-                            className="mt-2.5 space-y-2.5 border-t border-[var(--border-subtle)]/70 pt-2.5"
-                          >
-                            {/* 原帖辅助标签（点击一键转为个人标签） */}
-                            {promotable.length > 0 && (
-                              <div
-                                data-testid="reader-discourse-tags"
-                                className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400"
-                              >
-                                <span>原帖标签：</span>
-                                {promotable.map((tag) => (
-                                  <button
-                                    key={`promote-${tag}`}
-                                    type="button"
-                                    data-testid="promote-discourse-tag"
-                                    title="点击转为个人标签（自动大小写归一化）"
-                                    onClick={() =>
-                                      void handlePromoteDiscourseTag(activeBookmark, tag)
-                                    }
-                                    className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-slate-300 bg-white/70 px-1.5 py-0.5 text-[11px] text-slate-500 transition hover:border-teal-500 hover:bg-teal-50 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
-                                  >
-                                    <Plus className="h-2.5 w-2.5" />#{tag}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
+              {/* 顶部 2px 精读进度条（纯 GPU scaleX，零布局回流） */}
+              <div className="h-[2px] w-full shrink-0 bg-transparent">
+                <div
+                  data-testid="reader-progress-bar"
+                  className="h-full w-full origin-left bg-[var(--accent-text)] transition-transform duration-75 ease-out"
+                  style={{ transform: `scaleX(${readProgress})` }}
+                />
+              </div>
 
-                            {/* 提取的高价值外链 */}
-                            {linkCount > 0 && (
-                              <div className="flex flex-wrap gap-2">
-                                {activeGroup.mergedExtractedLinks.map((link) => (
-                                  <a
-                                    key={link.url}
-                                    href={link.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-teal-700 hover:border-teal-500 dark:border-slate-700 dark:bg-slate-900 dark:text-teal-400"
-                                  >
-                                    <Link2 className="h-3.5 w-3.5" />
-                                    <span>{link.label}</span>
-                                  </a>
-                                ))}
-                              </div>
-                            )}
-
-                            {/* 个人批注 / 心得备注 */}
-                            <div
-                              className={cn(
-                                (promotable.length > 0 || linkCount > 0) &&
-                                  'border-t border-[var(--border-subtle)]/70 pt-2.5',
-                              )}
-                            >
-                              {!noteExpanded && !trimmedNote ? (
-                                <button
-                                  type="button"
-                                  data-testid="reader-add-note-btn"
-                                  onClick={() => setNoteExpanded(true)}
-                                  className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] transition-colors duration-120 hover:text-[var(--accent-text)] cursor-pointer"
-                                >
-                                  <StickyNote className="h-3.5 w-3.5" />
-                                  <span>
-                                    添加个人批注（记录收藏原因、实操备忘，支持搜索与导出）…
-                                  </span>
-                                </button>
-                              ) : (
-                                <div className="space-y-1.5">
-                                  <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-                                      <StickyNote className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                                      个人批注
-                                    </span>
-                                    <div className="flex items-center gap-2">
-                                      {noteSaveState === 'saving' && <span>保存中…</span>}
-                                      {noteSaveState === 'saved' && (
-                                        <span className="text-emerald-600 dark:text-emerald-400">
-                                          已保存
-                                        </span>
-                                      )}
-                                      {!trimmedNote && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setNoteExpanded(false)}
-                                          className="hover:text-[var(--text-primary)] cursor-pointer"
-                                        >
-                                          收起
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <textarea
-                                    data-testid="reader-note-input"
-                                    aria-label="个人批注"
-                                    rows={2}
-                                    value={noteDraft}
-                                    onChange={(e) =>
-                                      handleNoteChange(activeBookmark.id, e.target.value)
-                                    }
-                                    onBlur={() => {
-                                      if (noteDirtyRef.current) {
-                                        void persistNoteNow(activeBookmark.id, noteDraft);
-                                      }
-                                    }}
-                                    placeholder="记下收藏原因、配置修改点或避坑备忘…"
-                                    className="w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          </div>
+              {/* 正文滚动容器 + 右侧分级大纲（阅读区 >=960px 停靠，否则覆盖抽屉） */}
+              <div className="relative flex min-h-0 flex-1 overflow-hidden">
+                <div
+                  ref={readerScrollRef}
+                  onScroll={handleReaderScroll}
+                  data-testid="vault-reader-pane"
+                  className="min-h-0 flex-1 overflow-y-auto"
+                >
+                  <article
+                    data-testid="reader-article"
+                    data-reader-width={String(settings.reader.contentWidth)}
+                    style={articleStyle}
+                    className="mx-auto w-full px-6 py-7 sm:px-8"
+                  >
+                    {/* 标题与元信息 */}
+                    <div className="space-y-3 border-b border-[var(--border-subtle)] pb-5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {activeGroup.isMultiPost ? (
+                          <Badge tone="teal">
+                            <Layers className="h-3 w-3" />
+                            已合并 {activeGroup.items.length} 个收藏楼层
+                          </Badge>
+                        ) : (
+                          activeBookmark.postNumber > 1 && (
+                            <Badge tone="indigo">第 #{activeBookmark.postNumber} 楼回复</Badge>
+                          )
+                        )}
+                        {activeBookmark.contentType !== 'other' && (
+                          <Badge tone="neutral">
+                            {CONTENT_TYPE_LABELS[activeBookmark.contentType]}
+                          </Badge>
+                        )}
+                        {activeBookmark.timeliness === 'time-sensitive' && (
+                          <Badge tone="amber">
+                            <Clock className="h-3 w-3" />
+                            限时内容
+                          </Badge>
+                        )}
+                        {activeGroup.hasDeletedAlive && (
+                          <Badge tone="rose">
+                            <AlertTriangle className="h-3 w-3" />
+                            原帖已 404（离线快照保护中）
+                          </Badge>
+                        )}
+                        {activeGroup.hasForbiddenAlive && (
+                          <Badge tone="amber">原帖无权限访问</Badge>
                         )}
                       </div>
-                    );
-                  })()}
+
+                      <h1 className="text-2xl font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
+                        {activeBookmark.title}
+                      </h1>
+
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
+                        <span>作者：@{activeBookmark.author}</span>
+                        {activeBookmark.discourseCategory && (
+                          <span>原板块：{activeBookmark.discourseCategory}</span>
+                        )}
+                        <span data-testid="reader-source">
+                          来源：{formatBookmarkSourcesSummary(activeGroup.items)}
+                        </span>
+                        {activeGroup.earliestPostCreatedAt && (
+                          <span
+                            data-testid="reader-post-created-at"
+                            title={new Date(activeGroup.earliestPostCreatedAt).toLocaleString(
+                              'zh-CN',
+                            )}
+                          >
+                            发帖于 {formatShortDate(activeGroup.earliestPostCreatedAt)}
+                          </span>
+                        )}
+                        <span>
+                          收藏于 {new Date(activeGroup.latestCreatedAt).toLocaleString('zh-CN')}
+                        </span>
+                        {(() => {
+                          const readerImportedAt =
+                            sortBy === 'importedAt' && sortOrder === 'asc'
+                              ? activeGroup.earliestImportedAt
+                              : activeGroup.latestImportedAt;
+                          if (readerImportedAt !== undefined) {
+                            return (
+                              <span
+                                data-testid="reader-imported-at"
+                                title={new Date(readerImportedAt).toLocaleString('zh-CN')}
+                              >
+                                导入于 {new Date(readerImportedAt).toLocaleString('zh-CN')}
+                              </span>
+                            );
+                          }
+                          if (activeGroup.items.some((floor) => hasNativeSource(floor.source))) {
+                            return <span data-testid="reader-imported-at">导入时间：未知</span>;
+                          }
+                          return null;
+                        })()}
+                        {activeGroup.hasSnapshot && (
+                          <span>
+                            快照 {formatBytes(activeGroup.totalSnapshotBytes)} · 约{' '}
+                            {estimatedMinutes} 分钟阅读
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="reader-time-details-btn"
+                          aria-expanded={timeDetailsExpanded}
+                          onClick={() => setTimeDetailsExpanded((v) => !v)}
+                          className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium text-[var(--accent-text)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                        >
+                          <span>时间与快照详情</span>
+                          {timeDetailsExpanded ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                        </button>
+                      </div>
+
+                      {timeDetailsExpanded && (
+                        <dl
+                          data-testid="reader-time-details"
+                          className="grid grid-cols-1 gap-x-6 gap-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[11.5px] text-[var(--text-secondary)] sm:grid-cols-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <dt className="text-[var(--text-muted)]">收藏时间</dt>
+                            <dd className="tabular-nums">
+                              {new Date(activeGroup.latestCreatedAt).toLocaleString('zh-CN')}
+                            </dd>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <dt className="text-[var(--text-muted)]">首次导入</dt>
+                            <dd className="tabular-nums">
+                              {activeGroup.earliestImportedAt !== undefined
+                                ? new Date(activeGroup.earliestImportedAt).toLocaleString('zh-CN')
+                                : activeGroup.items.some((f) => hasNativeSource(f.source))
+                                  ? '未知'
+                                  : '手动收藏'}
+                            </dd>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <dt className="text-[var(--text-muted)]">发帖时间</dt>
+                            <dd className="tabular-nums">
+                              {activeGroup.earliestPostCreatedAt
+                                ? new Date(activeGroup.earliestPostCreatedAt).toLocaleString(
+                                    'zh-CN',
+                                  )
+                                : '未知'}
+                            </dd>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <dt className="text-[var(--text-muted)]">最近更新</dt>
+                            <dd className="tabular-nums">
+                              {new Date(activeGroup.latestUpdatedAt).toLocaleString('zh-CN')}
+                            </dd>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <dt className="text-[var(--text-muted)]">数据来源</dt>
+                            <dd className="truncate">
+                              {formatBookmarkSourcesSummary(activeGroup.items)}
+                            </dd>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <dt className="text-[var(--text-muted)]">离线快照</dt>
+                            <dd className="tabular-nums">
+                              {activeGroup.hasSnapshot
+                                ? `${formatBytes(activeGroup.totalSnapshotBytes)} · 约 ${snapshotMd.length} 字`
+                                : '暂无正文快照'}
+                            </dd>
+                          </div>
+                        </dl>
+                      )}
+                    </div>
+
+                    {/* 同帖跨分类温和提示：帮助一键将历史拆散在多分类的同帖楼层归拢 */}
+                    {otherFolderSiblings.length > 0 && selectedFolderId && (
+                      <div
+                        data-testid="reader-cross-folder-banner"
+                        className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200/80 bg-teal-50/70 px-3.5 py-2 text-xs text-teal-900 dark:border-teal-500/30 dark:bg-teal-500/10 dark:text-teal-200"
+                      >
+                        <span>
+                          该帖另有 <strong>{otherFolderSiblings.length}</strong>{' '}
+                          个收藏楼层位于其他分类（
+                          {Array.from(
+                            new Set(
+                              otherFolderSiblings.map(
+                                (b) => foldersMap.get(b.folderId)?.name ?? '待整理',
+                              ),
+                            ),
+                          ).join('、')}
+                          ）
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            data-testid="unify-topic-folder-btn"
+                            variant="primary"
+                            size="xs"
+                            onClick={() =>
+                              void handleUnifyTopicToFolder(activeGroup.topicId, selectedFolderId)
+                            }
+                          >
+                            全部归入当前分类
+                          </Button>
+                          <Button
+                            data-testid="view-all-topic-floors-btn"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => {
+                              setSelectedFolderId(null);
+                              setSmartView('all');
+                              setSelectedId(activeBookmark.id);
+                            }}
+                          >
+                            查看全部楼层
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* AI 摘要、待审核提示、外链与标签编辑卡片 */}
+                    <div className="my-5 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+                      {activeBookmark.aiStatus === 'review' && activeBookmark.aiSuggestion && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-500/15 dark:text-amber-200">
+                          <span>
+                            AI 建议归入「{activeBookmark.aiSuggestion.folderName}」
+                            {activeBookmark.aiSuggestion.isNewFolder ? '（新分类）' : ''} · 置信度{' '}
+                            {Math.round(activeBookmark.aiSuggestion.confidence * 100)}%
+                            {activeBookmark.aiSuggestion.summary && (
+                              <span className="mt-1 block">
+                                待审核摘要 · {activeBookmark.aiSuggestion.summary}
+                              </span>
+                            )}
+                          </span>
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            onClick={() => void handleApproveInlineSuggestion(activeBookmark)}
+                          >
+                            直接采纳建议
+                          </Button>
+                        </div>
+                      )}
+
+                      {activeBookmark.summary && (
+                        <div
+                          data-testid="reader-ai-summary"
+                          data-open={summaryExpanded ? 'true' : 'false'}
+                        >
+                          <button
+                            type="button"
+                            data-testid="reader-ai-summary-toggle"
+                            aria-expanded={summaryExpanded}
+                            onClick={() => {
+                              summaryManualToggleRef.current = true;
+                              setSummaryExpanded((v) => !v);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 text-left cursor-pointer select-none"
+                          >
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-text)] whitespace-nowrap shrink-0">
+                              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                              <span>AI 摘要</span>
+                            </span>
+                            <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                              {summaryExpanded ? (
+                                <>
+                                  收起
+                                  <ChevronUp className="h-3.5 w-3.5" />
+                                </>
+                              ) : (
+                                <>
+                                  展开
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                </>
+                              )}
+                            </span>
+                          </button>
+                          {summaryExpanded && (
+                            <p className="mt-2 text-[14px] leading-relaxed text-[var(--text-secondary)]">
+                              {activeBookmark.summary}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      <LegacySummary bookmark={activeBookmark} />
+
+                      {/* 个人标签管理 */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Tag className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        {activeGroup.mergedTags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-surface)] px-2 py-0.5 text-xs text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)]"
+                          >
+                            #{tag}
+                            <button
+                              type="button"
+                              aria-label={`移除标签 ${tag}`}
+                              onClick={() => void handleRemoveGroupTag(activeGroup, tag)}
+                              className="text-[var(--text-muted)] hover:text-[var(--danger-text)] cursor-pointer"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+
+                        {addingTag ? (
+                          <div className="inline-flex items-center gap-1">
+                            <Input
+                              autoFocus
+                              value={newTagText}
+                              onChange={(e) => setNewTagText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void handleAddTag(activeBookmark);
+                                if (e.key === 'Escape') setAddingTag(false);
+                              }}
+                              placeholder="输入标签回车"
+                              className="h-6 w-28 text-xs"
+                            />
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setAddingTag(true)}
+                            className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-[var(--border-strong)] px-2 py-0.5 text-[11px] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
+                          >
+                            <Plus className="h-3 w-3" />
+                            加标签
+                          </button>
+                        )}
+                      </div>
+
+                      {/* 可折叠区：原帖标签、提取外链与个人批注（默认折叠，点击展开，保持精读首屏清爽） */}
+                      {(() => {
+                        const promotable = getPromotableDiscourseTags({
+                          tags: activeGroup.mergedTags,
+                          discourseTags: activeGroup.mergedDiscourseTags,
+                        });
+                        const linkCount = activeGroup.mergedExtractedLinks.length;
+                        const trimmedNote = noteDraft.trim();
+                        const hasOnlyNote = promotable.length === 0 && linkCount === 0;
+
+                        return (
+                          <div className="border-t border-[var(--border-subtle)] pt-2">
+                            <button
+                              type="button"
+                              data-testid="reader-meta-toggle"
+                              aria-expanded={metaDetailsExpanded}
+                              onClick={() => {
+                                const next = !metaDetailsExpanded;
+                                setMetaDetailsExpanded(next);
+                                if (next && hasOnlyNote) {
+                                  setNoteExpanded(true);
+                                }
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-md py-0.5 text-[11px] text-[var(--text-muted)] transition-colors duration-120 hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              <span className="flex min-w-0 items-center gap-2 truncate">
+                                {promotable.length > 0 && (
+                                  <span className="shrink-0">原帖标签 {promotable.length}</span>
+                                )}
+                                {linkCount > 0 && (
+                                  <span className="shrink-0">提取外链 {linkCount}</span>
+                                )}
+                                {trimmedNote ? (
+                                  <span className="inline-flex min-w-0 items-center gap-1 truncate text-[var(--accent-text)]">
+                                    <StickyNote className="h-3 w-3 shrink-0" />
+                                    <span className="truncate">批注：{trimmedNote}</span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex shrink-0 items-center gap-1">
+                                    <StickyNote className="h-3 w-3 shrink-0 opacity-70" />
+                                    个人批注
+                                  </span>
+                                )}
+                              </span>
+                              <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium">
+                                {metaDetailsExpanded ? (
+                                  <>
+                                    收起
+                                    <ChevronUp className="h-3.5 w-3.5" />
+                                  </>
+                                ) : (
+                                  <>
+                                    展开
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  </>
+                                )}
+                              </span>
+                            </button>
+
+                            {metaDetailsExpanded && (
+                              <div
+                                data-testid="reader-meta-details"
+                                className="mt-2.5 space-y-2.5 border-t border-[var(--border-subtle)]/70 pt-2.5"
+                              >
+                                {/* 原帖辅助标签（点击一键转为个人标签） */}
+                                {promotable.length > 0 && (
+                                  <div
+                                    data-testid="reader-discourse-tags"
+                                    className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400"
+                                  >
+                                    <span>原帖标签：</span>
+                                    {promotable.map((tag) => (
+                                      <button
+                                        key={`promote-${tag}`}
+                                        type="button"
+                                        data-testid="promote-discourse-tag"
+                                        title="点击转为个人标签（自动大小写归一化）"
+                                        onClick={() =>
+                                          void handlePromoteDiscourseTag(activeBookmark, tag)
+                                        }
+                                        className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-slate-300 bg-white/70 px-1.5 py-0.5 text-[11px] text-slate-500 transition hover:border-teal-500 hover:bg-teal-50 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+                                      >
+                                        <Plus className="h-2.5 w-2.5" />#{tag}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* 提取的高价值外链 */}
+                                {linkCount > 0 && (
+                                  <div className="flex flex-wrap gap-2">
+                                    {activeGroup.mergedExtractedLinks.map((link) => (
+                                      <a
+                                        key={link.url}
+                                        href={link.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-teal-700 hover:border-teal-500 dark:border-slate-700 dark:bg-slate-900 dark:text-teal-400"
+                                      >
+                                        <Link2 className="h-3.5 w-3.5" />
+                                        <span>{link.label}</span>
+                                      </a>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* 个人批注 / 心得备注 */}
+                                <div
+                                  className={cn(
+                                    (promotable.length > 0 || linkCount > 0) &&
+                                      'border-t border-[var(--border-subtle)]/70 pt-2.5',
+                                  )}
+                                >
+                                  {!noteExpanded && !trimmedNote ? (
+                                    <button
+                                      type="button"
+                                      data-testid="reader-add-note-btn"
+                                      onClick={() => setNoteExpanded(true)}
+                                      className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] transition-colors duration-120 hover:text-[var(--accent-text)] cursor-pointer"
+                                    >
+                                      <StickyNote className="h-3.5 w-3.5" />
+                                      <span>
+                                        添加个人批注（记录收藏原因、实操备忘，支持搜索与导出）…
+                                      </span>
+                                    </button>
+                                  ) : (
+                                    <div className="space-y-1.5">
+                                      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                                        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                                          <StickyNote className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                                          个人批注
+                                        </span>
+                                        <div className="flex items-center gap-2">
+                                          {noteSaveState === 'saving' && <span>保存中…</span>}
+                                          {noteSaveState === 'saved' && (
+                                            <span className="text-emerald-600 dark:text-emerald-400">
+                                              已保存
+                                            </span>
+                                          )}
+                                          {!trimmedNote && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setNoteExpanded(false)}
+                                              className="hover:text-[var(--text-primary)] cursor-pointer"
+                                            >
+                                              收起
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                      <textarea
+                                        data-testid="reader-note-input"
+                                        aria-label="个人批注"
+                                        rows={2}
+                                        value={noteDraft}
+                                        onChange={(e) =>
+                                          handleNoteChange(activeBookmark.id, e.target.value)
+                                        }
+                                        onBlur={() => {
+                                          if (noteDirtyRef.current) {
+                                            void persistNoteNow(activeBookmark.id, noteDraft);
+                                          }
+                                        }}
+                                        placeholder="记下收藏原因、配置修改点或避坑备忘…"
+                                        className="w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+
+                    {/* 离线正文快照主体（多楼层启用连读与楼层快速跳转，单楼层保持原汁精读） */}
+                    <section className="pt-2">
+                      {activeGroup.isMultiPost ? (
+                        <MultiFloorReader
+                          items={activeGroup.items}
+                          primaryId={activeBookmark.id}
+                          primarySummary={activeBookmark.summary}
+                          snapshotsById={groupSnapshots}
+                          loading={snapshotLoading}
+                          hideImages={!settings.showSnapshotImages}
+                          isTrashView={isTrashView}
+                          matchedIds={searchMatchedIds}
+                          onToggleFloorStar={handleToggleStar}
+                          onDeleteFloor={handleDeleteSingleFloor}
+                          onApproveFloorSuggestion={handleApproveInlineSuggestion}
+                          onReclassifyFloor={handleReclassify}
+                          onSaveFloorNote={handleSaveFloorNote}
+                          onOpenFloorOriginal={(floor) => handleOpenOriginalPost(floor)}
+                          onJumpFloor={handleJumpToFloor}
+                          onOpenRecovery={() => openSettingsModal('import')}
+                        />
+                      ) : snapshotLoading ? (
+                        <SnapshotSkeleton />
+                      ) : snapshotMd ? (
+                        <MarkdownRenderer
+                          markdown={snapshotMd}
+                          idPrefix="single"
+                          hideImages={!settings.showSnapshotImages}
+                        />
+                      ) : (
+                        <ReadingFallback
+                          bookmark={activeBookmark}
+                          onOpenRecovery={() => openSettingsModal('import')}
+                        />
+                      )}
+                    </section>
+                  </article>
                 </div>
 
-                {/* 离线正文快照主体（多楼层启用连读与楼层快速跳转，单楼层保持原汁精读） */}
-                <section className="pt-2">
-                  {activeGroup.isMultiPost ? (
-                    <MultiFloorReader
-                      items={activeGroup.items}
-                      primaryId={activeBookmark.id}
-                      primarySummary={activeBookmark.summary}
-                      snapshotsById={groupSnapshots}
-                      loading={snapshotLoading}
-                      hideImages={!settings.showSnapshotImages}
-                      isTrashView={isTrashView}
-                      matchedIds={searchMatchedIds}
-                      onToggleFloorStar={handleToggleStar}
-                      onDeleteFloor={handleDeleteSingleFloor}
-                      onApproveFloorSuggestion={handleApproveInlineSuggestion}
-                      onReclassifyFloor={handleReclassify}
-                      onSaveFloorNote={handleSaveFloorNote}
-                      onOpenFloorOriginal={(floor) => handleOpenOriginalPost(floor)}
-                      onJumpFloor={handleJumpToFloor}
-                    />
-                  ) : snapshotLoading ? (
-                    <SnapshotSkeleton />
-                  ) : snapshotMd ? (
-                    <MarkdownRenderer
-                      markdown={snapshotMd}
-                      hideImages={!settings.showSnapshotImages}
-                    />
-                  ) : (
-                    <ReadingFallback bookmark={activeBookmark} />
-                  )}
-                </section>
-              </article>
-            </div>
-          </>
-        )}
-      </main>
+                <ReaderOutline
+                  open={effectiveOutlineOpen}
+                  mode={outlineMode}
+                  entries={outlineEntries}
+                  activeId={activeHeadingId}
+                  triggerRef={tocBtnRef}
+                  onJump={handleJumpToHeading}
+                  onScrollTop={handleScrollReaderTop}
+                  onClose={handleCloseOutline}
+                />
+              </div>
+            </>
+          )}
+        </main>
+      )}
 
       {/* 右下角统一悬浮轻 Toast（不挤动阅读区布局，与帖内提示同源） */}
       {notice && (
@@ -3567,7 +5987,7 @@ export function VaultFullPageApp() {
                 type="button"
                 data-testid="vault-undo-bulk-delete"
                 onClick={() => void handleUndoBulkDelete(notice.undoRestoreIds!)}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/10 px-2 py-1 text-xs font-medium text-teal-300 transition-colors duration-120 hover:bg-white/20 cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-control)] px-2 py-1 text-xs font-medium text-[var(--accent-text)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
                 撤销 ({notice.undoRestoreIds.length})
@@ -3586,26 +6006,46 @@ export function VaultFullPageApp() {
         onSelectBookmark={(b) => {
           pendingScrollFloorIdRef.current = b.id;
           setSelectedId(b.id);
+          if (isNarrowLayout) {
+            savedListScrollTopRef.current = listParentRef.current?.scrollTop ?? 0;
+            setNarrowPane('reader');
+          }
         }}
         onSelectFolder={(folderId) => {
           setSelectedFolderId(folderId);
           setSessionReadIds(new Set());
           exitBulkMode();
+          if (isNarrowLayout) {
+            savedListScrollTopRef.current = 0;
+            setNarrowPane('list');
+          }
         }}
         onOpenStarredView={() => {
           setSelectedFolderId(null);
           setSmartView('starred');
           exitBulkMode();
+          if (isNarrowLayout) {
+            savedListScrollTopRef.current = 0;
+            setNarrowPane('list');
+          }
         }}
         onOpenUnreadView={() => {
           setSelectedFolderId(null);
           setSmartView('unread');
           exitBulkMode();
+          if (isNarrowLayout) {
+            savedListScrollTopRef.current = 0;
+            setNarrowPane('list');
+          }
         }}
         onOpenTrashView={() => {
           setSelectedFolderId(null);
           setSmartView('trash');
           exitBulkMode();
+          if (isNarrowLayout) {
+            savedListScrollTopRef.current = 0;
+            setNarrowPane('list');
+          }
         }}
         onOpenFolderManager={() => openSettingsModal('folders')}
         onOpenTagManager={() => openSettingsModal('tags')}

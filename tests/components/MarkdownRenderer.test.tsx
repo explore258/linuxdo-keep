@@ -75,4 +75,91 @@ describe('MarkdownRenderer 图片增强渲染与灯箱组件', () => {
     expect(container.querySelector('#md-heading-1')).toHaveTextContent('二级 配置 步骤');
     expect(container.querySelector('#md-heading-2')).toHaveTextContent('三级 参考文档');
   });
+
+  it('T04 渲染回归：带方括号标题链接、论坛装饰锚点、嵌套引用、连续短行、有序/无序列表、长表格与空 alt 图片', () => {
+    const md = [
+      '## [#p-12-intro](#p-12-intro) 环境说明',
+      '',
+      '### [](https://linux.do/t/topic/123#step-1) 第一步：查看 [【教程】[2026] Docker 部署](https://example.com/docker) 与 [[置顶] 工具清单](https://example.com/tools)',
+      '',
+      '第一段独立内容。',
+      '',
+      'idea → winc',
+      'Navicat → dbx',
+      'vscode → cursor',
+      '',
+      '1. 准备配置',
+      '2. 启动容器',
+      '',
+      '- 检查日志',
+      '- 核对端口',
+      '',
+      '> 外层引用说明',
+      '>> 内层嵌套引用内容',
+      '',
+      '| 工具 | 替代方案 | 说明 | 链接 |',
+      '| --- | --- | --- | --- |',
+      '| IDEA | WinC | 轻量编辑器，启动更快且内存占用更低 | [官网](https://example.com/winc) |',
+      '',
+      '![](https://example.com/empty-alt.png)',
+    ].join('\n');
+
+    const headings = extractMarkdownHeadings(md, 'floor-1');
+    expect(headings).toEqual([
+      { id: 'floor-1-md-heading-0', level: 2, text: '环境说明' },
+      {
+        id: 'floor-1-md-heading-1',
+        level: 3,
+        text: '第一步：查看 【教程】[2026] Docker 部署 与 [置顶] 工具清单',
+      },
+    ]);
+
+    const { container } = render(<MarkdownRenderer markdown={md} idPrefix="floor-1" />);
+
+    // 标题不露装饰锚点标记且 ID 带楼层前缀
+    const h0 = container.querySelector('#floor-1-md-heading-0');
+    const h1 = container.querySelector('#floor-1-md-heading-1');
+    expect(h0).toHaveTextContent('环境说明');
+    expect(h0?.textContent).not.toContain('#p-12-intro');
+    expect(h1?.textContent).not.toContain('https://linux.do');
+
+    // 带方括号的链接正确解析
+    const dockerLink = screen.getByRole('link', { name: '【教程】[2026] Docker 部署' });
+    expect(dockerLink).toHaveAttribute('href', 'https://example.com/docker');
+    const toolsLink = screen.getByRole('link', { name: '[置顶] 工具清单' });
+    expect(toolsLink).toHaveAttribute('href', 'https://example.com/tools');
+
+    // 段落不合并，连续短行保持段落而不误渲染成列表
+    const paragraphs = Array.from(container.querySelectorAll('p'));
+    expect(paragraphs.some((p) => p.textContent === '第一段独立内容。')).toBe(true);
+    expect(paragraphs.some((p) => p.textContent?.includes('idea → winc'))).toBe(true);
+
+    // 有序列表与无序列表分别渲染 <ol> 和 <ul>
+    const olItems = container.querySelectorAll('ol > li');
+    const ulItems = container.querySelectorAll('ul > li');
+    expect(olItems).toHaveLength(2);
+    expect(ulItems).toHaveLength(2);
+
+    // 嵌套引用渲染真实嵌套 <blockquote>，不露出原始 >>
+    const nestedQuotes = container.querySelectorAll('blockquote blockquote');
+    expect(nestedQuotes).toHaveLength(1);
+    expect(nestedQuotes[0]).toHaveTextContent('内层嵌套引用内容');
+    expect(nestedQuotes[0]?.textContent).not.toContain('>');
+
+    // 表格渲染在局部横向滚动容器内
+    const tableWrapper = container.querySelector('[data-testid="md-table-wrapper"]');
+    expect(tableWrapper).toBeInTheDocument();
+    expect(tableWrapper?.querySelectorAll('table th')).toHaveLength(4);
+    expect(tableWrapper?.querySelectorAll('table td')).toHaveLength(4);
+
+    // 空 alt 图片具备兜底 alt
+    const img = screen.getByTestId('snapshot-image');
+    expect(img).toHaveAttribute('src', 'https://example.com/empty-alt.png');
+    expect(img).toHaveAttribute('alt', '图片');
+
+    // 无图模式下空 alt 图片也不发出任何 <img> 请求
+    const noImg = render(<MarkdownRenderer markdown={md} hideImages />);
+    expect(noImg.container.querySelectorAll('img')).toHaveLength(0);
+    expect(noImg.getByTestId('hidden-image-placeholder')).toBeInTheDocument();
+  });
 });

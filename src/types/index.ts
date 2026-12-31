@@ -6,7 +6,8 @@ export type Timeliness = 'evergreen' | 'time-sensitive';
 export type AiStatus = 'pending' | 'processing' | 'done' | 'review' | 'failed' | 'skipped';
 export type ReadStatus = 'unread' | 'read' | 'archived';
 export type AliveStatus = 'unknown' | 'alive' | 'deleted' | 'forbidden';
-export type BookmarkSortBy = 'createdAt' | 'importedAt' | 'postCreatedAt' | 'updatedAt';
+export type BookmarkSortBy =
+  'createdAt' | 'importedAt' | 'postCreatedAt' | 'updatedAt' | 'confidence';
 export type SortOrder = 'desc' | 'asc';
 
 export type BookmarkFieldGroup =
@@ -305,12 +306,32 @@ export interface NativeImportProgress {
   updatedAt: number;
 }
 
+export type ReaderFontFamily = 'sans' | 'serif' | 'mono';
+export type ReaderFontSize = 15 | 17 | 19 | 21;
+export type ReaderLineHeight = 1.5 | 1.78 | 2;
+export type ReaderParagraphGap = 6 | 12 | 19;
+export type ReaderWidth = 580 | 720 | 860 | 'full';
+export type ReaderTheme = 'follow' | 'dark' | 'paper' | 'light';
+
+export interface ReaderPrefs {
+  fontFamily: ReaderFontFamily;
+  fontSize: ReaderFontSize;
+  lineHeight: ReaderLineHeight;
+  paragraphGap: ReaderParagraphGap;
+  contentWidth: ReaderWidth;
+  readingTheme: ReaderTheme;
+  expandAiSummary: boolean;
+  autoShowOutline: boolean;
+  rememberReadingPosition: boolean;
+}
+
 export interface AppSettings {
   llm: LlmConfig;
   privacy: PrivacyConfig;
   sync: SyncConfig;
   nativeSync: NativeBookmarkSyncConfig;
   rules: LocalRule[];
+  reader: ReaderPrefs;
   theme: 'system' | 'light' | 'dark';
   autoClassifyOnSave: boolean;
   autoCaptureSnapshot: boolean;
@@ -410,6 +431,18 @@ export const DEFAULT_FOLDERS: Omit<FolderRecord, 'createdAt'>[] = [
   },
 ];
 
+export const DEFAULT_READER_PREFS: ReaderPrefs = {
+  fontFamily: 'sans',
+  fontSize: 17,
+  lineHeight: 1.78,
+  paragraphGap: 12,
+  contentWidth: 720,
+  readingTheme: 'follow',
+  expandAiSummary: true,
+  autoShowOutline: true,
+  rememberReadingPosition: true,
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   llm: {
     providerName: 'OpenAI 兼容接口',
@@ -451,6 +484,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     ignoredBookmarkIds: [],
   },
   rules: [],
+  reader: { ...DEFAULT_READER_PREFS },
   theme: 'system',
   autoClassifyOnSave: true,
   autoCaptureSnapshot: true,

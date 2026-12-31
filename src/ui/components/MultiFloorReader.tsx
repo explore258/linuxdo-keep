@@ -8,7 +8,7 @@ import {
   StickyNote,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BookmarkRecord } from '@/types';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { LegacySummary, ReadingFallback } from '@/ui/components/ReadingFallback';
@@ -39,6 +39,7 @@ export interface MultiFloorReaderProps {
   onSaveFloorNote: (floorId: string, note: string) => Promise<void>;
   onOpenFloorOriginal: (floor: BookmarkRecord) => void;
   onJumpFloor: (floorId: string) => void;
+  onOpenRecovery?: () => void;
 }
 
 /** 大屏阅读区同帖多楼层纵向连读组件（含吸顶楼层锚点导航、单楼独立星标/批注/移除） */
@@ -58,22 +59,63 @@ export function MultiFloorReader({
   onSaveFloorNote,
   onOpenFloorOriginal,
   onJumpFloor,
+  onOpenRecovery,
 }: MultiFloorReaderProps) {
   const [expandedNotes, setExpandedNotes] = useState<Set<string>>(() => new Set());
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
+  const dirtyNoteIdsRef = useRef<Set<string>>(new Set());
+  const noteDraftsRef = useRef<Record<string, string>>({});
+  const noteTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const onSaveFloorNoteRef = useRef(onSaveFloorNote);
+  onSaveFloorNoteRef.current = onSaveFloorNote;
 
-  // 同步外部数据库更新的楼层批注
+  // 同步外部数据库更新的楼层批注（不覆盖正在编辑的草稿）
   useEffect(() => {
     setNoteDrafts((prev) => {
       const next: Record<string, string> = {};
       for (const item of items) {
         if (item.id === primaryId) continue;
-        next[item.id] = prev[item.id] ?? item.note ?? '';
+        next[item.id] = dirtyNoteIdsRef.current.has(item.id)
+          ? (prev[item.id] ?? item.note ?? '')
+          : (item.note ?? '');
       }
+      noteDraftsRef.current = next;
       return next;
     });
   }, [items, primaryId]);
+
+  const flushFloorNote = useCallback(async (floorId: string, value: string) => {
+    const existingTimer = noteTimersRef.current.get(floorId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      noteTimersRef.current.delete(floorId);
+    }
+    dirtyNoteIdsRef.current.delete(floorId);
+    setSavingNoteId(floorId);
+    try {
+      await onSaveFloorNoteRef.current(floorId, value);
+    } finally {
+      setSavingNoteId((curr) => (curr === floorId ? null : curr));
+    }
+  }, []);
+
+  // 组件卸载前刷盘全部未落盘楼层批注，防切帖/跳转丢稿
+  useEffect(() => {
+    return () => {
+      for (const timer of noteTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      noteTimersRef.current.clear();
+      for (const floorId of dirtyNoteIdsRef.current) {
+        const draft = noteDraftsRef.current[floorId];
+        if (draft !== undefined) {
+          void onSaveFloorNoteRef.current(floorId, draft);
+        }
+      }
+      dirtyNoteIdsRef.current.clear();
+    };
+  }, []);
 
   const toggleNoteOpen = (floor: BookmarkRecord) => {
     setExpandedNotes((prev) => {
@@ -82,21 +124,38 @@ export function MultiFloorReader({
         next.delete(floor.id);
       } else {
         next.add(floor.id);
-        setNoteDrafts((d) => ({ ...d, [floor.id]: d[floor.id] ?? floor.note ?? '' }));
+        setNoteDrafts((d) => {
+          const updated = { ...d, [floor.id]: d[floor.id] ?? floor.note ?? '' };
+          noteDraftsRef.current = updated;
+          return updated;
+        });
       }
       return next;
     });
   };
 
+  const handleFloorNoteChange = (floor: BookmarkRecord, value: string) => {
+    dirtyNoteIdsRef.current.add(floor.id);
+    setNoteDrafts((prev) => {
+      const next = { ...prev, [floor.id]: value };
+      noteDraftsRef.current = next;
+      return next;
+    });
+    const prevTimer = noteTimersRef.current.get(floor.id);
+    if (prevTimer) clearTimeout(prevTimer);
+    noteTimersRef.current.set(
+      floor.id,
+      setTimeout(() => {
+        noteTimersRef.current.delete(floor.id);
+        void flushFloorNote(floor.id, value);
+      }, 500),
+    );
+  };
+
   const commitFloorNote = async (floor: BookmarkRecord) => {
-    const val = noteDrafts[floor.id] ?? '';
-    if (val.trim() === (floor.note ?? '').trim()) return;
-    setSavingNoteId(floor.id);
-    try {
-      await onSaveFloorNote(floor.id, val);
-    } finally {
-      setSavingNoteId((curr) => (curr === floor.id ? null : curr));
-    }
+    const val = noteDraftsRef.current[floor.id] ?? noteDrafts[floor.id] ?? '';
+    if (!dirtyNoteIdsRef.current.has(floor.id) && val.trim() === (floor.note ?? '').trim()) return;
+    await flushFloorNote(floor.id, val);
   };
 
   return (
@@ -327,12 +386,16 @@ export function MultiFloorReader({
                   </div>
                 )}
 
-                {/* 非主代表楼层的独立 AI 摘要要点 */}
+                {/* 非主代表楼层的独立 AI 摘要要点（摘要标题禁止折成竖排） */}
                 {showFloorSummary && (
-                  <div className="flex items-start gap-2 rounded-lg border-l-2 border-[var(--accent)] bg-[var(--bg-canvas)]/70 px-3 py-2 text-xs text-[var(--text-secondary)]">
+                  <div className="flex items-start gap-2 rounded-lg border-l-2 border-[var(--accent)] bg-[var(--bg-control)] px-3 py-2 text-xs text-[var(--text-secondary)]">
                     <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
-                    <strong>AI 摘要</strong>
-                    <span className="leading-relaxed">{floor.summary}</span>
+                    <strong className="shrink-0 whitespace-nowrap font-semibold text-[var(--accent-text)]">
+                      AI 摘要
+                    </strong>
+                    <span className="min-w-0 flex-1 break-words leading-relaxed">
+                      {floor.summary}
+                    </span>
                   </div>
                 )}
 
@@ -340,7 +403,7 @@ export function MultiFloorReader({
 
                 {/* 非主代表楼层的单楼批注编辑器 */}
                 {noteOpen && (
-                  <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-2.5">
+                  <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-2.5">
                     <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                       <span className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)]">
                         <StickyNote className="h-3 w-3 text-[var(--accent-text)]" />
@@ -353,9 +416,7 @@ export function MultiFloorReader({
                       aria-label={`${buildFloorLabel(floor.postNumber)} 个人批注`}
                       rows={2}
                       value={noteDrafts[floor.id] ?? floor.note ?? ''}
-                      onChange={(e) =>
-                        setNoteDrafts((prev) => ({ ...prev, [floor.id]: e.target.value }))
-                      }
+                      onChange={(e) => handleFloorNoteChange(floor, e.target.value)}
                       onBlur={() => void commitFloorNote(floor)}
                       placeholder="记录该楼层的关键点或实操备忘…"
                       className="w-full resize-y rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
@@ -363,11 +424,15 @@ export function MultiFloorReader({
                   </div>
                 )}
 
-                {/* 该楼层离线正文快照 */}
+                {/* 该楼层离线正文快照（按楼层隔离标题 ID 前缀） */}
                 {floorMd ? (
-                  <MarkdownRenderer markdown={floorMd} hideImages={hideImages} />
+                  <MarkdownRenderer
+                    markdown={floorMd}
+                    hideImages={hideImages}
+                    idPrefix={`floor-${floor.id}`}
+                  />
                 ) : (
-                  <ReadingFallback bookmark={floor} />
+                  <ReadingFallback bookmark={floor} onOpenRecovery={onOpenRecovery} />
                 )}
               </section>
             );

@@ -94,4 +94,26 @@ describe('Discourse HTML 清洗与 Markdown 转换', () => {
       { label: '官方文档', url: 'https://docs.example.com/guide' },
     ]);
   });
+
+  it('剥离 Discourse 标题装饰锚点，保留有序列表序号与嵌套引用结构', () => {
+    const html = `
+      <h2><a name="p-100-setup" class="anchor" href="#p-100-setup"></a>环境准备</h2>
+      <ol>
+        <li>安装 Node 24</li>
+        <li>执行 pnpm install</li>
+      </ol>
+      <blockquote>
+        <p>外层作者观点</p>
+        <blockquote><p>内层被引用原文</p></blockquote>
+      </blockquote>
+    `;
+
+    const md = htmlToCleanMarkdown(html, 'https://linux.do');
+    expect(md).toContain('## 环境准备');
+    expect(md).not.toContain('p-100-setup');
+    expect(md).toContain('1. 安装 Node 24');
+    expect(md).toContain('2. 执行 pnpm install');
+    expect(md).toContain('> 外层作者观点');
+    expect(md).toContain('> > 内层被引用原文');
+  });
 });

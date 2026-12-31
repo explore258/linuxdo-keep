@@ -764,8 +764,8 @@ export function FolderManagerPanel({
                     className={cn(
                       'mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs',
                       actionMode.type === 'delete'
-                        ? 'border-rose-200 bg-rose-50/80 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'
-                        : 'border-amber-200 bg-amber-50/80 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200',
+                        ? 'border-rose-500/35 bg-[var(--danger-soft)] text-[var(--danger-text)]'
+                        : 'border-amber-500/35 bg-[var(--bg-canvas)] text-[var(--warning-text)]',
                     )}
                   >
                     <div className="flex flex-wrap items-center gap-2">

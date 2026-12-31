@@ -293,16 +293,16 @@ export function SidePanelApp() {
   };
 
   return (
-    <div className="flex h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="flex h-screen flex-col overflow-x-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* 顶栏 */}
-      <header className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2.5">
-        <div className="flex items-center gap-2">
-          <VaultLogo className="h-6 w-6" />
-          <span className="text-sm font-semibold tracking-tight">DoKeep</span>
+      <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <VaultLogo className="h-6 w-6 shrink-0" />
+          <span className="truncate text-sm font-semibold tracking-tight">DoKeep</span>
           <Badge tone="neutral">{stats.bookmarkCount}</Badge>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           <Button
             variant="outline"
             size="xs"
@@ -318,6 +318,7 @@ export function SidePanelApp() {
           <Button
             variant="ghost"
             size="icon"
+            className="h-7 w-7"
             aria-label="全局命令搜索"
             title="全局命令搜索 (Alt+K)"
             onClick={() => setCommandOpen(true)}
@@ -327,6 +328,7 @@ export function SidePanelApp() {
           <Button
             variant="ghost"
             size="icon"
+            className="h-7 w-7"
             aria-label="切换明暗主题"
             title="切换明暗主题"
             onClick={() => void toggleTheme()}
@@ -342,12 +344,12 @@ export function SidePanelApp() {
             size="icon"
             aria-label="打开设置与审核台"
             title="在独立页面弹窗打开设置、批量审核与同步"
-            className="relative"
+            className="relative h-7 w-7"
             onClick={openFullPageSettings}
           >
             <Settings className="h-3.5 w-3.5" />
             {stats.reviewAiCount > 0 && (
-              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-500" />
+              <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-amber-500" />
             )}
           </Button>
         </div>
@@ -356,12 +358,19 @@ export function SidePanelApp() {
       {/* 搜索与快捷筛选区 */}
       <div className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2.5">
         <div className="flex items-center gap-1.5">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
             <Input
               aria-label="搜索收藏"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                }
+              }}
               placeholder="搜标题、AI 摘要、标签、作者…"
               className="pl-8 pr-7"
             />
@@ -370,7 +379,7 @@ export function SidePanelApp() {
                 type="button"
                 aria-label="清空搜索"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="absolute top-2 right-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -379,6 +388,7 @@ export function SidePanelApp() {
           <Button
             variant={fullTextSearch ? 'primary' : 'outline'}
             size="sm"
+            aria-pressed={fullTextSearch}
             title="开启后按需解压离线快照参与全文检索"
             onClick={() => setFullTextSearch(!fullTextSearch)}
           >
@@ -583,7 +593,7 @@ export function SidePanelApp() {
               aria-label="排序方式"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as BookmarkSortBy)}
-              className="rounded border border-slate-200 bg-transparent px-1 py-0.5 text-[11px] text-slate-600 dark:border-slate-700 dark:text-slate-300"
+              className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1 py-0.5 text-[11px] text-[var(--text-secondary)]"
             >
               <option value="createdAt">按收藏</option>
               <option value="importedAt">按导入</option>
@@ -613,7 +623,7 @@ export function SidePanelApp() {
                     : '升序：最早在前（点击切换为最新在前）'
               }
               onClick={toggleSortOrder}
-              className="inline-flex h-[22px] w-[22px] items-center justify-center rounded border border-slate-200 text-slate-600 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+              className="inline-flex h-[22px] w-[22px] items-center justify-center rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
             >
               {sortOrder === 'desc' ? (
                 <ArrowDownWideNarrow className="h-3 w-3" />

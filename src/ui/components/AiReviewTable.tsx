@@ -27,8 +27,8 @@ export function AiReviewTable({
 
   if (items.length === 0) {
     return (
-      <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-        当前没有待审核的 AI 分类建议。高置信度且命中现有目录的收藏已自动归类完成。
+      <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8 text-center text-xs text-[var(--text-muted)]">
+        当前没有待审核的 AI 建议。
       </div>
     );
   }
@@ -54,14 +54,14 @@ export function AiReviewTable({
 
   return (
     <div data-testid="ai-review-table" className="space-y-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-          <Sparkles className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-          <span>共 {items.length} 条 AI 建议等待确认（防止自动乱建分类）</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+          <Sparkles className="h-4 w-4 text-[var(--accent-text)]" />
+          <span className="tabular-nums">待审核 {items.length} 条</span>
         </div>
         <Button variant="primary" size="sm" disabled={batchBusy} onClick={handleApproveAll}>
           <CheckCheck className="h-3.5 w-3.5" />
-          {batchBusy ? '批量应用中…' : '一键全部通过'}
+          {batchBusy ? '采纳中…' : '一键全部采纳'}
         </Button>
       </div>
 
@@ -75,27 +75,33 @@ export function AiReviewTable({
             <div
               key={item.id}
               data-testid="ai-review-row"
-              className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900"
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5"
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <a
                       href={item.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="truncate text-xs font-semibold text-slate-900 hover:text-teal-700 dark:text-slate-100"
+                      className="truncate text-xs font-semibold text-[var(--text-primary)] hover:text-[var(--accent-text)]"
                     >
                       {item.title}
                     </a>
-                    <Badge tone={sug.confidence >= 0.7 ? 'emerald' : 'amber'}>
-                      置信度 {Math.round(sug.confidence * 100)}%
-                    </Badge>
+                    {typeof sug.confidence === 'number' && Number.isFinite(sug.confidence) ? (
+                      <Badge tone={sug.confidence >= 0.8 ? 'emerald' : 'amber'}>
+                        置信度 {Math.round(sug.confidence * 100)}%
+                      </Badge>
+                    ) : (
+                      <Badge tone="neutral">置信度 未知</Badge>
+                    )}
                     {sug.estimatedTokens && (
                       <Badge tone="neutral">~{sug.estimatedTokens} tokens</Badge>
                     )}
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">{sug.summary}</p>
+                  <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                    {sug.summary}
+                  </p>
                   <div className="flex flex-wrap items-center gap-1 pt-1">
                     {sug.isNewFolder && <Badge tone="amber">建议新建：{sug.folderName}</Badge>}
                     {sug.tags.map((tag) => (
@@ -116,7 +122,7 @@ export function AiReviewTable({
                         [item.id]: e.target.value,
                       }))
                     }
-                    className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                    className="h-7 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                   >
                     <option value="">
                       采用 AI 建议：{sug.folderName}
@@ -146,7 +152,7 @@ export function AiReviewTable({
                     }}
                   >
                     <Check className="h-3.5 w-3.5" />
-                    通过
+                    采纳
                   </Button>
 
                   <Button

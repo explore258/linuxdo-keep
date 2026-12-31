@@ -118,10 +118,10 @@ export function BulkActionBar({
       {mode === 'normal' && panel === 'confirmOpen' && (
         <div
           data-testid="bulk-open-confirm"
-          className="space-y-2 border-b border-amber-200 bg-amber-50/95 px-3 py-2.5 text-[11px] text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/12 dark:text-amber-200"
+          className="space-y-2 border-b border-amber-500/35 bg-[var(--bg-surface)] px-3 py-2.5 text-[11px] text-[var(--text-primary)]"
         >
           <div className="flex items-start gap-1.5">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning-text)]" />
             <span>
               即将后台打开 <strong>{openCount}</strong> 个原帖标签页
               {openCount < count ? `（已自动合并同帖 ${count} 个楼层）` : ''}
@@ -198,7 +198,7 @@ export function BulkActionBar({
                   await onMoveFolder(folder.id);
                   setPanel('none');
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:border-teal-500 hover:bg-teal-50 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-teal-500 dark:hover:bg-teal-500/15 dark:hover:text-teal-300 cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
               >
                 <FolderIcon
                   folderId={folder.id}
@@ -228,7 +228,7 @@ export function BulkActionBar({
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
               </button>
-              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-950">
+              <div className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
                 <button
                   type="button"
                   data-testid="bulk-tags-tab-add"
@@ -236,8 +236,8 @@ export function BulkActionBar({
                   className={cn(
                     'rounded-md px-2 py-0.5 font-medium transition cursor-pointer',
                     tagSubMode === 'add'
-                      ? 'bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400',
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                   )}
                 >
                   批量加标签
@@ -249,8 +249,8 @@ export function BulkActionBar({
                   className={cn(
                     'rounded-md px-2 py-0.5 font-medium transition cursor-pointer',
                     tagSubMode === 'remove'
-                      ? 'bg-rose-600 text-white dark:bg-rose-500'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400',
+                      ? 'bg-rose-600 text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                   )}
                 >
                   批量移标签 ({selectedTagStats.length})
@@ -301,7 +301,7 @@ export function BulkActionBar({
                       type="button"
                       disabled={busy}
                       onClick={() => void onAddTags([tag])}
-                      className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
+                      className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
                     >
                       <Plus className="h-2.5 w-2.5" />#{tag}
                     </button>
@@ -322,7 +322,7 @@ export function BulkActionBar({
                   disabled={busy}
                   title={`从所选收藏中批量移除 #${tag}`}
                   onClick={() => void onRemoveTags([tag])}
-                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-700 transition hover:border-rose-500 hover:bg-rose-50 hover:text-rose-700 dark:border-rose-500/30 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-rose-500/15 dark:hover:text-rose-300 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] transition hover:border-rose-500 hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] cursor-pointer"
                 >
                   <span>#{tag}</span>
                   <span className="text-[10px] opacity-60">({tagCount})</span>

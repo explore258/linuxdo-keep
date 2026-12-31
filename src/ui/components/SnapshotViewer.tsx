@@ -220,7 +220,7 @@ export function SnapshotViewer({
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => onOpenExternal?.(bookmark)}
-              className="inline-flex h-6 items-center gap-1 rounded-lg border border-slate-200 px-2 text-[11px] text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="inline-flex h-6 items-center gap-1 rounded-lg border border-[var(--border-strong)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
             >
               <ExternalLink className="h-3 w-3" />
               原帖

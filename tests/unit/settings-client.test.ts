@@ -12,11 +12,12 @@ import {
 } from '@/core/ai/client';
 import {
   getSettings,
+  mergeSettings,
   patchSettings,
   sanitizeSettingsForExport,
   saveSettings,
 } from '@/core/settings/store';
-import { DEFAULT_SETTINGS } from '@/types';
+import { DEFAULT_READER_PREFS, DEFAULT_SETTINGS } from '@/types';
 
 const server = setupServer(
   http.post('https://llm.test/v1/chat/completions', ({ request }) => {
@@ -55,6 +56,86 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
 
     const sanitized = sanitizeSettingsForExport(patched);
     expect(sanitized.llm.apiKey).toBe('');
+  });
+
+  it('T09 偏好往返：旧配置缺省 reader 字段安全回退，增量修改排版偏好不覆盖旧值与密钥', async () => {
+    // 模拟 v1.4.0 旧配置（不含 reader，且含用户自定义旧参数与密钥/忽略名单）
+    const legacyMerged = mergeSettings({
+      llm: {
+        ...DEFAULT_SETTINGS.llm,
+        maxInputChars: 2200,
+        timeoutMs: 30_000,
+        aiTagMode: 'strict',
+        apiKey: 'sk-legacy-keep',
+      },
+      autoMarkReadOnOpen: false,
+      theme: 'dark',
+      nativeSync: {
+        ...DEFAULT_SETTINGS.nativeSync,
+        username: 'legacy_user',
+        ignoredBookmarkIds: ['100:1', '200:3'],
+      },
+    });
+    expect(legacyMerged.reader).toEqual(DEFAULT_READER_PREFS);
+    expect(legacyMerged.llm.maxInputChars).toBe(2200);
+    expect(legacyMerged.llm.timeoutMs).toBe(30_000);
+    expect(legacyMerged.llm.aiTagMode).toBe('strict');
+    expect(legacyMerged.autoMarkReadOnOpen).toBe(false);
+
+    await saveSettings(legacyMerged);
+
+    // 仅局部更新阅读排版偏好（Aa），不得覆盖旧参数、密钥、忽略列表或应用主题
+    const updated = await patchSettings({
+      reader: {
+        fontFamily: 'serif',
+        fontSize: 19,
+        lineHeight: 2,
+        paragraphGap: 19,
+        contentWidth: 860,
+        readingTheme: 'paper',
+      },
+    });
+    expect(updated.reader).toEqual({
+      ...DEFAULT_READER_PREFS,
+      fontFamily: 'serif',
+      fontSize: 19,
+      lineHeight: 2,
+      paragraphGap: 19,
+      contentWidth: 860,
+      readingTheme: 'paper',
+    });
+
+    const reloaded = await getSettings();
+    expect(reloaded.reader.fontSize).toBe(19);
+    expect(reloaded.reader.readingTheme).toBe('paper');
+    expect(reloaded.theme).toBe('dark'); // 阅读主题与应用主题独立
+    expect(reloaded.llm.apiKey).toBe('sk-legacy-keep');
+    expect(reloaded.llm.maxInputChars).toBe(2200);
+    expect(reloaded.autoMarkReadOnOpen).toBe(false);
+    expect(reloaded.nativeSync.ignoredBookmarkIds).toEqual(['100:1', '200:3']);
+
+    // 非法字段值安全回退默认值
+    const corrupted = mergeSettings({
+      reader: {
+        fontSize: 999 as unknown as 17,
+        readingTheme: 'neon' as unknown as 'follow',
+      } as unknown as typeof DEFAULT_READER_PREFS,
+    });
+    expect(corrupted.reader.fontSize).toBe(DEFAULT_READER_PREFS.fontSize);
+    expect(corrupted.reader.readingTheme).toBe(DEFAULT_READER_PREFS.readingTheme);
+
+    // 连续并发 patchSettings（如快速连点 Aa 多项开关）串行写队列不丢字段
+    await Promise.all([
+      patchSettings({ reader: { fontFamily: 'mono' } }),
+      patchSettings({ reader: { fontSize: 21 } }),
+      patchSettings({ reader: { contentWidth: 580 } }),
+      patchSettings({ reader: { readingTheme: 'light' } }),
+    ]);
+    const afterBurst = await getSettings();
+    expect(afterBurst.reader.fontFamily).toBe('mono');
+    expect(afterBurst.reader.fontSize).toBe(21);
+    expect(afterBurst.reader.contentWidth).toBe(580);
+    expect(afterBurst.reader.readingTheme).toBe('light');
   });
 
   it('normalizeChatCompletionsUrl 正确兼容带尾斜杠和完整端点地址，且 isLlmConfigured 区分远程必填 Key 与本地 Ollama', () => {

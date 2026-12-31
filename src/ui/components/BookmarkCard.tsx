@@ -168,7 +168,7 @@ export function BookmarkCard({
 
       {/* 列表预览优先展示已采纳摘要 */}
       {(bookmark.summary || bookmark.excerpt || bookmark.legacySummary) && (
-        <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
+        <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
           {bookmark.summary || bookmark.excerpt || bookmark.legacySummary}
         </p>
       )}
@@ -235,7 +235,7 @@ export function BookmarkCard({
             key={tag}
             type="button"
             onClick={() => onTagClick?.(tag)}
-            className="rounded-[6px] bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 transition-colors duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] dark:bg-white/[0.06] dark:text-slate-300 cursor-pointer"
+            className="rounded-[var(--radius-chip)] bg-[var(--bg-muted)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
           >
             #{tag}
           </button>
@@ -345,6 +345,7 @@ export function BookmarkCard({
           <Button
             variant="ghost"
             size="icon"
+            className="h-7 w-7"
             aria-label={isRead ? '标记为未读' : '标记为已读'}
             onClick={() => onToggleRead(bookmark)}
             title={isRead ? '已读（点击切回未读）' : '标记已读'}
@@ -359,6 +360,7 @@ export function BookmarkCard({
           <Button
             variant="ghost"
             size="icon"
+            className="h-7 w-7"
             aria-label="重新 AI 分类"
             onClick={() => onReclassify(bookmark.id)}
             title="重新触发 AI 分类"
@@ -369,10 +371,10 @@ export function BookmarkCard({
           <Button
             variant="ghost"
             size="icon"
+            className="h-7 w-7 hover:text-[var(--danger-text)]"
             aria-label="删除收藏"
             onClick={() => onDelete(bookmark.id)}
             title="移入回收站"
-            className="hover:text-rose-600 dark:hover:text-rose-400"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </Button>

@@ -39,7 +39,7 @@ function RecoveryPanel({ retry }: { retry: () => void }) {
             rel="noopener noreferrer"
             className="text-[var(--accent-text)] underline"
           >
-            查看导入与巡检
+            查看原站同步
           </a>
         </div>
       </section>

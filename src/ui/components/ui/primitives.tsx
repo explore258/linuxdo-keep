@@ -1,29 +1,35 @@
 import { cva, type VariantProps } from 'class-variance-authority';
-import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
+import type {
+  ButtonHTMLAttributes,
+  HTMLAttributes,
+  InputHTMLAttributes,
+  ReactNode,
+  Ref,
+} from 'react';
 import type { FolderIconKey } from '@/types';
 import { resolveFolderIconComponent } from '@/ui/lib/folder-icons';
 import { cn } from '@/ui/lib/utils';
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-all duration-120 ease-out active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/50 disabled:pointer-events-none disabled:opacity-45 cursor-pointer',
+  'inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] text-xs font-medium transition-colors duration-120 ease-out active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-45 cursor-pointer',
   {
     variants: {
       variant: {
         primary:
           'bg-[var(--accent)] text-[var(--accent-fg)] shadow-2xs hover:bg-[var(--accent-hover)]',
         secondary:
-          'bg-slate-100 text-slate-700 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/[0.11]',
+          'bg-[var(--bg-muted)] text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]',
         ghost:
-          'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-100',
+          'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
         outline:
-          'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
+          'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]/60 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
         danger: 'bg-rose-600 text-white hover:bg-rose-700 dark:bg-rose-600 dark:hover:bg-rose-500',
       },
       size: {
         xs: 'h-6 px-2 text-[11px]',
         sm: 'h-7 px-2.5 text-xs',
         md: 'h-8 px-3 text-xs',
-        icon: 'h-7 w-7 p-0',
+        icon: 'h-8 w-8 p-0',
       },
     },
     defaultVariants: {
@@ -35,25 +41,32 @@ const buttonVariants = cva(
 
 export interface ButtonProps
   extends ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {}
+    VariantProps<typeof buttonVariants> {
+  ref?: Ref<HTMLButtonElement>;
+}
 
-export function Button({ className, variant, size, type = 'button', ...props }: ButtonProps) {
+export function Button({ className, variant, size, type = 'button', ref, ...props }: ButtonProps) {
   return (
-    <button type={type} className={cn(buttonVariants({ variant, size }), className)} {...props} />
+    <button
+      ref={ref}
+      type={type}
+      className={cn(buttonVariants({ variant, size }), className)}
+      {...props}
+    />
   );
 }
 
 const badgeVariants = cva(
-  'inline-flex items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap',
+  'inline-flex items-center gap-1 rounded-[var(--radius-chip)] px-1.5 py-0.5 text-[11px] font-medium leading-tight whitespace-nowrap',
   {
     variants: {
       tone: {
-        neutral: 'bg-slate-100 text-slate-600 dark:bg-white/[0.06] dark:text-slate-300',
+        neutral: 'bg-[var(--bg-muted)] text-[var(--text-secondary)]',
         teal: 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
-        amber: 'bg-amber-50 text-amber-700 dark:bg-amber-500/14 dark:text-amber-300',
-        rose: 'bg-rose-50 text-rose-700 dark:bg-rose-500/14 dark:text-rose-300',
-        indigo: 'bg-violet-50 text-violet-700 dark:bg-violet-500/14 dark:text-violet-300',
-        emerald: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/14 dark:text-emerald-300',
+        amber: 'bg-[var(--warning-soft)] text-[var(--warning-text)]',
+        rose: 'bg-[var(--danger-soft)] text-[var(--danger-text)]',
+        indigo: 'bg-[var(--indigo-soft)] text-[var(--indigo-text)]',
+        emerald: 'bg-[var(--emerald-soft)] text-[var(--emerald-text)]',
       },
     },
     defaultVariants: {
@@ -109,11 +122,16 @@ export function FolderChip({
   );
 }
 
-export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
+export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
+  ref?: Ref<HTMLInputElement>;
+}
+
+export function Input({ className, ref, ...props }: InputProps) {
   return (
     <input
+      ref={ref}
       className={cn(
-        'h-8 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-120 focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-teal-500/20',
+        'h-8 w-full rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-120 focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)]',
         className,
       )}
       {...props}
@@ -198,7 +216,7 @@ export function FloatingToast({
       data-testid={testId}
       role="status"
       aria-live="polite"
-      className="dokeep-toast-enter fixed right-5 bottom-5 z-50 flex max-w-md items-center gap-3 rounded-xl border border-white/10 bg-[#1a2230] px-3.5 py-2.5 text-xs text-slate-100 shadow-2xl"
+      className="dokeep-toast-enter fixed right-5 bottom-5 z-50 flex max-w-md items-center gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
     >
       <span className="leading-snug">{message}</span>
       {action && <div className="shrink-0">{action}</div>}

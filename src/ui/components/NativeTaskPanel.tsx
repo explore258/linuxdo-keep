@@ -24,11 +24,22 @@ import { cn } from '@/ui/lib/utils';
 interface Props {
   settings: AppSettings;
   bookmarks: BookmarkRecord[];
+  reviewCount?: number;
   openSettings: (tab: SettingsTabKey) => void;
+  onOpenReview?: () => void;
+  onOpenBroken?: () => void;
   flash: (text: string) => void;
 }
 
-export function NativeTaskPanel({ settings, bookmarks, openSettings, flash }: Props) {
+export function NativeTaskPanel({
+  settings,
+  bookmarks,
+  reviewCount = 0,
+  openSettings,
+  onOpenReview,
+  onOpenBroken,
+  flash,
+}: Props) {
   const cfg = settings.nativeSync;
   const key = nativeKey(cfg.baseOrigin, cfg.username);
   const tasks = useLiveQuery(() => vaultDb.nativeTasks.bulkGet([key, `${key}:delta`]), [key]);
@@ -38,6 +49,7 @@ export function NativeTaskPanel({ settings, bookmarks, openSettings, flash }: Pr
   const progress = useNativeProgress();
   const [action, setAction] = useState<'sync' | 'backfill' | 'ai' | null>(null);
   const [confirmBatch, setConfirmBatch] = useState('');
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
   const busy = !!action || !!progress?.running;
   const { eligible, missingSnapshotCount, failures } = useMemo(
     () => nativeWork(bookmarks, settings, cfg.baseOrigin),
@@ -122,8 +134,8 @@ export function NativeTaskPanel({ settings, bookmarks, openSettings, flash }: Pr
           size="xs"
           variant="ghost"
           className="-mr-1.5 px-1.5"
-          aria-label="打开导入与巡检"
-          title="导入与巡检"
+          aria-label="打开原站同步"
+          title="原站同步"
           onClick={manage}
         >
           <SlidersHorizontal className="h-3 w-3" />
@@ -214,7 +226,11 @@ export function NativeTaskPanel({ settings, bookmarks, openSettings, flash }: Pr
           )}
         </div>
       )}
-      {(missingSnapshotCount > 0 || eligible.length > 0 || failures.length > 0) && (
+      {(missingSnapshotCount > 0 ||
+        eligible.length > 0 ||
+        reviewCount > 0 ||
+        failures.length > 0 ||
+        Boolean(cfg.lastSyncSummary)) && (
         <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
           {missingSnapshotCount > 0 && (
             <div className="flex items-center justify-between">
@@ -270,16 +286,67 @@ export function NativeTaskPanel({ settings, bookmarks, openSettings, flash }: Pr
               </Button>
             </div>
           )}
-          {failures.length > 0 && (
+          {reviewCount > 0 && onOpenReview && (
             <button
               type="button"
-              className="flex w-full cursor-pointer items-center gap-1.5 text-amber-700 hover:underline dark:text-amber-400"
-              onClick={manage}
+              data-testid="vault-task-open-review"
+              className="flex w-full cursor-pointer items-center gap-1.5 text-[var(--accent-text)] hover:underline"
+              onClick={onOpenReview}
             >
-              <AlertCircle className="h-3 w-3" />
-              失效或无权限 {failures.length}
+              <Sparkles className="h-3 w-3" />
+              待审核 {reviewCount}
               <ChevronRight className="ml-auto h-3 w-3" />
             </button>
+          )}
+          {failures.length > 0 && (
+            <div className="flex w-full items-center justify-between gap-1">
+              <button
+                type="button"
+                data-testid="vault-task-open-broken-manage"
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-amber-700 hover:underline dark:text-amber-400"
+                onClick={manage}
+              >
+                <AlertCircle className="h-3 w-3 shrink-0" />
+                <span className="truncate">失效或无权限 {failures.length}</span>
+              </button>
+              {onOpenBroken && (
+                <button
+                  type="button"
+                  data-testid="vault-task-open-broken"
+                  aria-label="在列表查看失效或无权限"
+                  title="在收藏库列表中筛选失效或无权限"
+                  onClick={onOpenBroken}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                >
+                  查看
+                  <ChevronRight className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+          {cfg.lastSyncSummary && (
+            <div className="pt-0.5">
+              <button
+                type="button"
+                data-testid="vault-task-details-toggle"
+                aria-expanded={detailsExpanded}
+                onClick={() => setDetailsExpanded((v) => !v)}
+                className="flex w-full cursor-pointer items-center justify-between text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <span>{detailsExpanded ? '收起上次结果' : '展开上次结果'}</span>
+                <ChevronRight
+                  className={cn('h-3 w-3 transition-transform', detailsExpanded && 'rotate-90')}
+                />
+              </button>
+              {detailsExpanded && (
+                <p
+                  data-testid="vault-task-details"
+                  className="mt-1 break-words rounded-md bg-[var(--bg-canvas)] px-2 py-1 text-[10px] leading-relaxed text-[var(--text-secondary)]"
+                >
+                  {cfg.lastSyncSummary}
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}

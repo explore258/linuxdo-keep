@@ -1,7 +1,39 @@
-import { SettingsCenter } from '@/ui/components/SettingsCenter';
+import { useEffect, useState } from 'react';
+import { SettingsCenter, type SettingsTabKey } from '@/ui/components/SettingsCenter';
+
+const VALID_TABS = new Set<SettingsTabKey>([
+  'general',
+  'reading',
+  'llm',
+  'rules',
+  'import',
+  'sync',
+  'help',
+  'review',
+  'folders',
+  'tags',
+]);
+
+function readHashTab(): SettingsTabKey {
+  const raw = location.hash.replace(/^#/, '').trim();
+  if (raw.startsWith('settings=')) {
+    const param = raw.slice('settings='.length) as SettingsTabKey;
+    if (VALID_TABS.has(param)) return param;
+  }
+  if (VALID_TABS.has(raw as SettingsTabKey)) {
+    return raw as SettingsTabKey;
+  }
+  return 'general';
+}
 
 export function OptionsApp() {
-  return (
-    <SettingsCenter mode="page" initialTab={location.hash === '#import' ? 'import' : 'review'} />
-  );
+  const [tab, setTab] = useState<SettingsTabKey>(() => readHashTab());
+
+  useEffect(() => {
+    const onHashChange = () => setTab(readHashTab());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  return <SettingsCenter mode="page" initialTab={tab} />;
 }

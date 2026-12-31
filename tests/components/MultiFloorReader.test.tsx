@@ -119,4 +119,58 @@ describe('MultiFloorReader 同帖多楼层连读组件', () => {
     await user.click(screen.getByLabelText('仅移出 #14'));
     expect(onDeleteFloor).toHaveBeenCalledWith(r14);
   });
+
+  it('主楼与回复楼同名标题生成独立稳定 ID，楼层 AI 摘要标题禁止折成竖排，且卸载时自动刷盘未保存楼层批注', async () => {
+    const user = userEvent.setup();
+    const op = makeFloor({ id: '800:1', author: 'alice', summary: '主楼摘要' });
+    const f3 = makeFloor({
+      id: '800:3',
+      author: 'charlie',
+      summary:
+        '这是一段非常长的第 3 楼 AI 摘要内容，用于验证摘要标题标签绝对不会被弹性布局挤压成竖排单字换行。',
+    });
+    const onSaveFloorNote = vi.fn().mockResolvedValue(undefined);
+
+    const { container, unmount } = render(
+      <MultiFloorReader
+        items={[op, f3]}
+        primaryId="800:1"
+        primarySummary={op.summary}
+        snapshotsById={{
+          '800:1': '## 安装步骤\n\n主楼安装说明',
+          '800:3': '## 安装步骤\n\n第 3 楼补充安装说明',
+        }}
+        loading={false}
+        hideImages={false}
+        isTrashView={false}
+        onToggleFloorStar={vi.fn().mockResolvedValue(undefined)}
+        onDeleteFloor={vi.fn().mockResolvedValue(undefined)}
+        onApproveFloorSuggestion={vi.fn().mockResolvedValue(undefined)}
+        onReclassifyFloor={vi.fn().mockResolvedValue(undefined)}
+        onSaveFloorNote={onSaveFloorNote}
+        onOpenFloorOriginal={vi.fn()}
+        onJumpFloor={vi.fn()}
+      />,
+    );
+
+    // 同名标题按楼层前缀区分，无重复 DOM ID
+    const headings = Array.from(container.querySelectorAll('h2, h3')).filter(
+      (el) => el.textContent === '安装步骤',
+    );
+    expect(headings).toHaveLength(2);
+    expect(headings[0]?.id).toBeTruthy();
+    expect(headings[1]?.id).toBeTruthy();
+    expect(headings[0]?.id).not.toBe(headings[1]?.id);
+
+    // 摘要标题带 shrink-0 whitespace-nowrap 防竖排挤压
+    const summaryLabel = screen.getByText('AI 摘要');
+    expect(summaryLabel.className).toContain('shrink-0');
+    expect(summaryLabel.className).toContain('whitespace-nowrap');
+
+    // 在第 3 楼输入批注后直接卸载（未失焦），自动刷盘防止丢稿
+    await user.click(screen.getByLabelText('编辑 #3 批注'));
+    await user.type(screen.getByTestId('floor-note-input'), '第3楼未失焦批注');
+    unmount();
+    expect(onSaveFloorNote).toHaveBeenCalledWith('800:3', '第3楼未失焦批注');
+  });
 });

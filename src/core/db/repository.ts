@@ -32,6 +32,7 @@ import {
   initFolderFieldTimestamps,
   initTagMeta,
   makeTombstoneId,
+  stableHash,
   stableStringify,
   stampBookmarkFieldsFromRecord,
   stampFolderFieldsFromRecord,
@@ -1509,62 +1510,136 @@ export function withAiSuggestion(
   };
 }
 
+export type ReviewSkipReason =
+  | 'missing'
+  | 'deleted'
+  | 'not_review'
+  | 'suggestion_changed'
+  | 'existing_only'
+  | 'empty_folder'
+  | 'override_missing';
+
+export interface BatchReviewSkipItem {
+  id: string;
+  reason: ReviewSkipReason;
+  title?: string;
+}
+
+/** 计算待审核 AI 建议内容的确定性版本指纹，用于冻结提交前并发变动复核 */
+export function getSuggestionVersion(suggestion?: AiSuggestion): string {
+  if (!suggestion) return '';
+  return stableHash(stableStringify(suggestion));
+}
+
+export interface ApplyAiSuggestionOptions {
+  allowCreateFolder: boolean;
+  overrideFolderId?: string;
+  overrideTags?: string[];
+  overrideSummary?: string;
+  expectedSuggestionVersion?: string;
+  requireReviewStatus?: boolean;
+}
+
 export async function applyAiSuggestionToBookmark(
   bookmarkId: string,
   suggestion: AiSuggestion,
-  options: { allowCreateFolder: boolean; overrideFolderId?: string; overrideTags?: string[] },
+  options: ApplyAiSuggestionOptions,
   db: VaultDatabase = vaultDb,
 ): Promise<BookmarkRecord | null> {
   await ensureDefaultFolders(db);
-  const [bookmark, allBookmarks] = await Promise.all([
-    db.bookmarks.get(bookmarkId),
-    db.bookmarks.toArray(),
-  ]);
-  if (!bookmark) return null;
-
-  let targetFolderId = options.overrideFolderId;
-  if (!targetFolderId) {
-    const folders = await db.folders.toArray();
-    const matched = folders.find(
-      (f) => f.name.trim().toLowerCase() === suggestion.folderName.trim().toLowerCase(),
-    );
-    if (matched) {
-      targetFolderId = matched.id;
-    } else if (options.allowCreateFolder) {
-      const created = await createFolder(suggestion.folderName, '由 AI 建议并经用户确认创建', db);
-      targetFolderId = created.id;
-    } else {
-      targetFolderId = bookmark.folderId || 'inbox';
+  const now = Date.now();
+  return db.transaction('rw', [db.folders, db.bookmarks], async () => {
+    const [bookmark, folders, allBookmarks] = await Promise.all([
+      db.bookmarks.get(bookmarkId),
+      db.folders.toArray(),
+      db.bookmarks.toArray(),
+    ]);
+    if (!bookmark || bookmark.deletedAt) return null;
+    if (options.requireReviewStatus && (bookmark.aiStatus !== 'review' || !bookmark.aiSuggestion)) {
+      return null;
     }
-  }
+    if (
+      options.expectedSuggestionVersion !== undefined &&
+      getSuggestionVersion(bookmark.aiSuggestion) !== options.expectedSuggestionVersion
+    ) {
+      return null;
+    }
 
-  const existingTags = computeTagStats(allBookmarks.filter((b) => !b.deletedAt)).map((s) => s.tag);
-  const finalTags = normalizeTags(options.overrideTags ?? suggestion.tags, existingTags, 8);
+    let targetFolderId = options.overrideFolderId;
+    if (targetFolderId !== undefined) {
+      const targetExists = folders.some((f) => f.id === targetFolderId);
+      if (!targetExists) return null;
+    } else {
+      const folderName = suggestion.folderName.trim();
+      if (!folderName) return null;
+      const matched = folders.find((f) => f.name.trim().toLowerCase() === folderName.toLowerCase());
+      if (matched) {
+        targetFolderId = matched.id;
+      } else if (options.allowCreateFolder) {
+        const maxOrder = folders.reduce((acc, f) => Math.max(acc, f.order), 0);
+        const created: FolderRecord = {
+          id: `folder_${crypto.randomUUID().slice(0, 8)}`,
+          name: folderName,
+          description: '由 AI 建议并经用户确认创建',
+          order: maxOrder + 1,
+          createdAt: now,
+          updatedAt: now,
+          fieldTimestamps: initFolderFieldTimestamps(now),
+        };
+        await db.folders.put(created);
+        targetFolderId = created.id;
+      } else {
+        targetFolderId = bookmark.folderId || 'inbox';
+      }
+    }
 
-  const updated = withAiSuggestion(bookmark, suggestion, targetFolderId, finalTags);
-  await db.bookmarks.put(updated);
-  return updated;
+    const existingTags = computeTagStats(allBookmarks.filter((b) => !b.deletedAt)).map(
+      (s) => s.tag,
+    );
+    const finalTags = normalizeTags(options.overrideTags ?? suggestion.tags, existingTags, 8);
+    const effectiveSuggestion: AiSuggestion =
+      options.overrideSummary !== undefined
+        ? { ...suggestion, summary: options.overrideSummary.trim() }
+        : suggestion;
+
+    const updated = withAiSuggestion(bookmark, effectiveSuggestion, targetFolderId, finalTags);
+    await db.bookmarks.put(updated);
+    return updated;
+  });
 }
 
 export interface BatchApproveResult {
   appliedCount: number;
+  appliedIds: string[];
   skippedCount: number;
+  skippedItems: BatchReviewSkipItem[];
   createdFolders: string[];
 }
 
-/** 批量采纳待审核 AI 建议（单次事务落库，自动去重新建分类并执行标签归一化） */
+/** 批量采纳待审核 AI 建议（单次事务落库，支持去重、冻结版本复核、新建分类去重与标签归一化） */
 export async function applyAiSuggestionsBatch(
   bookmarkIds: string[],
   options: {
     allowCreateFolder: boolean;
     onlyExistingFolders?: boolean;
     folderOverrides?: Record<string, string>;
+    tagOverrides?: Record<string, string[]>;
+    summaryOverrides?: Record<string, string>;
+    expectedSuggestions?: Record<string, string>;
+    expectedFolderIds?: Record<string, string>;
   },
   db: VaultDatabase = vaultDb,
 ): Promise<BatchApproveResult> {
   await ensureDefaultFolders(db);
-  if (bookmarkIds.length === 0) {
-    return { appliedCount: 0, skippedCount: 0, createdFolders: [] };
+  const uniqueIds = Array.from(new Set(bookmarkIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return {
+      appliedCount: 0,
+      appliedIds: [],
+      skippedCount: 0,
+      skippedItems: [],
+      createdFolders: [],
+    };
   }
 
   const now = Date.now();
@@ -1574,9 +1649,11 @@ export async function applyAiSuggestionsBatch(
       db.bookmarks.toArray(),
     ]);
 
+    const folderById = new Map<string, FolderRecord>();
     const folderByLower = new Map<string, FolderRecord>();
     let maxOrder = 0;
     for (const f of folders) {
+      folderById.set(f.id, f);
       folderByLower.set(f.name.trim().toLowerCase(), f);
       if (f.order > maxOrder) maxOrder = f.order;
     }
@@ -1587,50 +1664,98 @@ export async function applyAiSuggestionsBatch(
     );
     const createdFolders: FolderRecord[] = [];
     const changedBookmarks: BookmarkRecord[] = [];
-    let skippedCount = 0;
+    const appliedIds: string[] = [];
+    const skippedItems: BatchReviewSkipItem[] = [];
 
-    for (const id of bookmarkIds) {
+    for (const id of uniqueIds) {
       const bookmark = bookmarkMap.get(id);
-      const suggestion = bookmark?.aiSuggestion;
-      if (bookmark?.deletedAt || bookmark?.aiStatus !== 'review' || !suggestion) {
-        skippedCount++;
+      if (!bookmark) {
+        skippedItems.push({ id, reason: 'missing' });
+        continue;
+      }
+      if (bookmark.deletedAt) {
+        skippedItems.push({ id, reason: 'deleted', title: bookmark.title });
+        continue;
+      }
+      const suggestion = bookmark.aiSuggestion;
+      if (bookmark.aiStatus !== 'review' || !suggestion) {
+        skippedItems.push({ id, reason: 'not_review', title: bookmark.title });
+        continue;
+      }
+      if (
+        options.expectedSuggestions &&
+        Object.hasOwn(options.expectedSuggestions, id) &&
+        getSuggestionVersion(suggestion) !== options.expectedSuggestions[id]
+      ) {
+        skippedItems.push({ id, reason: 'suggestion_changed', title: bookmark.title });
+        continue;
+      }
+      if (
+        options.expectedFolderIds &&
+        Object.hasOwn(options.expectedFolderIds, id) &&
+        bookmark.folderId !== options.expectedFolderIds[id]
+      ) {
+        skippedItems.push({ id, reason: 'suggestion_changed', title: bookmark.title });
         continue;
       }
 
       const overrideFolderId = options.folderOverrides?.[id];
       let targetFolderId = overrideFolderId;
 
-      if (!targetFolderId) {
-        const key = suggestion.folderName.trim().toLowerCase();
+      if (overrideFolderId !== undefined && overrideFolderId !== '') {
+        if (!folderById.has(overrideFolderId)) {
+          skippedItems.push({ id, reason: 'override_missing', title: bookmark.title });
+          continue;
+        }
+        targetFolderId = overrideFolderId;
+      } else {
+        targetFolderId = undefined;
+        const folderName = suggestion.folderName.trim();
+        if (!folderName) {
+          skippedItems.push({ id, reason: 'empty_folder', title: bookmark.title });
+          continue;
+        }
+        const key = folderName.toLowerCase();
         const matched = folderByLower.get(key);
         if (matched) {
           targetFolderId = matched.id;
         } else if (options.onlyExistingFolders) {
-          skippedCount++;
+          skippedItems.push({ id, reason: 'existing_only', title: bookmark.title });
           continue;
-        } else if (options.allowCreateFolder && suggestion.folderName.trim()) {
+        } else if (options.allowCreateFolder) {
           maxOrder += 1;
           const created: FolderRecord = {
             id: `folder_${crypto.randomUUID().slice(0, 8)}`,
-            name: suggestion.folderName.trim(),
+            name: folderName,
             description: '由 AI 建议并经用户批量确认创建',
             order: maxOrder,
             createdAt: now,
             updatedAt: now,
             fieldTimestamps: initFolderFieldTimestamps(now),
           };
+          folderById.set(created.id, created);
           folderByLower.set(key, created);
           createdFolders.push(created);
           targetFolderId = created.id;
         } else {
-          targetFolderId = bookmark.folderId || 'inbox';
+          skippedItems.push({ id, reason: 'existing_only', title: bookmark.title });
+          continue;
         }
       }
 
-      const finalTags = normalizeTags(suggestion.tags, canonicalTags, 8);
+      const rawTags =
+        options.tagOverrides && Object.hasOwn(options.tagOverrides, id)
+          ? (options.tagOverrides[id] ?? [])
+          : suggestion.tags;
+      const finalTags = normalizeTags(rawTags, canonicalTags, 8);
       for (const t of finalTags) {
         canonicalTags.push(t);
       }
+
+      const nextSummary =
+        options.summaryOverrides && Object.hasOwn(options.summaryOverrides, id)
+          ? (options.summaryOverrides[id] ?? '').trim()
+          : suggestion.summary || bookmark.summary;
 
       const batchFields: BookmarkFieldGroup[] = ['ai'];
       if (targetFolderId !== bookmark.folderId) batchFields.push('folderId');
@@ -1647,7 +1772,7 @@ export async function applyAiSuggestionsBatch(
         tagMeta: tagsChanged
           ? diffTagMeta(bookmark.tags, finalTags, bookmark.tagMeta, now, bookmark.updatedAt)
           : bookmark.tagMeta,
-        summary: suggestion.summary || bookmark.summary,
+        summary: nextSummary,
         contentType: suggestion.contentType,
         timeliness: suggestion.timeliness,
         extractedLinks: suggestion.extractedLinks,
@@ -1657,6 +1782,7 @@ export async function applyAiSuggestionsBatch(
         updatedAt: now,
         ...clocks,
       });
+      appliedIds.push(id);
     }
 
     if (createdFolders.length > 0) {
@@ -1668,36 +1794,91 @@ export async function applyAiSuggestionsBatch(
 
     return {
       appliedCount: changedBookmarks.length,
-      skippedCount,
+      appliedIds,
+      skippedCount: skippedItems.length,
+      skippedItems,
       createdFolders: createdFolders.map((f) => f.name),
     };
   });
 }
 
-/** 批量忽略待审核 AI 建议（单次事务落库） */
-export async function dismissAiSuggestionsBatch(
+export interface BatchDismissResult {
+  dismissedCount: number;
+  dismissedIds: string[];
+  skippedCount: number;
+  skippedItems: BatchReviewSkipItem[];
+}
+
+/** 批量忽略待审核 AI 建议（单次事务落库，支持去重与冻结建议版本复核） */
+export async function dismissAiSuggestionsBatchDetailed(
   bookmarkIds: string[],
+  options?: { expectedSuggestions?: Record<string, string> },
   db: VaultDatabase = vaultDb,
-): Promise<number> {
-  if (bookmarkIds.length === 0) return 0;
+): Promise<BatchDismissResult> {
+  const uniqueIds = Array.from(new Set(bookmarkIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return { dismissedCount: 0, dismissedIds: [], skippedCount: 0, skippedItems: [] };
+  }
   const now = Date.now();
   return db.transaction('rw', [db.bookmarks], async () => {
-    const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
-      Boolean(b && b.aiStatus === 'review'),
-    );
-    if (records.length === 0) return 0;
-    await db.bookmarks.bulkPut(
-      records.map((b) => ({
-        ...b,
+    const records = await db.bookmarks.bulkGet(uniqueIds);
+    const toUpdate: BookmarkRecord[] = [];
+    const dismissedIds: string[] = [];
+    const skippedItems: BatchReviewSkipItem[] = [];
+
+    for (let idx = 0; idx < uniqueIds.length; idx++) {
+      const id = uniqueIds[idx]!;
+      const bookmark = records[idx];
+      if (!bookmark) {
+        skippedItems.push({ id, reason: 'missing' });
+        continue;
+      }
+      if (bookmark.deletedAt) {
+        skippedItems.push({ id, reason: 'deleted', title: bookmark.title });
+        continue;
+      }
+      if (bookmark.aiStatus !== 'review') {
+        skippedItems.push({ id, reason: 'not_review', title: bookmark.title });
+        continue;
+      }
+      if (
+        options?.expectedSuggestions &&
+        Object.hasOwn(options.expectedSuggestions, id) &&
+        getSuggestionVersion(bookmark.aiSuggestion) !== options.expectedSuggestions[id]
+      ) {
+        skippedItems.push({ id, reason: 'suggestion_changed', title: bookmark.title });
+        continue;
+      }
+      toUpdate.push({
+        ...bookmark,
         aiStatus: 'skipped' as const,
         aiDismissed: true,
         aiSuggestion: undefined,
         updatedAt: now,
-        ...stampBookmarkFieldsFromRecord(b, ['ai'], now),
-      })),
-    );
-    return records.length;
+        ...stampBookmarkFieldsFromRecord(bookmark, ['ai'], now),
+      });
+      dismissedIds.push(id);
+    }
+
+    if (toUpdate.length > 0) {
+      await db.bookmarks.bulkPut(toUpdate);
+    }
+    return {
+      dismissedCount: toUpdate.length,
+      dismissedIds,
+      skippedCount: skippedItems.length,
+      skippedItems,
+    };
   });
+}
+
+/** 批量忽略待审核 AI 建议（兼容仅需返回实际忽略数量的调用方） */
+export async function dismissAiSuggestionsBatch(
+  bookmarkIds: string[],
+  db: VaultDatabase = vaultDb,
+): Promise<number> {
+  const res = await dismissAiSuggestionsBatchDetailed(bookmarkIds, undefined, db);
+  return res.dismissedCount;
 }
 
 // 列表只需热表中的快照标记和字节数，原文字符数及精确占用仅在空间页读取。

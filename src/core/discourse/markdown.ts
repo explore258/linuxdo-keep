@@ -138,18 +138,22 @@ export function htmlToCleanMarkdown(rawHtml: string, baseOrigin?: string): strin
     return protectImage(formatImageMarkdown(src, alt, cls, baseOrigin));
   });
 
-  // 5. 常规文字超链接
-  text = text.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_m, attrs: string, inner: string) => {
-    const href = resolveMaybeRelativeUrl(getAttr(attrs, 'href'), baseOrigin);
-    const label = decodeHtmlEntities(
-      inner
-        .replace(/<[^>]+>/g, '')
-        .replace(/\s+/g, ' ')
-        .trim(),
-    );
-    if (!href || href.startsWith('javascript:')) return label;
-    return `[${label || href}](${href})`;
-  });
+  // 5. 先剥离 Discourse 标题装饰锚点（<a class="anchor" href="#..."></a>），再转换常规文字超链接
+  text = text
+    .replace(/<a\b[^>]*class="[^"]*\banchor\b[^"]*"[^>]*>[\s\S]*?<\/a>/gi, '')
+    .replace(/<a\b[^>]*href="#[^"]*"[^>]*>\s*<\/a>/gi, '')
+    .replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_m, attrs: string, inner: string) => {
+      const href = resolveMaybeRelativeUrl(getAttr(attrs, 'href'), baseOrigin);
+      const label = decodeHtmlEntities(
+        inner
+          .replace(/<[^>]+>/g, '')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      );
+      if (!href || href.startsWith('javascript:')) return label;
+      if (href.startsWith('#') && !label) return '';
+      return `[${label || href}](${href})`;
+    });
 
   // 6. 标题 h1~h6
   text = text.replace(
@@ -164,21 +168,29 @@ export function htmlToCleanMarkdown(rawHtml: string, baseOrigin?: string): strin
     },
   );
 
-  // 7. 引用块
-  text = text.replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_m, inner: string) => {
-    const cleaned = inner
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/p>/gi, '\n')
-      .replace(/<[^>]+>/g, '')
-      .trim();
-    const quoted = cleaned
-      .split('\n')
-      .map((line) => `> ${line.trim()}`)
-      .join('\n');
-    return `\n\n${quoted}\n\n`;
-  });
+  // 7. 引用块（由内向外迭代展开，完整保留嵌套引用层级）
+  const innerQuoteRe = /<blockquote\b[^>]*>((?:(?!<blockquote\b)[\s\S])*?)<\/blockquote>/gi;
+  for (let depth = 0; depth < 6 && innerQuoteRe.test(text); depth++) {
+    innerQuoteRe.lastIndex = 0;
+    text = text.replace(innerQuoteRe, (_m, inner: string) => {
+      const cleaned = inner
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/p>/gi, '\n')
+        .replace(/<[^>]+>/g, '')
+        .trim();
+      if (!cleaned) return '';
+      const quoted = cleaned
+        .split('\n')
+        .map((line) => {
+          const t = line.trim();
+          return t ? `> ${t}` : '>';
+        })
+        .join('\n');
+      return `\n\n${quoted}\n\n`;
+    });
+  }
 
-  // 8. 行内格式与列表/段落
+  // 8. 行内格式与列表/段落（先处理有序列表 <ol> 保留序号，再处理无序列表）
   text = text
     .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_m, inner: string) => {
       const clean = inner.replace(/<[^>]+>/g, '').trim();
@@ -186,6 +198,18 @@ export function htmlToCleanMarkdown(rawHtml: string, baseOrigin?: string): strin
     })
     .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**')
     .replace(/<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*')
+    .replace(/<ol\b([^>]*)>([\s\S]*?)<\/ol>/gi, (_m, attrs: string, inner: string) => {
+      const startAttr = Number.parseInt(getAttr(attrs, 'start'), 10);
+      let index = Number.isFinite(startAttr) && startAttr > 0 ? startAttr : 1;
+      const rendered = inner.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_li, liInner: string) => {
+        const clean = liInner
+          .replace(/<[^>]+>/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        return `\n${index++}. ${clean}`;
+      });
+      return `\n\n${rendered.trim()}\n\n`;
+    })
     .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => {
       const clean = inner
         .replace(/<[^>]+>/g, '')

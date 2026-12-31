@@ -109,6 +109,28 @@ export function sortBookmarks(
     });
   }
 
+  if (sortBy === 'confidence') {
+    const readConfidence = (item: BookmarkRecord): number | undefined => {
+      const value = item.aiSuggestion?.confidence;
+      return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+    };
+    return [...items].sort((a, b) => {
+      const confA = readConfidence(a);
+      const confB = readConfidence(b);
+      if (confA !== undefined && confB === undefined) return -1;
+      if (confA === undefined && confB !== undefined) return 1;
+      if (confA !== undefined && confB !== undefined) {
+        const diff = (confA - confB) * dir;
+        if (diff !== 0) return diff;
+      }
+      const createdDiff = b.createdAt - a.createdAt;
+      if (createdDiff !== 0) return createdDiff;
+      const topicDiff = b.topicId - a.topicId;
+      if (topicDiff !== 0) return topicDiff;
+      return b.postNumber - a.postNumber;
+    });
+  }
+
   const getPrimaryTs = (item: BookmarkRecord): number => {
     if (options?.useStarredAt && sortBy === 'createdAt') {
       return item.starredAt ?? item.updatedAt;

@@ -42,7 +42,7 @@ const reviewItem: BookmarkRecord = {
 };
 
 describe('AiReviewTable 批量审核组件', () => {
-  it('展示建议新建分类徽标，支持改选已有分类后单条通过', async () => {
+  it('展示建议新建分类徽标，支持改选已有分类后单条采纳', async () => {
     const user = userEvent.setup();
     const onApprove = vi.fn().mockResolvedValue(undefined);
     const onDismiss = vi.fn().mockResolvedValue(undefined);
@@ -61,7 +61,7 @@ describe('AiReviewTable 批量审核组件', () => {
 
     const select = screen.getByLabelText('选择 迷你主机水冷静音改造实录 的目标分类');
     await user.selectOptions(select, 'guides');
-    await user.click(screen.getByRole('button', { name: '通过' }));
+    await user.click(screen.getByRole('button', { name: '采纳' }));
 
     expect(onApprove).toHaveBeenCalledWith(reviewItem, {
       allowCreateFolder: false,
