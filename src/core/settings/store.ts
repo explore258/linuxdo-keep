@@ -1,8 +1,11 @@
 import { browser } from 'wxt/browser';
 import {
   type AppSettings,
+  type AppTheme,
+  type DayAppTheme,
   DEFAULT_READER_PREFS,
   DEFAULT_SETTINGS,
+  type NightAppTheme,
   type ReaderFontFamily,
   type ReaderFontSize,
   type ReaderLineHeight,
@@ -10,16 +13,144 @@ import {
   type ReaderPrefs,
   type ReaderTheme,
   type ReaderWidth,
+  type ResolvedAppTheme,
+  type ResolvedReaderTheme,
 } from '@/types';
 
 const SETTINGS_KEY = 'dokeep_settings_v1';
 
+const VALID_DAY_THEMES: readonly DayAppTheme[] = ['light', 'paper'];
+const VALID_NIGHT_THEMES: readonly NightAppTheme[] = ['charcoal', 'classic-dark', 'warm-night'];
+const VALID_APP_THEMES: readonly AppTheme[] = [
+  'system',
+  ...VALID_DAY_THEMES,
+  ...VALID_NIGHT_THEMES,
+];
 const VALID_FONTS: readonly ReaderFontFamily[] = ['sans', 'serif', 'mono'];
 const VALID_FONT_SIZES: readonly ReaderFontSize[] = [15, 17, 19, 21];
-const VALID_LINE_HEIGHTS: readonly ReaderLineHeight[] = [1.5, 1.78, 2];
-const VALID_PARA_GAPS: readonly ReaderParagraphGap[] = [6, 12, 19];
-const VALID_WIDTHS: readonly ReaderWidth[] = [580, 720, 860, 'full'];
-const VALID_THEMES: readonly ReaderTheme[] = ['follow', 'dark', 'paper', 'light'];
+const VALID_LINE_HEIGHTS: readonly ReaderLineHeight[] = [1.5, 1.65, 1.78, 2];
+const VALID_PARA_GAPS: readonly ReaderParagraphGap[] = [6, 12, 15, 19];
+const VALID_WIDTHS: readonly ReaderWidth[] = [580, 720, 820, 860, 'full'];
+const VALID_THEMES: readonly ReaderTheme[] = [
+  'follow',
+  'charcoal',
+  'classic-dark',
+  'warm-night',
+  'paper',
+  'light',
+];
+
+/** 规范化全局插件主题：旧版明确 'dark' 保留为 v1.5.0 经典深色，避免升级突变用户外观 */
+export function normalizeAppTheme(raw: unknown): AppTheme {
+  if (VALID_APP_THEMES.includes(raw as AppTheme)) {
+    return raw as AppTheme;
+  }
+  if (raw === 'dark') {
+    return 'classic-dark';
+  }
+  return DEFAULT_SETTINGS.theme;
+}
+
+export function normalizeDayTheme(raw: unknown): DayAppTheme {
+  return VALID_DAY_THEMES.includes(raw as DayAppTheme)
+    ? (raw as DayAppTheme)
+    : DEFAULT_SETTINGS.dayTheme;
+}
+
+export function normalizeNightTheme(raw: unknown): NightAppTheme {
+  if (VALID_NIGHT_THEMES.includes(raw as NightAppTheme)) {
+    return raw as NightAppTheme;
+  }
+  if (raw === 'dark') return 'classic-dark';
+  return DEFAULT_SETTINGS.nightTheme;
+}
+
+export function getThemeDisplayName(theme: ResolvedAppTheme): string {
+  switch (theme) {
+    case 'light':
+      return '浅色';
+    case 'paper':
+      return '暖纸';
+    case 'classic-dark':
+      return '经典深色';
+    case 'warm-night':
+      return '暖夜';
+    default:
+      return '炭灰';
+  }
+}
+
+/** 将全局主题解析为实际生效的 5 套色板之一（支持日/夜自选预设） */
+export function resolveEffectiveAppTheme(
+  appTheme: AppTheme | 'dark',
+  systemPrefersDark: boolean,
+  dayTheme: DayAppTheme = DEFAULT_SETTINGS.dayTheme,
+  nightTheme: NightAppTheme = DEFAULT_SETTINGS.nightTheme,
+): ResolvedAppTheme {
+  const normalized = normalizeAppTheme(appTheme);
+  if (normalized === 'system') {
+    return systemPrefersDark ? nightTheme : dayTheme;
+  }
+  return normalized;
+}
+
+export function isAppThemeDark(theme: ResolvedAppTheme): boolean {
+  return theme === 'charcoal' || theme === 'classic-dark' || theme === 'warm-night';
+}
+
+/** 计算日/夜两档快捷切换的目标主题与可读提示 */
+export function getDayNightToggleTarget(
+  settings: Pick<AppSettings, 'theme' | 'dayTheme' | 'nightTheme'>,
+  systemPrefersDark: boolean,
+): { current: ResolvedAppTheme; isDark: boolean; target: ResolvedAppTheme; label: string } {
+  const day = normalizeDayTheme(settings.dayTheme);
+  const night = normalizeNightTheme(settings.nightTheme);
+  const current = resolveEffectiveAppTheme(settings.theme, systemPrefersDark, day, night);
+  const isDark = isAppThemeDark(current);
+  const target: ResolvedAppTheme = isDark ? day : night;
+  const label = isDark
+    ? `切换为白天模式（${getThemeDisplayName(target)}）`
+    : `切换为夜间模式（${getThemeDisplayName(target)}）`;
+  return { current, isDark, target, label };
+}
+
+/** 规范化阅读主题：保留「跟随插件主题」与五套显式主题，旧版 'dark' 映射到经典深色 */
+export function normalizeReaderTheme(raw: unknown): ReaderTheme {
+  if (VALID_THEMES.includes(raw as ReaderTheme)) {
+    return raw as ReaderTheme;
+  }
+  if (raw === 'dark') {
+    return 'classic-dark';
+  }
+  return DEFAULT_READER_PREFS.readingTheme;
+}
+
+/** 将阅读主题偏好解析为当前实际生效的色板（「跟随」精确跟随当前全局色板） */
+export function resolveEffectiveReaderTheme(
+  readingTheme: ReaderTheme,
+  appTheme: AppTheme | 'dark',
+  systemPrefersDark: boolean,
+  dayTheme: DayAppTheme = DEFAULT_SETTINGS.dayTheme,
+  nightTheme: NightAppTheme = DEFAULT_SETTINGS.nightTheme,
+): ResolvedReaderTheme {
+  if (readingTheme !== 'follow') return readingTheme;
+  return resolveEffectiveAppTheme(appTheme, systemPrefersDark, dayTheme, nightTheme);
+}
+
+export function getReaderThemeClass(theme: ResolvedReaderTheme): string {
+  switch (theme) {
+    case 'classic-dark':
+      return 'dokeep-reader-theme-classic-dark';
+    case 'paper':
+      return 'dokeep-reader-theme-paper';
+    case 'light':
+      return 'dokeep-reader-theme-light';
+    case 'warm-night':
+      return 'dokeep-reader-theme-warm-night';
+    default:
+      return 'dokeep-reader-theme-charcoal';
+  }
+}
 
 export function normalizeReaderPrefs(partial?: Partial<ReaderPrefs> | null): ReaderPrefs {
   if (!partial) return { ...DEFAULT_READER_PREFS };
@@ -39,9 +170,7 @@ export function normalizeReaderPrefs(partial?: Partial<ReaderPrefs> | null): Rea
     contentWidth: VALID_WIDTHS.includes(partial.contentWidth as ReaderWidth)
       ? (partial.contentWidth as ReaderWidth)
       : DEFAULT_READER_PREFS.contentWidth,
-    readingTheme: VALID_THEMES.includes(partial.readingTheme as ReaderTheme)
-      ? (partial.readingTheme as ReaderTheme)
-      : DEFAULT_READER_PREFS.readingTheme,
+    readingTheme: normalizeReaderTheme(partial.readingTheme),
     expandAiSummary:
       typeof partial.expandAiSummary === 'boolean'
         ? partial.expandAiSummary
@@ -70,6 +199,22 @@ export type SettingsPatch = Omit<
 
 export function mergeSettings(partial?: Partial<AppSettings> | null): AppSettings {
   if (!partial) return structuredClone(DEFAULT_SETTINGS);
+  const normalizedTheme = normalizeAppTheme(partial.theme);
+  const rawDay = partial.dayTheme;
+  const rawNight = partial.nightTheme;
+  // 若旧配置是固定主题且尚未显式保存对应档位预设，自动迁移到对应档以保留用户当前色板
+  const dayTheme: DayAppTheme = VALID_DAY_THEMES.includes(rawDay as DayAppTheme)
+    ? (rawDay as DayAppTheme)
+    : normalizedTheme === 'paper' || normalizedTheme === 'light'
+      ? normalizedTheme
+      : DEFAULT_SETTINGS.dayTheme;
+  const nightTheme: NightAppTheme = VALID_NIGHT_THEMES.includes(rawNight as NightAppTheme)
+    ? (rawNight as NightAppTheme)
+    : normalizedTheme === 'classic-dark' ||
+        normalizedTheme === 'warm-night' ||
+        normalizedTheme === 'charcoal'
+      ? normalizedTheme
+      : DEFAULT_SETTINGS.nightTheme;
   return {
     ...DEFAULT_SETTINGS,
     ...partial,
@@ -93,6 +238,9 @@ export function mergeSettings(partial?: Partial<AppSettings> | null): AppSetting
         : DEFAULT_SETTINGS.nativeSync.ignoredBookmarkIds,
     },
     reader: normalizeReaderPrefs(partial.reader),
+    theme: normalizedTheme,
+    dayTheme,
+    nightTheme,
     rules: Array.isArray(partial.rules) ? partial.rules : DEFAULT_SETTINGS.rules,
     allowedDomains:
       Array.isArray(partial.allowedDomains) && partial.allowedDomains.length > 0

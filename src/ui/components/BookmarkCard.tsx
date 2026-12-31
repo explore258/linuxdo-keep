@@ -31,6 +31,7 @@ export interface BookmarkCardProps {
   /** 可选：同帖多楼层聚合信息（传入且 isMultiPost 为真时以合并卡片形态展示） */
   group?: TopicBookmarkGroup;
   folder?: FolderRecord;
+  selected?: boolean;
   sortBy?: BookmarkSortBy;
   sortOrder?: SortOrder;
   onOpenSnapshot: (bookmarkId: string) => void;
@@ -46,6 +47,7 @@ export function BookmarkCard({
   bookmark,
   group,
   folder,
+  selected = false,
   sortBy = 'createdAt',
   sortOrder = 'desc',
   onOpenSnapshot,
@@ -93,9 +95,13 @@ export function BookmarkCard({
     <article
       data-testid="bookmark-card"
       data-bookmark-id={bookmark.id}
+      data-read-status={isRead ? 'read' : 'unread'}
+      data-selected={selected ? 'true' : 'false'}
       className={cn(
-        'group rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 transition-colors duration-120 ease-out hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]',
-        isRead && 'opacity-75',
+        'group relative rounded-[11px] border p-3 transition-colors duration-120 ease-out',
+        selected
+          ? 'border-[var(--bg-selected-border)] bg-[var(--bg-selected)] shadow-[inset_3px_0_0_var(--accent-text)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]',
       )}
     >
       {/* 顶栏：标题 + 楼层 + 外链 */}
@@ -104,12 +110,20 @@ export function BookmarkCard({
           href={bookmark.url}
           target="_blank"
           rel="noopener noreferrer"
+          aria-current={selected ? 'true' : undefined}
           onClick={() => onOpenExternal?.(bookmark)}
-          className={cn(
-            'line-clamp-2 text-[13.5px] font-semibold leading-snug transition-colors duration-120 hover:text-[var(--accent-text)]',
-            isRead ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]',
-          )}
+          className="line-clamp-2 text-[15px] font-semibold leading-[1.45] text-[var(--text-primary)] transition-colors duration-120 hover:text-[var(--accent-text)]"
         >
+          {!isRead && (
+            <>
+              <span
+                aria-hidden="true"
+                data-testid="card-unread-dot"
+                className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-text)] align-middle"
+              />
+              <span className="sr-only">未读：</span>
+            </>
+          )}
           {bookmark.title}
         </a>
         <div className="flex shrink-0 items-center gap-0.5">
@@ -136,11 +150,16 @@ export function BookmarkCard({
               className={cn(
                 'rounded-lg p-1 transition-all duration-120 cursor-pointer',
                 isStarred
-                  ? 'text-amber-500 hover:bg-amber-500/10'
-                  : 'text-[var(--text-muted)] opacity-0 hover:bg-white/[0.06] hover:text-amber-500 group-hover:opacity-100 group-focus-within:opacity-100',
+                  ? 'text-[var(--warning-text)] hover:bg-[var(--warning-soft)]'
+                  : 'text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-control-hover)] hover:text-[var(--warning-text)] group-hover:opacity-100 group-focus-within:opacity-100',
               )}
             >
-              <Star className={cn('h-3.5 w-3.5', isStarred && 'fill-amber-400 text-amber-500')} />
+              <Star
+                className={cn(
+                  'h-3.5 w-3.5',
+                  isStarred && 'fill-amber-400 text-[var(--warning-text)]',
+                )}
+              />
             </button>
           )}
           <a
@@ -149,7 +168,7 @@ export function BookmarkCard({
             rel="noopener noreferrer"
             aria-label="打开原帖"
             onClick={() => onOpenExternal?.(bookmark)}
-            className="rounded-lg p-1 text-[var(--text-muted)] opacity-60 transition-all duration-120 hover:bg-slate-100 hover:text-[var(--text-primary)] hover:opacity-100 dark:hover:bg-white/[0.06]"
+            className="rounded-lg p-1 text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
           >
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
@@ -168,7 +187,7 @@ export function BookmarkCard({
 
       {/* 列表预览优先展示已采纳摘要 */}
       {(bookmark.summary || bookmark.excerpt || bookmark.legacySummary) && (
-        <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+        <p className="mt-1.5 line-clamp-2 text-[13px] leading-[1.6] text-[var(--text-secondary)]">
           {bookmark.summary || bookmark.excerpt || bookmark.legacySummary}
         </p>
       )}
@@ -270,7 +289,7 @@ export function BookmarkCard({
               href={link.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-slate-200 px-1.5 py-0.5 text-[11px] text-slate-600 hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:text-teal-300"
+              className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
             >
               <Link2 className="h-3 w-3 shrink-0" />
               <span className="truncate">{link.label}</span>
@@ -280,9 +299,9 @@ export function BookmarkCard({
       )}
 
       {/* 底栏：元信息 + 快捷操作 */}
-      <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]">
-        <div className="flex items-center gap-2 truncate">
-          <span>@{bookmark.author}</span>
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          <span className="truncate">@{bookmark.author}</span>
           {bookmark.discourseCategory && (
             <span className="truncate">{bookmark.discourseCategory}</span>
           )}
@@ -294,6 +313,7 @@ export function BookmarkCard({
           </span>
           <span
             data-testid="card-time"
+            className="shrink-0 whitespace-nowrap tabular-nums"
             title={
               sortBy === 'importedAt'
                 ? effectiveImportedAt !== undefined
@@ -324,7 +344,7 @@ export function BookmarkCard({
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5 opacity-65 transition-opacity duration-120 group-hover:opacity-100 group-focus-within:opacity-100">
+        <div className="flex shrink-0 items-center gap-0.5">
           {effectiveHasSnapshot && (
             <Button
               variant="ghost"
@@ -336,6 +356,7 @@ export function BookmarkCard({
                   ? `连读本帖 ${group.items.length} 个楼层离线快照 (${formatBytes(effectiveSnapshotBytes)})`
                   : `离线 Markdown 快照 (${formatBytes(effectiveSnapshotBytes)})`
               }
+              className="text-[var(--text-secondary)] hover:text-[var(--accent-text)]"
             >
               <FileText className="h-3.5 w-3.5" />
               <span>{isMultiPost ? '连读' : '快照'}</span>
@@ -345,13 +366,15 @@ export function BookmarkCard({
           <Button
             variant="ghost"
             size="icon"
-            className="h-7 w-7"
+            data-testid="card-read-toggle-btn"
+            data-read-status={isRead ? 'read' : 'unread'}
+            className={cn('h-7 w-7', isRead && 'text-[var(--accent-text)]')}
             aria-label={isRead ? '标记为未读' : '标记为已读'}
             onClick={() => onToggleRead(bookmark)}
             title={isRead ? '已读（点击切回未读）' : '标记已读'}
           >
             {isRead ? (
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent-text)]" />
             ) : (
               <Circle className="h-3.5 w-3.5" />
             )}
@@ -360,7 +383,7 @@ export function BookmarkCard({
           <Button
             variant="ghost"
             size="icon"
-            className="h-7 w-7"
+            className="h-7 w-7 opacity-80 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
             aria-label="重新 AI 分类"
             onClick={() => onReclassify(bookmark.id)}
             title="重新触发 AI 分类"
@@ -371,7 +394,7 @@ export function BookmarkCard({
           <Button
             variant="ghost"
             size="icon"
-            className="h-7 w-7 hover:text-[var(--danger-text)]"
+            className="h-7 w-7 opacity-80 transition-opacity hover:text-[var(--danger-text)] group-hover:opacity-100 group-focus-within:opacity-100"
             aria-label="删除收藏"
             onClick={() => onDelete(bookmark.id)}
             title="移入回收站"

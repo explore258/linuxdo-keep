@@ -255,7 +255,7 @@ describe('Discourse 原生书签分页导入与存活巡检 (discourse-import)',
       ).status,
     ).toBe('deleted');
 
-    // 第 14 楼已删但主楼仍在：返回 deleted，绝不拿主楼顶替
+    // 第 14 楼缺失但话题返回 HTTP 200：返回可重试的 missing-floor，绝不误判为已删除或拿主楼顶替
     expect(
       (
         await fetchPostCookedHtml({
@@ -265,7 +265,7 @@ describe('Discourse 原生书签分页导入与存活巡检 (discourse-import)',
           limiter,
         })
       ).status,
-    ).toBe('deleted');
+    ).toBe('missing-floor');
 
     // Discourse JSON 403：返回单帖 forbidden，不抛风控异常
     expect(

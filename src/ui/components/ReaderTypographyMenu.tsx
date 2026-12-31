@@ -9,6 +9,7 @@ import {
   type ReaderPrefs,
   type ReaderTheme,
   type ReaderWidth,
+  type ResolvedReaderTheme,
 } from '@/types';
 import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
 import { cn } from '@/ui/lib/utils';
@@ -28,6 +29,7 @@ export interface ReaderTypographyMenuProps {
   open: boolean;
   anchorRef: RefObject<HTMLElement | null>;
   prefs: ReaderPrefs;
+  effectiveTheme?: ResolvedReaderTheme;
   repositionKey?: string | number | boolean;
   onChange: (patch: Partial<ReaderPrefs>) => void;
   onClose: () => void;
@@ -43,28 +45,33 @@ export const READER_SIZE_OPTIONS: ReaderFontSize[] = [15, 17, 19, 21];
 
 export const READER_LINE_HEIGHT_OPTIONS: Array<{ value: ReaderLineHeight; label: string }> = [
   { value: 1.5, label: '紧凑' },
-  { value: 1.78, label: '标准' },
+  { value: 1.65, label: '默认' },
+  { value: 1.78, label: '舒展' },
   { value: 2, label: '宽松' },
 ];
 
 export const READER_PARA_GAP_OPTIONS: Array<{ value: ReaderParagraphGap; label: string }> = [
   { value: 6, label: '小' },
   { value: 12, label: '中' },
+  { value: 15, label: '默认' },
   { value: 19, label: '大' },
 ];
 
 export const READER_WIDTH_OPTIONS: Array<{ value: ReaderWidth; label: string }> = [
   { value: 580, label: '580' },
   { value: 720, label: '720' },
+  { value: 820, label: '820' },
   { value: 860, label: '860' },
   { value: 'full', label: '自适应' },
 ];
 
 export const READER_THEME_OPTIONS: Array<{ value: ReaderTheme; label: string; swatch: string }> = [
-  { value: 'follow', label: '跟随', swatch: 'bg-gradient-to-br from-[#141b24] to-[#ffffff]' },
-  { value: 'dark', label: '夜间', swatch: 'bg-[#141b24]' },
-  { value: 'paper', label: '暖纸', swatch: 'bg-[#f3ebdc]' },
-  { value: 'light', label: '浅色', swatch: 'bg-[#ffffff]' },
+  { value: 'follow', label: '跟随', swatch: 'bg-gradient-to-br from-[#1c1e20] to-[#fafaf9]' },
+  { value: 'charcoal', label: '炭灰', swatch: 'bg-[#1c1e20]' },
+  { value: 'classic-dark', label: '经典', swatch: 'bg-[#141b24]' },
+  { value: 'warm-night', label: '暖夜', swatch: 'bg-[#292621]' },
+  { value: 'paper', label: '暖纸', swatch: 'bg-[#f1ead9]' },
+  { value: 'light', label: '浅色', swatch: 'bg-[#fafaf9]' },
 ];
 
 const FONT_OPTIONS = READER_FONT_OPTIONS;
@@ -78,6 +85,7 @@ export function ReaderTypographyMenu({
   open,
   anchorRef,
   prefs,
+  effectiveTheme,
   repositionKey,
   onChange,
   onClose,
@@ -192,42 +200,47 @@ export function ReaderTypographyMenu({
           </div>
         </div>
 
-        {/* 行距 & 段距 */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <div>
-            <div className="mb-1 text-[11px] text-[var(--text-muted)]">行间距</div>
-            <div className="flex gap-1 rounded-lg bg-[var(--bg-control)] p-1">
-              {LINE_HEIGHT_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  data-testid={`reader-lh-${String(opt.value).replace('.', '_')}`}
-                  aria-pressed={prefs.lineHeight === opt.value}
-                  onClick={() => onChange({ lineHeight: opt.value })}
-                  className={choiceBtnClass(prefs.lineHeight === opt.value)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+        {/* 行距 */}
+        <div>
+          <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+            <span>行间距</span>
+            <span className="tabular-nums">{prefs.lineHeight}</span>
           </div>
+          <div className="flex gap-1 rounded-lg bg-[var(--bg-control)] p-1">
+            {LINE_HEIGHT_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                data-testid={`reader-lh-${String(opt.value).replace('.', '_')}`}
+                aria-pressed={prefs.lineHeight === opt.value}
+                onClick={() => onChange({ lineHeight: opt.value })}
+                className={choiceBtnClass(prefs.lineHeight === opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
 
-          <div>
-            <div className="mb-1 text-[11px] text-[var(--text-muted)]">段间距</div>
-            <div className="flex gap-1 rounded-lg bg-[var(--bg-control)] p-1">
-              {PARA_GAP_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  data-testid={`reader-gap-${opt.value}`}
-                  aria-pressed={prefs.paragraphGap === opt.value}
-                  onClick={() => onChange({ paragraphGap: opt.value })}
-                  className={choiceBtnClass(prefs.paragraphGap === opt.value)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+        {/* 段距 */}
+        <div>
+          <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+            <span>段间距</span>
+            <span className="tabular-nums">{prefs.paragraphGap} px</span>
+          </div>
+          <div className="flex gap-1 rounded-lg bg-[var(--bg-control)] p-1">
+            {PARA_GAP_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                data-testid={`reader-gap-${opt.value}`}
+                aria-pressed={prefs.paragraphGap === opt.value}
+                onClick={() => onChange({ paragraphGap: opt.value })}
+                className={choiceBtnClass(prefs.paragraphGap === opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -242,7 +255,7 @@ export function ReaderTypographyMenu({
                 data-testid={`reader-width-${opt.value}`}
                 aria-pressed={prefs.contentWidth === opt.value}
                 onClick={() => onChange({ contentWidth: opt.value })}
-                className={choiceBtnClass(prefs.contentWidth === opt.value)}
+                className={cn(choiceBtnClass(prefs.contentWidth === opt.value), 'px-1.5')}
               >
                 {opt.label}
               </button>
@@ -255,6 +268,15 @@ export function ReaderTypographyMenu({
           <div className="mb-1 text-[11px] text-[var(--text-muted)]">
             阅读主题（仅作用于阅读区）
           </div>
+          {prefs.readingTheme === 'follow' && (
+            <div
+              data-testid="reader-theme-follow-hint"
+              className="mb-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1 text-[11px] text-[var(--text-secondary)]"
+            >
+              当前沿用旧版「跟随应用」模式（当前生效：
+              {effectiveTheme === 'light' ? '浅色' : '炭灰'}），点击下方任一主题可固定。
+            </div>
+          )}
           <div className="grid grid-cols-4 gap-1 rounded-lg bg-[var(--bg-control)] p-1">
             {THEME_OPTIONS.map((opt) => (
               <button

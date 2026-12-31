@@ -12,6 +12,9 @@
   --bg-elevated: #ffffff;
   --bg-muted: #e8eef5;
   --bg-selected: #e6f6f3;
+  --bg-selected-border: rgba(15, 118, 110, 0.45);
+  --bg-table-head: #f0f2f0;
+  --reader-link: #186e61;
   --bg-control: rgba(15, 23, 42, 0.03);
   --bg-control-hover: rgba(15, 23, 42, 0.07);
 
@@ -29,7 +32,7 @@
   --accent-soft: rgba(15, 118, 110, 0.11);
   --accent-text: #0f766e;
   --accent-fg: #ffffff;
-  --focus-ring: rgba(15, 118, 110, 0.5);
+  --focus-ring: #0f766e;
 
   --danger-text: #be123c;
   --danger-soft: rgba(225, 29, 72, 0.1);
@@ -48,7 +51,51 @@
 
 .dark {
   color-scheme: dark;
-  /* 深色 V5 四级逐级提亮：导航 #0B1017 → 列表 #10161E → 正文 #141B24 → 面板 #1B2531 */
+  /* 深色 v1.6.0 中性炭灰层次：侧栏 #17191B → 画布 #1C1E20 → 卡片 #222527 → 浮层 #25282B */
+  --bg-base: #17191b;
+  --bg-canvas: #1c1e20;
+  --bg-surface: #222527;
+  --bg-surface-hover: #292d30;
+  --bg-elevated: #25282b;
+  --bg-muted: #292d30;
+  --bg-selected: #23312f;
+  --bg-selected-border: #466a62;
+  --bg-table-head: #272a2b;
+  --reader-link: #8fe3d5;
+  --bg-control: rgba(255, 255, 255, 0.05);
+  --bg-control-hover: rgba(255, 255, 255, 0.1);
+
+  --text-primary: #eef0ee;
+  --text-body: #dbdddb;
+  --text-secondary: #b7bfbf;
+  --text-muted: #9ba6a7;
+
+  --border-subtle: #34383a;
+  --border-strong: #464c4f;
+
+  /* 主按钮青绿 #208476 配纯白字（对比度 >4.5:1），文字与指示器使用青绿 #77D8C9 */
+  --accent: #208476;
+  --accent-hover: #1b7367;
+  --accent-soft: #213b37;
+  --accent-text: #77d8c9;
+  --accent-fg: #ffffff;
+  --focus-ring: #77d8c9;
+
+  --danger-text: #ff9a9e;
+  --danger-soft: rgba(255, 86, 86, 0.16);
+  --warning-text: #ebc58a;
+  --warning-soft: rgba(235, 197, 138, 0.14);
+  --indigo-text: #c4b5fd;
+  --indigo-soft: rgba(139, 92, 246, 0.16);
+  --emerald-text: #77d8c9;
+  --emerald-soft: rgba(119, 216, 201, 0.14);
+  --shadow-popover: 0 18px 60px rgba(0, 0, 0, 0.45);
+}
+
+/* 全局插件主题：v1.5.0 经典深色（提取自基线 1763723 真实色板） */
+html[data-app-theme="classic-dark"],
+.dokeep-reader-theme-classic-dark {
+  color-scheme: dark;
   --bg-base: #0b1017;
   --bg-canvas: #10161e;
   --bg-surface: #141b24;
@@ -56,6 +103,9 @@
   --bg-elevated: #1b2531;
   --bg-muted: #18222e;
   --bg-selected: #172d32;
+  --bg-selected-border: rgba(87, 220, 198, 0.45);
+  --bg-table-head: #18222e;
+  --reader-link: #57dcc6;
   --bg-control: rgba(255, 255, 255, 0.04);
   --bg-control-hover: rgba(255, 255, 255, 0.08);
 
@@ -67,7 +117,6 @@
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
 
-  /* 深色主按钮配纯白字（对比度 ≥5:1），文字与指示器使用 V5 青绿 #57DCC6 */
   --accent: #107e73;
   --accent-hover: #139888;
   --accent-soft: rgba(87, 220, 198, 0.14);
@@ -84,6 +133,88 @@
   --emerald-text: #6ee7b7;
   --emerald-soft: rgba(16, 185, 129, 0.16);
   --shadow-popover: 0 20px 56px rgba(0, 0, 0, 0.52);
+}
+
+/* 全局插件主题：暖夜 */
+html[data-app-theme="warm-night"] {
+  color-scheme: dark;
+  --bg-base: #1f1c17;
+  --bg-canvas: #221f1a;
+  --bg-surface: #292621;
+  --bg-surface-hover: #332e26;
+  --bg-elevated: #312c24;
+  --bg-muted: #332e26;
+  --bg-selected: #3b3326;
+  --bg-selected-border: #8f7240;
+  --bg-table-head: #332e26;
+  --reader-link: #ead094;
+  --bg-control: rgba(245, 235, 211, 0.06);
+  --bg-control-hover: rgba(245, 235, 211, 0.12);
+
+  --text-primary: #f5ebd3;
+  --text-body: #e1dbcc;
+  --text-secondary: #cbc2ad;
+  --text-muted: #b0a690;
+
+  --border-subtle: #484237;
+  --border-strong: #5d5547;
+
+  --accent: #8f7240;
+  --accent-hover: #7b6134;
+  --accent-soft: rgba(234, 208, 148, 0.15);
+  --accent-text: #ead094;
+  --accent-fg: #ffffff;
+  --focus-ring: #ead094;
+  --danger-text: #f3a1a1;
+  --danger-soft: rgba(243, 161, 161, 0.14);
+  --warning-text: #f0ca86;
+  --warning-soft: rgba(240, 202, 134, 0.14);
+  --indigo-text: #d5c8f6;
+  --indigo-soft: rgba(180, 160, 235, 0.16);
+  --emerald-text: #9fd8c4;
+  --emerald-soft: rgba(119, 216, 201, 0.14);
+  --shadow-popover: 0 20px 56px rgba(0, 0, 0, 0.45);
+}
+
+/* 全局插件主题：暖纸 */
+html[data-app-theme="paper"] {
+  color-scheme: light;
+  --bg-base: #e3d7be;
+  --bg-canvas: #e9dfca;
+  --bg-surface: #f1ead9;
+  --bg-surface-hover: #e2d6bc;
+  --bg-elevated: #f5efe1;
+  --bg-muted: #e9dfca;
+  --bg-selected: #e5d7b8;
+  --bg-selected-border: #8f6b32;
+  --bg-table-head: #e9dfca;
+  --reader-link: #735121;
+  --bg-control: rgba(48, 41, 29, 0.055);
+  --bg-control-hover: rgba(48, 41, 29, 0.11);
+
+  --text-primary: #30291d;
+  --text-body: #473f32;
+  --text-secondary: #5a4f3f;
+  --text-muted: #6c604e;
+
+  --border-subtle: #d4c8ae;
+  --border-strong: #bfb091;
+
+  --accent: #735121;
+  --accent-hover: #5c4019;
+  --accent-soft: rgba(115, 81, 33, 0.12);
+  --accent-text: #735121;
+  --accent-fg: #ffffff;
+  --focus-ring: #735121;
+  --danger-text: #a61b39;
+  --danger-soft: rgba(166, 27, 57, 0.11);
+  --warning-text: #854d0e;
+  --warning-soft: rgba(180, 110, 15, 0.14);
+  --indigo-text: #5b21b6;
+  --indigo-soft: rgba(91, 33, 182, 0.11);
+  --emerald-text: #0f6255;
+  --emerald-soft: rgba(15, 98, 85, 0.11);
+  --shadow-popover: 0 14px 36px rgba(48, 41, 29, 0.14);
 }
 
 html {
@@ -121,7 +252,7 @@ body {
 .dokeep-prose-full {
   font-family: var(--reader-font-family, inherit);
   font-size: var(--reader-font-size, 17px);
-  line-height: var(--reader-line-height, 1.78);
+  line-height: var(--reader-line-height, 1.65);
   overflow-wrap: anywhere;
 }
 
@@ -130,12 +261,12 @@ body {
 .dokeep-prose-full > ol,
 .dokeep-prose-full > blockquote {
   margin-top: 0;
-  margin-bottom: var(--reader-para-gap, 12px);
+  margin-bottom: var(--reader-para-gap, 15px);
 }
 
 .dokeep-prose-full > h3 {
-  margin-top: calc(var(--reader-para-gap, 12px) * 1.45);
-  margin-bottom: calc(var(--reader-para-gap, 12px) * 0.65);
+  margin-top: calc(var(--reader-para-gap, 15px) * 1.45);
+  margin-bottom: calc(var(--reader-para-gap, 15px) * 0.65);
 }
 
 .dokeep-prose-full > *:first-child {
@@ -146,59 +277,227 @@ body {
   margin-bottom: 0;
 }
 
-/* 独立阅读区主题（仅作用于 <main> 阅读区，不影响左栏/中栏与应用主题） */
-.dokeep-reader-theme-paper {
-  --bg-surface: #f3ebdc;
-  --bg-canvas: #ece3d1;
-  --bg-surface-hover: #e7decb;
-  --bg-muted: #e6dcc8;
-  --bg-control: rgba(60, 52, 45, 0.055);
-  --bg-control-hover: rgba(60, 52, 45, 0.11);
+/* 侧栏快照紧凑正文：默认 12px/1.625/12px，接入共享阅读偏好 CSS 变量时实时跟随 */
+.dokeep-prose-compact {
+  font-family: var(--reader-font-family, inherit);
+  font-size: var(--reader-font-size, 12px);
+  line-height: var(--reader-line-height, 1.625);
+  overflow-wrap: anywhere;
+}
 
-  --text-primary: #2d261f;
-  --text-body: #3c342d;
-  --text-secondary: #5a4f44;
-  --text-muted: #6e6255;
+.dokeep-prose-compact > p,
+.dokeep-prose-compact > ul,
+.dokeep-prose-compact > ol,
+.dokeep-prose-compact > blockquote {
+  margin-top: 0;
+  margin-bottom: var(--reader-para-gap, 12px);
+}
 
-  --border-subtle: rgba(60, 52, 45, 0.13);
-  --border-strong: rgba(60, 52, 45, 0.22);
+.dokeep-prose-compact > h3 {
+  margin-top: calc(var(--reader-para-gap, 12px) * 1.25);
+  margin-bottom: calc(var(--reader-para-gap, 12px) * 0.5);
+}
 
-  --accent: #0f766e;
-  --accent-hover: #115e59;
-  --accent-soft: rgba(0, 115, 100, 0.12);
-  --accent-text: #006d5e;
+.dokeep-prose-compact > *:first-child {
+  margin-top: 0;
+}
+
+.dokeep-prose-compact > *:last-child {
+  margin-bottom: 0;
+}
+
+/* 阅读器表格容器查询：普通三列及以下表格窄屏完整显示，宽表仅在表格区域横向滚动 */
+.dokeep-md-table-wrapper {
+  container-type: inline-size;
+  scrollbar-width: thin;
+}
+
+.dokeep-md-table-compact {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.dokeep-md-table-compact th,
+.dokeep-md-table-compact td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+
+.dokeep-md-table-compact[data-table-cols="3"] th:first-child,
+.dokeep-md-table-compact[data-table-cols="3"] td:first-child {
+  width: 22%;
+}
+
+.dokeep-md-table-compact[data-table-cols="3"] th:nth-child(2),
+.dokeep-md-table-compact[data-table-cols="3"] td:nth-child(2) {
+  width: 36%;
+}
+
+@container (max-width: 520px) {
+  .dokeep-md-table-compact {
+    font-size: 0.86em;
+  }
+
+  .dokeep-md-table-compact th,
+  .dokeep-md-table-compact td {
+    padding: 6px;
+  }
+
+  .dokeep-md-table-compact[data-table-cols="3"] th:first-child,
+  .dokeep-md-table-compact[data-table-cols="3"] td:first-child {
+    width: 66px;
+  }
+
+  .dokeep-md-table-compact[data-table-cols="3"] th:nth-child(2),
+  .dokeep-md-table-compact[data-table-cols="3"] td:nth-child(2) {
+    width: 37%;
+  }
+}
+
+.dokeep-md-table-scroll {
+  width: 100%;
+  min-width: max-content;
+  border-collapse: collapse;
+}
+
+/* 独立阅读区主题（仅作用于阅读区，支持炭灰 / 暖夜 / 暖纸 / 浅色） */
+.dokeep-reader-theme-charcoal,
+.dokeep-reader-theme-dark {
+  color-scheme: dark;
+  --bg-surface: #1c1e20;
+  --bg-canvas: #17191b;
+  --bg-surface-hover: #292d30;
+  --bg-elevated: #25282b;
+  --bg-muted: #272a2b;
+  --bg-table-head: #272a2b;
+  --bg-control: rgba(255, 255, 255, 0.05);
+  --bg-control-hover: rgba(255, 255, 255, 0.1);
+
+  --text-primary: #f3f3f0;
+  --text-body: #dbdddb;
+  --text-secondary: #b7bfbf;
+  --text-muted: #9ba6a7;
+
+  --border-subtle: #3c3e3e;
+  --border-strong: #4e5355;
+
+  --accent: #208476;
+  --accent-hover: #1b7367;
+  --accent-soft: #213b37;
+  --accent-text: #77d8c9;
+  --reader-link: #8fe3d5;
   --accent-fg: #ffffff;
-  --danger-text: #be123c;
-  --danger-soft: rgba(225, 29, 72, 0.11);
-  --warning-text: #92400e;
-  --warning-soft: rgba(217, 119, 6, 0.14);
+  --focus-ring: #77d8c9;
+  --danger-text: #ff9a9e;
+  --danger-soft: rgba(255, 86, 86, 0.16);
+  --warning-text: #ebc58a;
+  --warning-soft: rgba(235, 197, 138, 0.14);
+  --indigo-text: #c4b5fd;
+  --indigo-soft: rgba(139, 92, 246, 0.16);
+  --emerald-text: #77d8c9;
+  --emerald-soft: rgba(119, 216, 201, 0.14);
+}
+
+.dokeep-reader-theme-warm-night {
+  color-scheme: dark;
+  --bg-surface: #292621;
+  --bg-canvas: #221f1a;
+  --bg-surface-hover: #332e26;
+  --bg-elevated: #312c24;
+  --bg-muted: #332e26;
+  --bg-table-head: #332e26;
+  --bg-control: rgba(245, 235, 211, 0.06);
+  --bg-control-hover: rgba(245, 235, 211, 0.12);
+
+  --text-primary: #f5ebd3;
+  --text-body: #e1dbcc;
+  --text-secondary: #cbc2ad;
+  --text-muted: #b0a690;
+
+  --border-subtle: #484237;
+  --border-strong: #5d5547;
+
+  --accent: #8f7240;
+  --accent-hover: #7b6134;
+  --accent-soft: rgba(234, 208, 148, 0.15);
+  --accent-text: #ead094;
+  --reader-link: #ead094;
+  --accent-fg: #ffffff;
+  --focus-ring: #ead094;
+  --danger-text: #f3a1a1;
+  --danger-soft: rgba(243, 161, 161, 0.14);
+  --warning-text: #f0ca86;
+  --warning-soft: rgba(240, 202, 134, 0.14);
+  --indigo-text: #d5c8f6;
+  --indigo-soft: rgba(180, 160, 235, 0.16);
+  --emerald-text: #9fd8c4;
+  --emerald-soft: rgba(119, 216, 201, 0.14);
+}
+
+.dokeep-reader-theme-paper {
+  color-scheme: light;
+  --bg-surface: #f1ead9;
+  --bg-canvas: #e9dfca;
+  --bg-surface-hover: #e2d6bc;
+  --bg-elevated: #f5efe1;
+  --bg-muted: #e9dfca;
+  --bg-table-head: #e9dfca;
+  --bg-control: rgba(48, 41, 29, 0.055);
+  --bg-control-hover: rgba(48, 41, 29, 0.11);
+
+  --text-primary: #30291d;
+  --text-body: #473f32;
+  --text-secondary: #5a4f3f;
+  --text-muted: #6c604e;
+
+  --border-subtle: #d4c8ae;
+  --border-strong: #bfb091;
+
+  --accent: #735121;
+  --accent-hover: #5c4019;
+  --accent-soft: rgba(115, 81, 33, 0.12);
+  --accent-text: #735121;
+  --reader-link: #735121;
+  --accent-fg: #ffffff;
+  --focus-ring: #735121;
+  --danger-text: #a61b39;
+  --danger-soft: rgba(166, 27, 57, 0.11);
+  --warning-text: #854d0e;
+  --warning-soft: rgba(180, 110, 15, 0.14);
   --indigo-text: #5b21b6;
   --indigo-soft: rgba(91, 33, 182, 0.11);
-  --emerald-text: #047857;
-  --emerald-soft: rgba(4, 120, 87, 0.11);
+  --emerald-text: #0f6255;
+  --emerald-soft: rgba(15, 98, 85, 0.11);
 }
 
 .dokeep-reader-theme-light {
-  --bg-surface: #ffffff;
-  --bg-canvas: #f8fafc;
-  --bg-surface-hover: #f1f5f9;
-  --bg-muted: #e8eef5;
-  --bg-control: rgba(15, 23, 42, 0.035);
-  --bg-control-hover: rgba(15, 23, 42, 0.075);
+  color-scheme: light;
+  --bg-surface: #fafaf9;
+  --bg-canvas: #f0f2f0;
+  --bg-surface-hover: #e9ecea;
+  --bg-elevated: #ffffff;
+  --bg-muted: #f0f2f0;
+  --bg-table-head: #f0f2f0;
+  --bg-control: rgba(28, 34, 36, 0.04);
+  --bg-control-hover: rgba(28, 34, 36, 0.08);
 
-  --text-primary: #0f172a;
-  --text-body: #1e293b;
-  --text-secondary: #475569;
-  --text-muted: #526277;
+  --text-primary: #1c2224;
+  --text-body: #383c3d;
+  --text-secondary: #4c5456;
+  --text-muted: #5f686b;
 
-  --border-subtle: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --border-subtle: #d8dddc;
+  --border-strong: #bcc4c2;
 
-  --accent: #0f766e;
-  --accent-hover: #115e59;
-  --accent-soft: rgba(15, 118, 110, 0.11);
-  --accent-text: #0f766e;
+  --accent: #186e61;
+  --accent-hover: #13594e;
+  --accent-soft: rgba(24, 110, 97, 0.11);
+  --accent-text: #186e61;
+  --reader-link: #186e61;
   --accent-fg: #ffffff;
+  --focus-ring: #186e61;
   --danger-text: #be123c;
   --danger-soft: rgba(225, 29, 72, 0.1);
   --warning-text: #92400e;
@@ -207,37 +506,6 @@ body {
   --indigo-soft: rgba(109, 40, 217, 0.1);
   --emerald-text: #047857;
   --emerald-soft: rgba(4, 120, 87, 0.1);
-}
-
-.dokeep-reader-theme-dark {
-  --bg-surface: #141b24;
-  --bg-canvas: #10161e;
-  --bg-surface-hover: #19222d;
-  --bg-muted: #18222e;
-  --bg-control: rgba(255, 255, 255, 0.045);
-  --bg-control-hover: rgba(255, 255, 255, 0.09);
-
-  --text-primary: #e6edf5;
-  --text-body: #d0d9e4;
-  --text-secondary: #a4b4c5;
-  --text-muted: #8a9bb0;
-
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
-
-  --accent: #107e73;
-  --accent-hover: #139888;
-  --accent-soft: rgba(87, 220, 198, 0.14);
-  --accent-text: #57dcc6;
-  --accent-fg: #ffffff;
-  --danger-text: #ff8086;
-  --danger-soft: rgba(255, 86, 86, 0.15);
-  --warning-text: #edbd77;
-  --warning-soft: rgba(237, 189, 119, 0.14);
-  --indigo-text: #c4b5fd;
-  --indigo-soft: rgba(139, 92, 246, 0.16);
-  --emerald-text: #6ee7b7;
-  --emerald-soft: rgba(16, 185, 129, 0.16);
 }
 
 /* 细滚动条 */

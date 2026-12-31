@@ -1,4 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
   ArrowDown,
@@ -61,6 +62,7 @@ import {
   useState,
 } from 'react';
 import { isLlmConfigured } from '@/core/ai/client';
+import { vaultDb } from '@/core/db';
 import {
   addTagToBookmark,
   applyAiSuggestionsBatch,
@@ -70,7 +72,8 @@ import {
   deleteFolder,
   dismissAiSuggestionsBatchDetailed,
   emptyTrash,
-  getSnapshotMarkdown,
+  getSnapshotContent,
+  getSnapshotHistory,
   getSuggestionVersion,
   markAllBookmarksRead,
   moveBookmarksFolderBatch,
@@ -91,14 +94,20 @@ import {
   updateFolder,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
-import { appendIgnoredNativeBookmarkIds, patchSettings } from '@/core/settings/store';
+import {
+  appendIgnoredNativeBookmarkIds,
+  getDayNightToggleTarget,
+  getReaderThemeClass,
+  patchSettings,
+  resolveEffectiveReaderTheme,
+} from '@/core/settings/store';
 import { exportBookmarksToObsidianMarkdown } from '@/core/sync/exporter';
 import { computeTagStats, getPromotableDiscourseTags } from '@/core/tags/normalize';
 import type { BookmarkRecord, BookmarkSortBy, ReaderPrefs, ReadStatus, SortOrder } from '@/types';
 import { BulkActionBar } from '@/ui/components/BulkActionBar';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { extractMarkdownHeadings, MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
-import { MultiFloorReader } from '@/ui/components/MultiFloorReader';
+import { FloorTocMenu, MultiFloorReader } from '@/ui/components/MultiFloorReader';
 import { NativeTaskPanel } from '@/ui/components/NativeTaskPanel';
 import { PendingDeleteCard } from '@/ui/components/PendingDeleteCard';
 import { type OutlineEntry, ReaderOutline } from '@/ui/components/ReaderOutline';
@@ -116,6 +125,7 @@ import {
 } from '@/ui/components/ReviewWorkspace';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
+import { SnapshotRestoreModal, SnapshotUpdateModal } from '@/ui/components/SnapshotUpdateModal';
 import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
 import {
   Badge,
@@ -130,7 +140,12 @@ import {
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
-import { useAppSettings, useVaultFolders, useVaultLibrary } from '@/ui/hooks/useVaultData';
+import {
+  useAppSettings,
+  useSystemPrefersDark,
+  useVaultFolders,
+  useVaultLibrary,
+} from '@/ui/hooks/useVaultData';
 import {
   buildCombinedTopicMarkdown,
   buildFloorLabel,
@@ -288,6 +303,15 @@ export function VaultFullPageApp() {
   const { bookmarks, trashBookmarks, stats } = useVaultLibrary();
   const folders = useVaultFolders();
   const { settings, setSettings, loaded: settingsLoaded } = useAppSettings();
+  const systemPrefersDark = useSystemPrefersDark();
+  const effectiveReaderTheme = resolveEffectiveReaderTheme(
+    settings.reader.readingTheme,
+    settings.theme,
+    systemPrefersDark,
+    settings.dayTheme,
+    settings.nightTheme,
+  );
+  const themeToggleInfo = getDayNightToggleTarget(settings, systemPrefersDark);
 
   const vaultRootRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState<number>(() =>
@@ -351,6 +375,17 @@ export function VaultFullPageApp() {
   const draftRevisionsRef = useRef<Map<string, number>>(new Map());
 
   const [groupSnapshots, setGroupSnapshots] = useState<Record<string, string>>({});
+  const [groupStructures, setGroupStructures] = useState<
+    Record<string, import('@/core/discourse/content-model').StructuredBlock[]>
+  >({});
+  const [groupStructureDegraded, setGroupStructureDegraded] = useState<Record<string, string>>({});
+  const [snapshotRefreshNonce, setSnapshotRefreshNonce] = useState(0);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [restoreModalOpen, setRestoreModalOpen] = useState(false);
+  const [updateInitialFloorId, setUpdateInitialFloorId] = useState<string>('');
+  const readerUpdateBtnRef = useRef<HTMLButtonElement | null>(null);
+  const modalReturnFocusRef = useRef<HTMLElement | null>(null);
+  const [activeCurrentRevision, setActiveCurrentRevision] = useState(0);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
@@ -360,6 +395,7 @@ export function VaultFullPageApp() {
   const [typographyOpen, setTypographyOpen] = useState(false);
   const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
   const [readerMoreOpen, setReaderMoreOpen] = useState(false);
+  const [moreCategoryExpanded, setMoreCategoryExpanded] = useState(false);
   const [summaryExpanded, setSummaryExpanded] = useState(true);
   const [timeDetailsExpanded, setTimeDetailsExpanded] = useState(false);
   const [savedReturnView, setSavedReturnView] = useState<SavedReadingView | null>(null);
@@ -846,10 +882,10 @@ export function VaultFullPageApp() {
   }, [isTrashView, selectedFolderId, activeGroup, bookmarks]);
 
   const activeGroupSnapSig = activeGroup
-    ? activeGroup.items
+    ? `${activeGroup.items
         .filter((b) => b.hasSnapshot)
         .map((b) => `${b.id}\u0001${b.snapshotSizeBytes}\u0001${b.updatedAt}`)
-        .join('\u0002')
+        .join('\u0002')}\u0003${snapshotRefreshNonce}`
     : '';
 
   const loadedGroupSnapshotsRef = useRef<Record<string, string>>({});
@@ -859,16 +895,21 @@ export function VaultFullPageApp() {
     if (!activeGroupSnapSig) {
       loadedGroupSnapshotsRef.current = {};
       setGroupSnapshots({});
+      setGroupStructures({});
+      setGroupStructureDegraded({});
       setSnapshotLoading(false);
       return;
     }
     const targetIds = activeGroupSnapSig
+      .split('\u0003')[0]!
       .split('\u0002')
       .map((entry) => entry.split('\u0001')[0])
       .filter((id): id is string => Boolean(id));
     if (targetIds.length === 0) {
       loadedGroupSnapshotsRef.current = {};
       setGroupSnapshots({});
+      setGroupStructures({});
+      setGroupStructureDegraded({});
       setSnapshotLoading(false);
       return;
     }
@@ -880,24 +921,46 @@ export function VaultFullPageApp() {
     }
     void Promise.all(
       targetIds.map(async (id) => {
-        const md = await getSnapshotMarkdown(id);
-        return [id, md ?? ''] as const;
+        try {
+          const content = await getSnapshotContent(id);
+          return [id, content, null] as const;
+        } catch (err) {
+          return [id, null, (err as Error).message || '快照读取失败'] as const;
+        }
       }),
     )
       .then((entries) => {
         if (!active) return;
         const map: Record<string, string> = {};
-        for (const [id, md] of entries) {
-          map[id] = md;
+        const structMap: Record<
+          string,
+          import('@/core/discourse/content-model').StructuredBlock[]
+        > = {};
+        const degradedMap: Record<string, string> = {};
+        for (const [id, content, readErr] of entries) {
+          map[id] = content?.markdown ?? '';
+          if (content?.structuredBlocks) {
+            structMap[id] = content.structuredBlocks;
+          }
+          if (readErr) {
+            degradedMap[id] = `快照读取失败（${readErr}）`;
+          } else if (content?.structureDegraded) {
+            degradedMap[id] = content.degradeReason ?? '附加结构异常，已回退 Markdown 显示';
+          }
         }
         const prev = loadedGroupSnapshotsRef.current;
         const prevKeys = Object.keys(prev);
         const unchanged =
-          prevKeys.length === entries.length && entries.every(([id, md]) => prev[id] === md);
+          prevKeys.length === entries.length &&
+          entries.every(([id, content]) => prev[id] === (content?.markdown ?? ''));
         if (!unchanged) {
           loadedGroupSnapshotsRef.current = map;
           setGroupSnapshots(map);
         }
+        setGroupStructures(structMap);
+        setGroupStructureDegraded(degradedMap);
+        const primaryEntry = entries.find(([id]) => id === activeBookmark?.id);
+        setActiveCurrentRevision(primaryEntry?.[1]?.revision ?? 0);
       })
       .finally(() => {
         if (active) setSnapshotLoading(false);
@@ -905,7 +968,65 @@ export function VaultFullPageApp() {
     return () => {
       active = false;
     };
-  }, [activeGroupSnapSig]);
+  }, [activeGroupSnapSig, activeBookmark?.id]);
+
+  // 切篇时关闭未确认的更新/恢复对话框
+  const prevActiveBookmarkIdRef = useRef<string | undefined>(activeBookmark?.id);
+  useEffect(() => {
+    if (prevActiveBookmarkIdRef.current !== activeBookmark?.id) {
+      prevActiveBookmarkIdRef.current = activeBookmark?.id;
+      setUpdateModalOpen(false);
+      setRestoreModalOpen(false);
+    }
+  }, [activeBookmark?.id]);
+
+  // 实时跨窗口订阅当前主楼层是否存在可恢复的本机上一版历史
+  const liveActiveHistory = useLiveQuery(
+    async () => {
+      const id = activeBookmark?.id;
+      const _nonce = snapshotRefreshNonce;
+      if (!id || _nonce < 0) return null;
+      return (await vaultDb.snapshotHistory.get(id)) ?? null;
+    },
+    [activeBookmark?.id, snapshotRefreshNonce],
+    null,
+  );
+  const activeHistory = liveActiveHistory ?? null;
+
+  const resolveCurrentVisibleFloorId = useCallback((): string => {
+    const fallback = activeBookmark?.id ?? '';
+    if (!activeGroup?.isMultiPost) return fallback;
+    const sections = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-testid="reader-floor-section"][data-floor-id]'),
+    );
+    if (sections.length === 0) return fallback;
+    const anchorTop = 140;
+    let bestId = fallback;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const el of sections) {
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom <= 60) continue;
+      const dist = Math.abs(rect.top - anchorTop);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestId = el.dataset.floorId || fallback;
+      }
+    }
+    return bestId;
+  }, [activeBookmark?.id, activeGroup?.isMultiPost]);
+
+  const openUpdateModal = useCallback(
+    (source: 'toolbar' | 'more') => {
+      modalReturnFocusRef.current =
+        source === 'toolbar' ? readerUpdateBtnRef.current : readerMoreBtnRef.current;
+      setUpdateInitialFloorId(resolveCurrentVisibleFloorId());
+      setUpdateModalOpen(true);
+    },
+    [resolveCurrentVisibleFloorId],
+  );
+
+  // 确保旧版 getSnapshotHistory 仍可被其他分支引用
+  void getSnapshotHistory;
 
   const snapshotMd = useMemo(() => {
     if (!activeGroup) return '';
@@ -1454,8 +1575,7 @@ export function VaultFullPageApp() {
   };
 
   const toggleTheme = async () => {
-    const nextTheme = settings.theme === 'dark' ? 'light' : 'dark';
-    const next = await patchSettings({ theme: nextTheme });
+    const next = await patchSettings({ theme: themeToggleInfo.target });
     setSettings(next);
   };
 
@@ -1526,16 +1646,20 @@ export function VaultFullPageApp() {
 
   const handleChangeGroupFolder = async (group: TopicBookmarkGroup, folderId: string) => {
     const folderName = foldersMap.get(folderId)?.name ?? folderId;
-    if (group.isMultiPost) {
-      await moveBookmarksFolderBatch(
-        group.items.map((b) => b.id),
-        folderId,
-      );
-      flash(`已将该帖 ${group.items.length} 个楼层移至「${folderName}」`);
-      return;
+    try {
+      if (group.isMultiPost) {
+        await moveBookmarksFolderBatch(
+          group.items.map((b) => b.id),
+          folderId,
+        );
+        flash(`已将该帖 ${group.items.length} 个楼层移至「${folderName}」`);
+        return;
+      }
+      await moveBookmarksFolderBatch([group.primary.id], folderId);
+      flash(`已移至「${folderName}」`);
+    } catch {
+      flash('更新分类失败，请重试');
     }
-    await moveBookmarksFolderBatch([group.primary.id], folderId);
-    flash('已更新分类');
   };
 
   const handleUnifyTopicToFolder = async (topicId: number, folderId: string) => {
@@ -2313,12 +2437,12 @@ export function VaultFullPageApp() {
       noteDirtyRef.current = false;
       noteDraftRef.current = activeBookmarkNote;
       setNoteDraft(activeBookmarkNote);
-      setNoteExpanded(Boolean(activeBookmarkNote));
+      setNoteExpanded(false);
       setNoteSaveState('idle');
     } else if (!noteDirtyRef.current && activeBookmarkNote !== noteDraftRef.current) {
       noteDraftRef.current = activeBookmarkNote;
       setNoteDraft(activeBookmarkNote);
-      if (activeBookmarkNote) setNoteExpanded(true);
+      setNoteExpanded(false);
     }
   }, [activeBookmarkId, activeBookmarkNote]);
 
@@ -2336,6 +2460,7 @@ export function VaultFullPageApp() {
     setActiveHeadingId(null);
     setCategoryMenuOpen(false);
     setReaderMoreOpen(false);
+    setMoreCategoryExpanded(false);
     setTypographyOpen(false);
 
     if (
@@ -2652,6 +2777,7 @@ export function VaultFullPageApp() {
     if (!activeGroupKey || !hasToc) return;
     setCategoryMenuOpen(false);
     setReaderMoreOpen(false);
+    setMoreCategoryExpanded(false);
     setTypographyOpen(false);
     setManualOutlineChoice((prev) => ({
       ...prev,
@@ -2788,6 +2914,7 @@ export function VaultFullPageApp() {
   const handleReturnToList = useCallback(() => {
     setCategoryMenuOpen(false);
     setReaderMoreOpen(false);
+    setMoreCategoryExpanded(false);
     setTypographyOpen(false);
     setNarrowPane('list');
   }, []);
@@ -3103,14 +3230,7 @@ export function VaultFullPageApp() {
 
   const activeFolder = activeBookmark ? foldersMap.get(activeBookmark.folderId) : undefined;
 
-  const readerThemeClass =
-    settings.reader.readingTheme === 'paper'
-      ? 'dokeep-reader-theme-paper'
-      : settings.reader.readingTheme === 'light'
-        ? 'dokeep-reader-theme-light'
-        : settings.reader.readingTheme === 'dark'
-          ? 'dokeep-reader-theme-dark'
-          : '';
+  const readerThemeClass = getReaderThemeClass(effectiveReaderTheme);
 
   const articleStyle = useMemo<CSSProperties>(
     () =>
@@ -3667,11 +3787,11 @@ export function VaultFullPageApp() {
             variant="outline"
             size="icon"
             className="h-8 w-7 shrink-0"
-            aria-label="切换明暗主题"
-            title="切换明暗主题"
+            aria-label={themeToggleInfo.label}
+            title={themeToggleInfo.label}
             onClick={() => void toggleTheme()}
           >
-            {settings.theme === 'dark' ? (
+            {themeToggleInfo.isDark ? (
               <Sun className="h-3.5 w-3.5" />
             ) : (
               <Moon className="h-3.5 w-3.5" />
@@ -4493,7 +4613,7 @@ export function VaultFullPageApp() {
                                   : 'bg-[var(--accent-soft)]'
                                 : 'bg-transparent hover:bg-[var(--bg-surface-hover)]'
                               : isSelected
-                                ? 'bg-[var(--bg-selected)]'
+                                ? 'bg-[var(--bg-selected)] shadow-[inset_0_0_0_1px_var(--bg-selected-border)]'
                                 : 'bg-transparent hover:bg-[var(--bg-surface-hover)]',
                           )}
                         >
@@ -4513,7 +4633,7 @@ export function VaultFullPageApp() {
                             aria-current={!bulkMode && isSelected ? 'true' : undefined}
                             onClick={(e) => handleCardSelectClick(e, group)}
                             className={cn(
-                              'flex w-full items-start gap-2.5 px-4 py-3.5 text-left cursor-pointer',
+                              'flex w-full items-start gap-2.5 px-4 py-3.5 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] cursor-pointer',
                               !bulkMode && 'pr-14',
                             )}
                           >
@@ -4546,10 +4666,8 @@ export function VaultFullPageApp() {
                                     !bulkMode && isSelected
                                       ? isTrashView
                                         ? 'text-[var(--danger-text)]'
-                                        : 'text-[var(--accent-text)]'
-                                      : isGroupRead
-                                        ? 'text-[var(--text-secondary)]'
-                                        : 'text-[var(--text-primary)]',
+                                        : 'text-[var(--text-primary)]'
+                                      : 'text-[var(--text-primary)]',
                                   )}
                                 >
                                   {!isTrashView && !isGroupRead && (
@@ -4709,40 +4827,55 @@ export function VaultFullPageApp() {
                                       ? group.earliestImportedAt
                                       : group.latestImportedAt;
                                   return (
-                                    <span
-                                      data-testid="vault-item-time"
-                                      className="shrink-0 text-[12px] tabular-nums"
-                                      title={
-                                        isTrashView && item.deletedAt
-                                          ? `删除于 ${new Date(item.deletedAt).toLocaleString('zh-CN')}`
+                                    <span className="inline-flex shrink-0 items-center gap-1.5">
+                                      {!isTrashView && isGroupRead && (
+                                        <span
+                                          data-testid="vault-item-read-indicator"
+                                          title="已读"
+                                          className="inline-flex items-center text-[var(--accent-text)]"
+                                        >
+                                          <CheckCircle2
+                                            className="h-3.5 w-3.5"
+                                            aria-hidden="true"
+                                          />
+                                          <span className="sr-only">已读</span>
+                                        </span>
+                                      )}
+                                      <span
+                                        data-testid="vault-item-time"
+                                        className="shrink-0 text-[12px] tabular-nums"
+                                        title={
+                                          isTrashView && item.deletedAt
+                                            ? `删除于 ${new Date(item.deletedAt).toLocaleString('zh-CN')}`
+                                            : sortBy === 'importedAt'
+                                              ? groupImportedAt !== undefined
+                                                ? `导入于 ${new Date(groupImportedAt).toLocaleString('zh-CN')}`
+                                                : '暂无原生导入时间（插件收藏或旧版数据）'
+                                              : sortBy === 'postCreatedAt'
+                                                ? group.earliestPostCreatedAt
+                                                  ? `发帖于 ${new Date(group.earliestPostCreatedAt).toLocaleString('zh-CN')}`
+                                                  : '暂未获取原帖发帖时间，回退按收藏时间展示'
+                                                : sortBy === 'updatedAt'
+                                                  ? `修改于 ${new Date(group.latestUpdatedAt).toLocaleString('zh-CN')}`
+                                                  : group.latestImportedAt !== undefined
+                                                    ? `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')} · 导入于 ${new Date(group.latestImportedAt).toLocaleString('zh-CN')}`
+                                                    : `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')}`
+                                        }
+                                      >
+                                        {isTrashView && item.deletedAt
+                                          ? `删于 ${formatRelativeTime(item.deletedAt)}`
                                           : sortBy === 'importedAt'
                                             ? groupImportedAt !== undefined
-                                              ? `导入于 ${new Date(groupImportedAt).toLocaleString('zh-CN')}`
-                                              : '暂无原生导入时间（插件收藏或旧版数据）'
+                                              ? `导于 ${formatRelativeTime(groupImportedAt)}`
+                                              : '无导入时间'
                                             : sortBy === 'postCreatedAt'
                                               ? group.earliestPostCreatedAt
-                                                ? `发帖于 ${new Date(group.earliestPostCreatedAt).toLocaleString('zh-CN')}`
-                                                : '暂未获取原帖发帖时间，回退按收藏时间展示'
+                                                ? `发于 ${formatRelativeTime(group.earliestPostCreatedAt)}`
+                                                : `藏于 ${formatRelativeTime(group.latestCreatedAt)}`
                                               : sortBy === 'updatedAt'
-                                                ? `修改于 ${new Date(group.latestUpdatedAt).toLocaleString('zh-CN')}`
-                                                : group.latestImportedAt !== undefined
-                                                  ? `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')} · 导入于 ${new Date(group.latestImportedAt).toLocaleString('zh-CN')}`
-                                                  : `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')}`
-                                      }
-                                    >
-                                      {isTrashView && item.deletedAt
-                                        ? `删于 ${formatRelativeTime(item.deletedAt)}`
-                                        : sortBy === 'importedAt'
-                                          ? groupImportedAt !== undefined
-                                            ? `导于 ${formatRelativeTime(groupImportedAt)}`
-                                            : '无导入时间'
-                                          : sortBy === 'postCreatedAt'
-                                            ? group.earliestPostCreatedAt
-                                              ? `发于 ${formatRelativeTime(group.earliestPostCreatedAt)}`
-                                              : `藏于 ${formatRelativeTime(group.latestCreatedAt)}`
-                                            : sortBy === 'updatedAt'
-                                              ? `改于 ${formatRelativeTime(group.latestUpdatedAt)}`
-                                              : formatRelativeTime(group.latestCreatedAt)}
+                                                ? `改于 ${formatRelativeTime(group.latestUpdatedAt)}`
+                                                : formatRelativeTime(group.latestCreatedAt)}
+                                      </span>
                                     </span>
                                   );
                                 })()}
@@ -4877,7 +5010,8 @@ export function VaultFullPageApp() {
       {showReaderPane && (
         <main
           ref={readerMainRef}
-          data-reader-theme={settings.reader.readingTheme}
+          data-reader-theme={effectiveReaderTheme}
+          data-reader-theme-pref={settings.reader.readingTheme}
           inert={isDrawerActive}
           aria-hidden={isDrawerActive || undefined}
           className={cn(
@@ -5003,8 +5137,9 @@ export function VaultFullPageApp() {
                         aria-label="返回收藏列表"
                         title="返回收藏列表 (Esc)"
                         onClick={handleReturnToList}
+                        className="shrink-0 whitespace-nowrap px-2"
                       >
-                        <ArrowLeft className="h-4 w-4" />
+                        <ArrowLeft className="h-4 w-4 shrink-0" />
                         列表
                       </Button>
                       <Button
@@ -5081,7 +5216,7 @@ export function VaultFullPageApp() {
                           setCategoryMenuOpen((v) => !v);
                         }}
                         className={cn(
-                          'inline-flex h-8 max-w-[170px] items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium transition-colors duration-120 cursor-pointer',
+                          'hidden h-8 max-w-[170px] items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium transition-colors duration-120 cursor-pointer sm:inline-flex',
                           categoryMenuOpen
                             ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
                             : 'border-[var(--border-strong)] bg-[var(--bg-control)] text-[var(--text-primary)] hover:border-[var(--accent)]/60 hover:bg-[var(--bg-control-hover)]',
@@ -5151,7 +5286,7 @@ export function VaultFullPageApp() {
                         })}
                       </AnchoredMenu>
 
-                      <div className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+                      <div className="mx-0.5 hidden h-4 w-px bg-[var(--border-subtle)] sm:block" />
 
                       <Button
                         data-testid="reader-star-btn"
@@ -5163,6 +5298,7 @@ export function VaultFullPageApp() {
                         title={activeGroup.hasStarred ? '取消星标 (S)' : '加入星标精选 (S)'}
                         onClick={() => void handleToggleGroupStar(activeGroup)}
                         className={cn(
+                          'hidden sm:inline-flex',
                           activeGroup.hasStarred &&
                             'bg-[var(--warning-soft)] text-[var(--warning-text)] hover:bg-amber-500/20',
                         )}
@@ -5184,7 +5320,8 @@ export function VaultFullPageApp() {
                         title={!activeGroup.hasUnread ? '已读 · 点击改未读 (R)' : '标记已读 (R)'}
                         onClick={() => void handleToggleGroupRead(activeGroup)}
                         className={cn(
-                          !activeGroup.hasUnread && 'text-emerald-600 dark:text-emerald-400',
+                          'hidden sm:inline-flex',
+                          !activeGroup.hasUnread && 'text-[var(--accent-text)]',
                         )}
                       >
                         {!activeGroup.hasUnread ? (
@@ -5225,6 +5362,7 @@ export function VaultFullPageApp() {
                     open={typographyOpen}
                     anchorRef={typographyBtnRef}
                     prefs={settings.reader}
+                    effectiveTheme={effectiveReaderTheme}
                     repositionKey={`${sidebarOpen}-${focusMode}-${containerWidth}-${readerPaneWidth}`}
                     onChange={handleReaderPrefsChange}
                     onClose={() => setTypographyOpen(false)}
@@ -5259,6 +5397,7 @@ export function VaultFullPageApp() {
                       aria-label="进入专注模式"
                       title="专注阅读模式 (F)"
                       onClick={() => handleToggleFocusMode(true)}
+                      className="hidden sm:inline-flex"
                     >
                       <Maximize2 className="h-4 w-4" />
                     </Button>
@@ -5278,16 +5417,33 @@ export function VaultFullPageApp() {
                     </Button>
                   )}
 
+                  {!isTrashView && (
+                    <Button
+                      ref={readerUpdateBtnRef}
+                      data-testid="reader-update-snapshot-btn"
+                      variant="outline"
+                      size="md"
+                      title="检查并预览该楼层最新正文"
+                      onClick={() => openUpdateModal('toolbar')}
+                      className="hidden sm:inline-flex"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      更新快照
+                    </Button>
+                  )}
+
                   <a
                     href={activeBookmark.url}
                     target="_blank"
                     rel="noopener noreferrer"
                     title="打开原帖 (O)"
                     onClick={() => handleOpenOriginalPost(activeBookmark, activeGroup)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)] shadow-2xs transition-colors duration-120 ease-out active:scale-[0.98] hover:bg-[var(--accent-hover)] whitespace-nowrap"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent)] px-2.5 text-xs font-semibold text-[var(--accent-fg)] shadow-2xs transition-colors duration-120 ease-out active:scale-[0.98] hover:bg-[var(--accent-hover)] whitespace-nowrap sm:px-3"
                   >
-                    <ExternalLink className="h-4 w-4" />
-                    打开原帖
+                    <ExternalLink className="h-4 w-4 shrink-0" />
+                    <span>
+                      <span className="hidden min-[440px]:inline">打开</span>原帖
+                    </span>
                   </a>
 
                   {/* ⋯ 更多阅读操作菜单（右下锚定，边界自动翻转/平移，Esc 归还焦点） */}
@@ -5303,6 +5459,7 @@ export function VaultFullPageApp() {
                     onClick={() => {
                       setCategoryMenuOpen(false);
                       setTypographyOpen(false);
+                      setMoreCategoryExpanded(false);
                       setReaderMoreOpen((v) => !v);
                     }}
                   >
@@ -5316,10 +5473,180 @@ export function VaultFullPageApp() {
                     offset={8}
                     testId="reader-more-menu"
                     ariaLabel="更多阅读操作"
-                    repositionKey={`${sidebarOpen}-${focusMode}-${containerWidth}`}
-                    onClose={() => setReaderMoreOpen(false)}
-                    className="w-56"
+                    repositionKey={`${sidebarOpen}-${focusMode}-${containerWidth}-${moreCategoryExpanded}`}
+                    onClose={() => {
+                      setReaderMoreOpen(false);
+                      setMoreCategoryExpanded(false);
+                    }}
+                    className="max-h-[75dvh] w-56 overflow-y-auto"
                   >
+                    {!isTrashView && (
+                      <div className="sm:hidden">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="reader-more-category-btn"
+                          aria-expanded={moreCategoryExpanded}
+                          onClick={() => setMoreCategoryExpanded((v) => !v)}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                        >
+                          <FolderIcon
+                            folderId={activeFolder?.id ?? activeBookmark.folderId}
+                            icon={activeFolder?.icon}
+                            className="h-4 w-4 shrink-0 text-[var(--accent-text)]"
+                          />
+                          <span className="min-w-0 flex-1 truncate">
+                            移动到：{activeFolder?.name ?? '待整理'}
+                          </span>
+                          <ChevronDown
+                            className={cn(
+                              'h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-120',
+                              moreCategoryExpanded && 'rotate-180',
+                            )}
+                          />
+                        </button>
+
+                        {moreCategoryExpanded && (
+                          <div
+                            data-testid="reader-more-category-list"
+                            className="mx-1 mb-1 space-y-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1"
+                          >
+                            {folders.map((f) => {
+                              const isCurrent = f.id === activeBookmark.folderId;
+                              return (
+                                <button
+                                  key={f.id}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={isCurrent}
+                                  data-testid={`reader-more-category-option-${f.id}`}
+                                  data-folder-id={f.id}
+                                  onClick={() => {
+                                    setReaderMoreOpen(false);
+                                    setMoreCategoryExpanded(false);
+                                    void handleChangeGroupFolder(activeGroup, f.id);
+                                    readerMoreBtnRef.current?.focus();
+                                  }}
+                                  className={cn(
+                                    'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors duration-120 cursor-pointer',
+                                    isCurrent
+                                      ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]'
+                                      : 'text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]',
+                                  )}
+                                >
+                                  <FolderIcon
+                                    folderId={f.id}
+                                    icon={f.icon}
+                                    className={cn(
+                                      'h-3.5 w-3.5 shrink-0',
+                                      isCurrent
+                                        ? 'text-[var(--accent-text)]'
+                                        : 'text-[var(--text-muted)]',
+                                    )}
+                                  />
+                                  <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                                  {isCurrent && (
+                                    <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="reader-more-star-btn"
+                      onClick={() => {
+                        void handleToggleGroupStar(activeGroup);
+                        setReaderMoreOpen(false);
+                        readerMoreBtnRef.current?.focus();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] cursor-pointer sm:hidden"
+                    >
+                      <Star
+                        className={cn(
+                          'h-4 w-4 shrink-0',
+                          activeGroup.hasStarred
+                            ? 'fill-amber-400 text-[var(--warning-text)]'
+                            : 'text-[var(--text-muted)]',
+                        )}
+                      />
+                      <span>{activeGroup.hasStarred ? '取消星标' : '加入星标精选'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="reader-more-read-btn"
+                      onClick={() => {
+                        void handleToggleGroupRead(activeGroup);
+                        setReaderMoreOpen(false);
+                        readerMoreBtnRef.current?.focus();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] cursor-pointer sm:hidden"
+                    >
+                      {!activeGroup.hasUnread ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+                      ) : (
+                        <Circle className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                      )}
+                      <span>{!activeGroup.hasUnread ? '标为未读' : '标记已读'}</span>
+                    </button>
+
+                    {!focusMode && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="reader-more-focus-btn"
+                        onClick={() => {
+                          setReaderMoreOpen(false);
+                          handleToggleFocusMode(true);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] cursor-pointer sm:hidden"
+                      >
+                        <Maximize2 className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                        <span>专注阅读模式</span>
+                      </button>
+                    )}
+
+                    {!isTrashView && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="reader-more-update-snapshot-btn"
+                          onClick={() => {
+                            setReaderMoreOpen(false);
+                            openUpdateModal('more');
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                        >
+                          <RefreshCw className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+                          <span>更新离线快照</span>
+                        </button>
+                        {activeHistory && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="reader-more-restore-snapshot-btn"
+                            onClick={() => {
+                              setReaderMoreOpen(false);
+                              modalReturnFocusRef.current = readerMoreBtnRef.current;
+                              setRestoreModalOpen(true);
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                          >
+                            <RotateCcw className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                            <span>恢复上一版快照</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+
                     <button
                       type="button"
                       role="menuitem"
@@ -5428,16 +5755,17 @@ export function VaultFullPageApp() {
                     data-testid="reader-article"
                     data-reader-width={String(settings.reader.contentWidth)}
                     style={articleStyle}
-                    className="mx-auto w-full px-6 py-7 sm:px-8"
+                    className="mx-auto w-full px-4 py-6 sm:px-8 sm:py-7"
                   >
                     {/* 标题与元信息 */}
                     <div className="space-y-3 border-b border-[var(--border-subtle)] pb-5">
                       <div className="flex flex-wrap items-center gap-2">
                         {activeGroup.isMultiPost ? (
-                          <Badge tone="teal">
-                            <Layers className="h-3 w-3" />
-                            已合并 {activeGroup.items.length} 个收藏楼层
-                          </Badge>
+                          <FloorTocMenu
+                            items={activeGroup.items}
+                            matchedIds={searchMatchedIds}
+                            onJumpFloor={handleJumpToFloor}
+                          />
                         ) : (
                           activeBookmark.postNumber > 1 && (
                             <Badge tone="indigo">第 #{activeBookmark.postNumber} 楼回复</Badge>
@@ -5755,8 +6083,28 @@ export function VaultFullPageApp() {
                         const trimmedNote = noteDraft.trim();
                         const hasOnlyNote = promotable.length === 0 && linkCount === 0;
 
+                        if (hasOnlyNote && !trimmedNote && !metaDetailsExpanded) {
+                          return (
+                            <div className="flex items-center pt-0.5">
+                              <button
+                                type="button"
+                                data-testid="reader-meta-toggle"
+                                aria-expanded={false}
+                                onClick={() => {
+                                  setMetaDetailsExpanded(true);
+                                  setNoteExpanded(true);
+                                }}
+                                className="inline-flex items-center gap-1 rounded py-0.5 text-[11px] text-[var(--text-muted)]/80 transition-colors duration-120 hover:text-[var(--accent-text)] cursor-pointer"
+                              >
+                                <StickyNote className="h-3 w-3 shrink-0 opacity-70" />
+                                <span>添加批注</span>
+                              </button>
+                            </div>
+                          );
+                        }
+
                         return (
-                          <div className="border-t border-[var(--border-subtle)] pt-2">
+                          <div className="border-t border-[var(--border-subtle)]/70 pt-1.5">
                             <button
                               type="button"
                               data-testid="reader-meta-toggle"
@@ -5764,7 +6112,7 @@ export function VaultFullPageApp() {
                               onClick={() => {
                                 const next = !metaDetailsExpanded;
                                 setMetaDetailsExpanded(next);
-                                if (next && hasOnlyNote) {
+                                if (next && hasOnlyNote && !trimmedNote) {
                                   setNoteExpanded(true);
                                 }
                               }}
@@ -5870,6 +6218,19 @@ export function VaultFullPageApp() {
                                         添加个人批注（记录收藏原因、实操备忘，支持搜索与导出）…
                                       </span>
                                     </button>
+                                  ) : !noteExpanded && trimmedNote ? (
+                                    <button
+                                      type="button"
+                                      data-testid="reader-note-preview"
+                                      onClick={() => setNoteExpanded(true)}
+                                      className="flex w-full items-center gap-2 rounded-md border-l-2 border-[var(--accent)]/60 bg-[var(--bg-control)] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                                    >
+                                      <StickyNote className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
+                                      <span className="min-w-0 flex-1 truncate">{trimmedNote}</span>
+                                      <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                                        编辑批注
+                                      </span>
+                                    </button>
                                   ) : (
                                     <div className="space-y-1.5">
                                       <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
@@ -5884,15 +6245,13 @@ export function VaultFullPageApp() {
                                               已保存
                                             </span>
                                           )}
-                                          {!trimmedNote && (
-                                            <button
-                                              type="button"
-                                              onClick={() => setNoteExpanded(false)}
-                                              className="hover:text-[var(--text-primary)] cursor-pointer"
-                                            >
-                                              收起
-                                            </button>
-                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() => setNoteExpanded(false)}
+                                            className="hover:text-[var(--text-primary)] cursor-pointer"
+                                          >
+                                            收起
+                                          </button>
                                         </div>
                                       </div>
                                       <textarea
@@ -5929,14 +6288,23 @@ export function VaultFullPageApp() {
                           primaryId={activeBookmark.id}
                           primarySummary={activeBookmark.summary}
                           snapshotsById={groupSnapshots}
+                          structuresById={groupStructures}
+                          degradedById={groupStructureDegraded}
                           loading={snapshotLoading}
                           hideImages={!settings.showSnapshotImages}
                           isTrashView={isTrashView}
+                          hideTocButton
                           matchedIds={searchMatchedIds}
                           onToggleFloorStar={handleToggleStar}
                           onDeleteFloor={handleDeleteSingleFloor}
                           onApproveFloorSuggestion={handleApproveInlineSuggestion}
                           onReclassifyFloor={handleReclassify}
+                          onUpdateFloorSnapshot={(floor) => {
+                            modalReturnFocusRef.current =
+                              document.activeElement as HTMLElement | null;
+                            setUpdateInitialFloorId(floor.id);
+                            setUpdateModalOpen(true);
+                          }}
                           onSaveFloorNote={handleSaveFloorNote}
                           onOpenFloorOriginal={(floor) => handleOpenOriginalPost(floor)}
                           onJumpFloor={handleJumpToFloor}
@@ -5945,11 +6313,22 @@ export function VaultFullPageApp() {
                       ) : snapshotLoading ? (
                         <SnapshotSkeleton />
                       ) : snapshotMd ? (
-                        <MarkdownRenderer
-                          markdown={snapshotMd}
-                          idPrefix="single"
-                          hideImages={!settings.showSnapshotImages}
-                        />
+                        <>
+                          {groupStructureDegraded[activeBookmark.id] && (
+                            <div
+                              data-testid="snapshot-structure-degraded"
+                              className="mb-3 rounded border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+                            >
+                              {groupStructureDegraded[activeBookmark.id]}
+                            </div>
+                          )}
+                          <MarkdownRenderer
+                            markdown={snapshotMd}
+                            structuredBlocks={groupStructures[activeBookmark.id]}
+                            idPrefix="single"
+                            hideImages={!settings.showSnapshotImages}
+                          />
+                        </>
                       ) : (
                         <ReadingFallback
                           bookmark={activeBookmark}
@@ -6060,6 +6439,34 @@ export function VaultFullPageApp() {
         onClose={closeSettingsModal}
         onSettingsSaved={(next) => setSettings(next)}
       />
+
+      {activeGroup && activeBookmark && (
+        <>
+          <SnapshotUpdateModal
+            open={updateModalOpen}
+            floors={activeGroup.items}
+            initialFloorId={updateInitialFloorId || activeBookmark.id}
+            hideImages={!settings.showSnapshotImages}
+            returnFocusRef={modalReturnFocusRef}
+            onClose={() => setUpdateModalOpen(false)}
+            onApplied={() => {
+              setSnapshotRefreshNonce((n) => n + 1);
+            }}
+          />
+          <SnapshotRestoreModal
+            open={restoreModalOpen}
+            bookmark={activeBookmark}
+            currentRevision={activeCurrentRevision}
+            history={activeHistory}
+            hideImages={!settings.showSnapshotImages}
+            returnFocusRef={modalReturnFocusRef}
+            onClose={() => setRestoreModalOpen(false)}
+            onRestored={() => {
+              setSnapshotRefreshNonce((n) => n + 1);
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }

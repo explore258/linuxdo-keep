@@ -32,7 +32,13 @@ it('原生列表和主题正文能识别混合标签格式', async () => {
     topicId: 5,
     postNumber: 1,
     fetchImpl: async () =>
-      Response.json({ tags, post_stream: { posts: [{ post_number: 1, cooked: '<p>正文</p>' }] } }),
+      Response.json({
+        id: 5,
+        tags,
+        post_stream: {
+          posts: [{ id: 501, topic_id: 5, post_number: 1, cooked: '<p>正文</p>' }],
+        },
+      }),
   });
   expect(result).toMatchObject({ status: 'ok', tags: expected });
 });

@@ -119,7 +119,7 @@ function resolveTopicId(article: HTMLElement, doc: Document, loc: Location): num
   return null;
 }
 
-function resolvePostNumber(article: HTMLElement): number {
+function resolvePostNumber(article: HTMLElement, expectedTopicId?: number): number | null {
   const attr =
     article.dataset.postNumber ||
     article.getAttribute('data-post-number') ||
@@ -138,14 +138,19 @@ function resolvePostNumber(article: HTMLElement): number {
     }
   }
 
-  const permalink = article
-    .querySelector<HTMLAnchorElement>(
-      'a.post-date[href*="/t/"], .post-info.post-date a[href*="/t/"], a[href*="/t/"]',
-    )
-    ?.getAttribute('href');
+  // 仅从楼层时间/元信息链接提取楼层号，禁止扫入 .cooked 正文中的任意 /t/ 链接
+  const permalinkEl = Array.from(
+    article.querySelectorAll<HTMLAnchorElement>(
+      'a.post-date[href*="/t/"], .post-info.post-date a[href*="/t/"], .post-date a[href*="/t/"]',
+    ),
+  ).find((el) => !el.closest('.cooked'));
+  const permalink = permalinkEl?.getAttribute('href');
   if (permalink) {
-    const fromLink = extractPostNumberFromUrl(permalink);
-    if (fromLink) return fromLink;
+    const linkTopic = extractTopicIdFromUrl(permalink);
+    if (expectedTopicId === undefined || linkTopic === null || linkTopic === expectedTopicId) {
+      const fromLink = extractPostNumberFromUrl(permalink);
+      if (fromLink) return fromLink;
+    }
   }
 
   const aria = article.getAttribute('aria-label') || '';
@@ -155,7 +160,7 @@ function resolvePostNumber(article: HTMLElement): number {
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
 
-  return 1;
+  return null;
 }
 
 const MIN_VALID_POST_TS = Date.UTC(2000, 0, 1);
@@ -198,9 +203,16 @@ export function resolvePostCreatedAt(article: HTMLElement): number | undefined {
   return parseEpochOrDateString(titledEl?.getAttribute('title'));
 }
 
+function findOwnContentRoot(article: HTMLElement, selector: string): HTMLElement | null {
+  for (const el of article.querySelectorAll<HTMLElement>(selector)) {
+    if (el.closest('article') === article) return el;
+  }
+  return null;
+}
+
 /**
  * 精准提取纯净帖子正文 HTML：
- * 1. 严格优先匹配 .cooked，避免误命中其祖先容器 .regular.contents（该容器包含点赞/表情/回复与小尾巴）
+ * 1. 严格匹配属于同一 article 的 .cooked，避免误命中嵌套引用或其他楼层正文
  * 2. 在深拷贝节点上剔除点赞反应区、操作栏、签名小尾巴、插件注入按钮等所有非正文噪声
  */
 export function extractCleanBodyHtml(
@@ -208,8 +220,7 @@ export function extractCleanBodyHtml(
   origin: string = window.location.origin,
 ): string {
   const sourceEl =
-    article.querySelector<HTMLElement>('.cooked') ??
-    article.querySelector<HTMLElement>('.regular.contents');
+    findOwnContentRoot(article, '.cooked') ?? findOwnContentRoot(article, '.regular.contents');
   if (!sourceEl) return '';
 
   const clone = sourceEl.cloneNode(true) as HTMLElement;
@@ -262,7 +273,8 @@ export function extractPostFromArticle(
   const topicId = resolveTopicId(article, doc, loc);
   if (!topicId) return null;
 
-  const postNumber = resolvePostNumber(article);
+  const postNumber = resolvePostNumber(article, topicId);
+  if (postNumber === null) return null;
 
   const titleEl = doc.querySelector<HTMLElement>(
     '#topic-title .fancy-title, #topic-title h1 a, #topic-title h1, .topic-title .fancy-title',

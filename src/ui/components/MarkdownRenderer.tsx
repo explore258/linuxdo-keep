@@ -10,6 +10,11 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import type {
+  StructuredBlock,
+  StructuredTableBlock,
+  TableCellBlock,
+} from '@/core/discourse/content-model';
 import { sendMessage } from '@/core/messaging/protocol';
 import { cn } from '@/ui/lib/utils';
 
@@ -22,7 +27,7 @@ export interface MarkdownHeading {
 interface ListItemNode {
   id: string;
   text: string;
-  indent: number;
+  children: MarkdownBlock[];
 }
 
 interface TableCellNode {
@@ -46,7 +51,8 @@ type MarkdownBlock =
       headers: TableCellNode[];
       rows: TableRowNode[];
     }
-  | { type: 'image'; alt: string; src: string; origUrl?: string }
+  | { type: 'details'; summary: string; text: string }
+  | { type: 'image'; alt: string; src: string; origUrl?: string; caption?: string }
   | { type: 'hr' }
   | { type: 'paragraph'; text: string };
 
@@ -99,12 +105,84 @@ const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const UL_ITEM_RE = /^(\s*)[-*+]\s+(.*)$/;
 const OL_ITEM_RE = /^(\s*)(\d+)\.\s+(.*)$/;
 const TABLE_SEP_CELL_RE = /^:?-{2,}:?$/;
+const FENCE_OPEN_RE = /^(`{3,})(.*)$/;
+const DETAILS_OPEN_RE = /^:::details\s*(.*)$/;
 
+/** 按未转义的竖线切分 GFM 表格行，支持 \| 与行内代码中的 \| */
 function splitTableRow(line: string): string[] {
   let trimmed = line.trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
-  return trimmed.split('|').map((cell) => cell.trim());
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+
+  const cells: string[] = [];
+  let buf = '';
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!;
+    if (ch === '\\' && trimmed[i + 1] === '|') {
+      buf += '|';
+      i++;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  cells.push(buf.trim());
+  return cells;
+}
+
+function parseListBlock(
+  lines: string[],
+  startIndex: number,
+  baseIndent: number,
+): { block: Extract<MarkdownBlock, { type: 'list' }>; nextIndex: number } {
+  const firstLine = lines[startIndex] ?? '';
+  const firstOl = firstLine.match(OL_ITEM_RE);
+  const ordered = Boolean(firstOl);
+  const start = ordered ? Number.parseInt(firstOl?.[2] ?? '1', 10) || 1 : 1;
+  const items: ListItemNode[] = [];
+  let i = startIndex;
+
+  while (i < lines.length) {
+    const curLine = lines[i] ?? '';
+    const ulMatch = curLine.match(UL_ITEM_RE);
+    const olMatch = curLine.match(OL_ITEM_RE);
+    const match = ordered ? olMatch : ulMatch;
+    if (!match) break;
+    const indent = match[1]?.length ?? 0;
+    if (indent !== baseIndent) break;
+
+    const itemText = ordered ? (olMatch?.[3] ?? '') : (ulMatch?.[2] ?? '');
+    const id = `${ordered ? 'ol' : 'ul'}-${i}`;
+    i++;
+
+    const children: MarkdownBlock[] = [];
+    while (i < lines.length) {
+      const peek = lines[i] ?? '';
+      if (!peek.trim()) break;
+      const subUl = peek.match(UL_ITEM_RE);
+      const subOl = peek.match(OL_ITEM_RE);
+      const subMatch = subUl ?? subOl;
+      if (subMatch && (subMatch[1]?.length ?? 0) > baseIndent) {
+        const subIndent = subMatch[1]?.length ?? 0;
+        const parsedSub = parseListBlock(lines, i, subIndent);
+        children.push(parsedSub.block);
+        i = parsedSub.nextIndex;
+        continue;
+      }
+      break;
+    }
+
+    items.push({ id, text: itemText, children });
+  }
+
+  return {
+    block: { type: 'list', ordered, start, items },
+    nextIndex: i,
+  };
 }
 
 function parseTableSeparator(line: string): Array<'left' | 'center' | 'right'> | null {
@@ -146,15 +224,43 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    if (trimmed.startsWith('```')) {
-      const lang = trimmed.slice(3).trim();
+    const fenceMatch = trimmed.match(FENCE_OPEN_RE);
+    if (fenceMatch?.[1]) {
+      const fenceLen = fenceMatch[1].length;
+      const lang = (fenceMatch[2] ?? '').trim();
+      const closeRe = new RegExp(`^\`{${fenceLen},}\\s*$`);
       const codeLines: string[] = [];
       i++;
-      while (i < lines.length && !(lines[i] ?? '').trim().startsWith('```')) {
+      while (i < lines.length && !closeRe.test((lines[i] ?? '').trim())) {
         codeLines.push(lines[i] ?? '');
         i++;
       }
       blocks.push({ type: 'code', lang, text: codeLines.join('\n') });
+      i++;
+      continue;
+    }
+
+    const detailsMatch = trimmed.match(DETAILS_OPEN_RE);
+    if (detailsMatch) {
+      const summary = (detailsMatch[1] ?? '').trim() || '折叠内容';
+      const innerLines: string[] = [];
+      i++;
+      let depth = 1;
+      while (i < lines.length) {
+        const curTrim = (lines[i] ?? '').trim();
+        if (DETAILS_OPEN_RE.test(curTrim)) {
+          depth++;
+          innerLines.push(lines[i] ?? '');
+        } else if (curTrim === ':::') {
+          depth--;
+          if (depth === 0) break;
+          innerLines.push(lines[i] ?? '');
+        } else {
+          innerLines.push(lines[i] ?? '');
+        }
+        i++;
+      }
+      blocks.push({ type: 'details', summary, text: innerLines.join('\n') });
       i++;
       continue;
     }
@@ -242,41 +348,20 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // 区分无序列表与有序列表，保留起始编号与缩进层级
+    // 区分无序列表与有序列表，支持真正的多层混合嵌套列表与起始编号
     const ulFirst = line.match(UL_ITEM_RE);
     if (ulFirst) {
-      const items: ListItemNode[] = [];
-      while (i < lines.length) {
-        const curLine = lines[i] ?? '';
-        const match = curLine.match(UL_ITEM_RE);
-        if (!match) break;
-        items.push({
-          id: `ul-${i}`,
-          indent: Math.min(3, Math.floor((match[1]?.length ?? 0) / 2)),
-          text: match[2] ?? '',
-        });
-        i++;
-      }
-      blocks.push({ type: 'list', ordered: false, start: 1, items });
+      const parsedList = parseListBlock(lines, i, ulFirst[1]?.length ?? 0);
+      blocks.push(parsedList.block);
+      i = parsedList.nextIndex;
       continue;
     }
 
     const olFirst = line.match(OL_ITEM_RE);
     if (olFirst) {
-      const start = Number.parseInt(olFirst[2] ?? '1', 10) || 1;
-      const items: ListItemNode[] = [];
-      while (i < lines.length) {
-        const curLine = lines[i] ?? '';
-        const match = curLine.match(OL_ITEM_RE);
-        if (!match) break;
-        items.push({
-          id: `ol-${i}`,
-          indent: Math.min(3, Math.floor((match[1]?.length ?? 0) / 2)),
-          text: match[3] ?? '',
-        });
-        i++;
-      }
-      blocks.push({ type: 'list', ordered: true, start, items });
+      const parsedList = parseListBlock(lines, i, olFirst[1]?.length ?? 0);
+      blocks.push(parsedList.block);
+      i = parsedList.nextIndex;
       continue;
     }
 
@@ -286,7 +371,8 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       const cur = curRaw.trim();
       if (
         !cur ||
-        cur.startsWith('```') ||
+        FENCE_OPEN_RE.test(cur) ||
+        DETAILS_OPEN_RE.test(cur) ||
         STANDALONE_NESTED_IMG_RE.test(cur) ||
         STANDALONE_IMG_RE.test(cur) ||
         HEADING_RE.test(cur) ||
@@ -570,6 +656,22 @@ function ImageLightbox({ image, onClose }: { image: LightboxState | null; onClos
 }
 
 /** 行内 Markdown 安全渲染（支持嵌套方括号标题链接、嵌套/独立图片、加粗、斜体、删除线、行内代码，零 dangerouslySetInnerHTML） */
+function renderCellInline(
+  text: string,
+  options: { compact?: boolean; hideImages?: boolean; onZoom: (img: LightboxState) => void },
+): ReactNode[] {
+  const parts = text.split(/<br\s*\/?>/i);
+  if (parts.length === 1) return renderInline(text, options);
+  const out: ReactNode[] = [];
+  let brCounter = 0;
+  for (const part of parts) {
+    if (brCounter > 0) out.push(<br key={`br-${brCounter}-${part.slice(0, 8)}`} />);
+    brCounter++;
+    out.push(...renderInline(part, options));
+  }
+  return out;
+}
+
 function renderInline(
   text: string,
   options: { compact?: boolean; hideImages?: boolean; onZoom: (img: LightboxState) => void },
@@ -617,7 +719,7 @@ function renderInline(
           href={match[7]}
           target="_blank"
           rel="noopener noreferrer"
-          className="font-medium text-[var(--accent-text)] underline decoration-[var(--accent-text)]/45 underline-offset-2 hover:opacity-85"
+          className="font-medium text-[var(--reader-link,var(--accent-text))] underline decoration-[var(--reader-link,var(--accent-text))]/45 underline-offset-2 hover:opacity-85"
         >
           {match[6]}
         </a>,
@@ -739,7 +841,7 @@ function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): React
         : buildHeadingId(opts.headingCounter.current++, opts.idPrefix);
       const cleanedText = cleanHeadingMarkdown(block.text) || block.text;
       const sizeClass = opts.compact
-        ? 'text-sm font-semibold'
+        ? 'text-[1.12em] font-semibold leading-[1.4]'
         : block.level === 1
           ? 'pt-3 text-[26px] font-bold leading-[1.35] tracking-tight'
           : block.level === 2
@@ -776,43 +878,99 @@ function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): React
     }
 
     if (block.type === 'table') {
-      return (
-        <div
-          key={key}
-          data-testid="md-table-wrapper"
-          className="my-3 overflow-x-auto rounded-lg border border-[var(--border-subtle)]"
+      const colCount = block.headers.length;
+      const isCompactTable = colCount <= 3;
+      const tableNode = (
+        <table
+          data-table-cols={colCount}
+          className={cn(
+            'text-left text-[0.94em] leading-[1.55]',
+            isCompactTable ? 'dokeep-md-table-compact' : 'dokeep-md-table-scroll',
+          )}
         >
-          <table className="w-full min-w-max border-collapse text-left text-[0.9em]">
-            <thead className="border-b border-[var(--border-strong)] bg-[var(--bg-control)]">
-              <tr>
-                {block.headers.map((header) => (
-                  <th
-                    key={header.id}
-                    style={{ textAlign: header.align }}
-                    className="px-3 py-2 font-semibold whitespace-nowrap text-[var(--text-primary)]"
+          <thead className="border-b border-[var(--border-strong)] bg-[var(--bg-table-head,var(--bg-control))]">
+            <tr>
+              {block.headers.map((header) => (
+                <th
+                  key={header.id}
+                  scope="col"
+                  style={{ textAlign: header.align }}
+                  className={cn(
+                    'px-3 py-2 font-semibold text-[var(--text-primary)]',
+                    !isCompactTable && 'whitespace-nowrap',
+                  )}
+                >
+                  {renderCellInline(header.text, inlineOpts)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {block.rows.map((row) => (
+              <tr key={row.id} className="border-b border-[var(--border-subtle)] last:border-b-0">
+                {row.cells.map((cell, colIndex) => (
+                  <td
+                    key={cell.id}
+                    style={{ textAlign: cell.align }}
+                    className={cn(
+                      'px-3 py-2 align-top',
+                      colIndex === 0
+                        ? 'font-semibold text-[var(--text-primary)]'
+                        : 'text-[var(--text-body)]',
+                    )}
                   >
-                    {renderInline(header.text, inlineOpts)}
-                  </th>
+                    {renderCellInline(cell.text, inlineOpts)}
+                  </td>
                 ))}
               </tr>
-            </thead>
-            <tbody>
-              {block.rows.map((row) => (
-                <tr key={row.id} className="border-b border-[var(--border-subtle)] last:border-b-0">
-                  {row.cells.map((cell) => (
-                    <td
-                      key={cell.id}
-                      style={{ textAlign: cell.align }}
-                      className="px-3 py-2 align-top text-[var(--text-body)]"
-                    >
-                      {renderInline(cell.text, inlineOpts)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </table>
+      );
+      if (isCompactTable) {
+        return (
+          <div
+            key={key}
+            data-testid="md-table-wrapper"
+            data-table-layout="compact"
+            data-table-cols={colCount}
+            className="dokeep-md-table-wrapper my-3 overflow-x-auto rounded-lg border border-[var(--border-subtle)]"
+          >
+            {tableNode}
+          </div>
+        );
+      }
+      return (
+        <section
+          key={key}
+          data-testid="md-table-wrapper"
+          data-table-layout="scroll"
+          data-table-cols={colCount}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable wide table region must be keyboard-reachable for horizontal scrolling
+          tabIndex={0}
+          aria-label="数据表格，可横向滚动"
+          className="dokeep-md-table-wrapper my-3 overflow-x-auto rounded-lg border border-[var(--border-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+        >
+          {tableNode}
+        </section>
+      );
+    }
+
+    if (block.type === 'details') {
+      const innerBlocks = parseMarkdownBlocks(block.text);
+      return (
+        <details
+          key={key}
+          data-testid="md-details"
+          className="my-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3.5 py-2.5"
+        >
+          <summary className="cursor-pointer select-none text-[0.95em] font-semibold text-[var(--text-primary)]">
+            {renderInline(block.summary, inlineOpts)}
+          </summary>
+          <div className="mt-2 space-y-2 border-t border-[var(--border-subtle)] pt-2">
+            {renderBlocks(innerBlocks, { ...opts, nested: true })}
+          </div>
+        </details>
       );
     }
 
@@ -825,12 +983,13 @@ function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): React
           className={cn('space-y-1.5 pl-6', block.ordered ? 'list-decimal' : 'list-disc')}
         >
           {block.items.map((item) => (
-            <li
-              key={item.id}
-              style={item.indent > 0 ? { marginLeft: `${item.indent * 18}px` } : undefined}
-              className="leading-[inherit]"
-            >
+            <li key={item.id} className="leading-[inherit]">
               {renderInline(item.text, inlineOpts)}
+              {item.children.length > 0 && (
+                <div className="mt-1 space-y-1">
+                  {renderBlocks(item.children, { ...opts, nested: true })}
+                </div>
+              )}
             </li>
           ))}
         </ListTag>
@@ -860,8 +1019,320 @@ function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): React
   });
 }
 
+function renderStructuredTable(
+  table: StructuredTableBlock,
+  key: string,
+  opts: RenderBlocksOptions,
+): ReactNode {
+  const inlineOpts = { compact: opts.compact, hideImages: opts.hideImages, onZoom: opts.onZoom };
+  const colCount = Math.max(
+    table.headers.reduce((sum, c) => sum + (c.colspan ?? 1), 0),
+    ...table.rows.map((r) => r.reduce((sum, c) => sum + (c.colspan ?? 1), 0)),
+    1,
+  );
+  const isCompactTable = !table.hasComplexStructure && colCount <= 3;
+
+  const renderCellContent = (cell: TableCellBlock): ReactNode => {
+    if (cell.blocks && cell.blocks.length > 0) {
+      return (
+        <div className="space-y-1.5">
+          {renderStructuredBlocks(cell.blocks, { ...opts, nested: true })}
+        </div>
+      );
+    }
+    return renderCellInline(cell.text.replace(/\n/g, '<br>'), inlineOpts);
+  };
+
+  const headerNodes: ReactNode[] = [];
+  for (let ci = 0; ci < table.headers.length; ci++) {
+    const h = table.headers[ci]!;
+    headerNodes.push(
+      <th
+        key={`sth-${ci}-${h.text.slice(0, 12)}`}
+        scope="col"
+        colSpan={h.colspan}
+        rowSpan={h.rowspan}
+        style={{ textAlign: h.align }}
+        className={cn(
+          'px-3 py-2 font-semibold text-[var(--text-primary)]',
+          !isCompactTable && 'whitespace-nowrap',
+        )}
+      >
+        {renderCellContent(h)}
+      </th>,
+    );
+  }
+
+  const rowNodes: ReactNode[] = [];
+  for (let ri = 0; ri < table.rows.length; ri++) {
+    const row = table.rows[ri]!;
+    const cellNodes: ReactNode[] = [];
+    for (let ci = 0; ci < row.length; ci++) {
+      const cell = row[ci]!;
+      cellNodes.push(
+        <td
+          key={`std-${ri}-${ci}-${cell.text.slice(0, 8)}`}
+          colSpan={cell.colspan}
+          rowSpan={cell.rowspan}
+          style={{ textAlign: cell.align }}
+          className={cn(
+            'px-3 py-2 align-top',
+            ci === 0 && !cell.colspan
+              ? 'font-semibold text-[var(--text-primary)]'
+              : 'text-[var(--text-body)]',
+          )}
+        >
+          {renderCellContent(cell)}
+        </td>,
+      );
+    }
+    rowNodes.push(
+      <tr
+        key={`str-${ri}-${row.length}`}
+        className="border-b border-[var(--border-subtle)] last:border-b-0"
+      >
+        {cellNodes}
+      </tr>,
+    );
+  }
+
+  const tableEl = (
+    <table
+      data-table-cols={colCount}
+      data-table-complex={table.hasComplexStructure ? 'true' : 'false'}
+      className={cn(
+        'text-left text-[0.94em] leading-[1.55]',
+        isCompactTable ? 'dokeep-md-table-compact' : 'dokeep-md-table-scroll',
+      )}
+    >
+      {table.caption && (
+        <caption className="caption-top border-b border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 py-1.5 text-left text-[0.88em] font-medium text-[var(--text-secondary)]">
+          {table.caption}
+        </caption>
+      )}
+      {table.headers.length > 0 && (
+        <thead className="border-b border-[var(--border-strong)] bg-[var(--bg-table-head,var(--bg-control))]">
+          <tr>{headerNodes}</tr>
+        </thead>
+      )}
+      <tbody>{rowNodes}</tbody>
+    </table>
+  );
+
+  if (isCompactTable) {
+    return (
+      <div
+        key={key}
+        data-testid="md-table-wrapper"
+        data-table-layout="compact"
+        data-table-cols={colCount}
+        className="dokeep-md-table-wrapper my-3 overflow-x-auto rounded-lg border border-[var(--border-subtle)]"
+      >
+        {tableEl}
+      </div>
+    );
+  }
+  return (
+    <section
+      key={key}
+      data-testid="md-table-wrapper"
+      data-table-layout="scroll"
+      data-table-cols={colCount}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable wide or complex table region must be keyboard-reachable
+      tabIndex={0}
+      aria-label="数据表格，可横向滚动"
+      className="dokeep-md-table-wrapper my-3 overflow-x-auto rounded-lg border border-[var(--border-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+    >
+      {tableEl}
+    </section>
+  );
+}
+
+/** 受控白名单结构化节点渲染（阶段 2 内存/受控路径；阶段 3 接冷存储，阶段 4 接预览对照） */
+function renderStructuredBlocks(blocks: StructuredBlock[], opts: RenderBlocksOptions): ReactNode[] {
+  const inlineOpts = { compact: opts.compact, hideImages: opts.hideImages, onZoom: opts.onZoom };
+  const nodes: ReactNode[] = [];
+  for (let idx = 0; idx < blocks.length; idx++) {
+    const block = blocks[idx]!;
+    const key = `sb-${block.type}-${idx}`;
+    switch (block.type) {
+      case 'heading': {
+        const headingId = opts.nested
+          ? undefined
+          : buildHeadingId(opts.headingCounter.current++, opts.idPrefix);
+        const sizeClass = opts.compact
+          ? 'text-[1.12em] font-semibold leading-[1.4]'
+          : block.level === 1
+            ? 'pt-3 text-[26px] font-bold leading-[1.35] tracking-tight'
+            : block.level === 2
+              ? 'border-b border-[var(--border-subtle)] pt-3.5 pb-1.5 text-[22px] font-semibold leading-[1.38]'
+              : block.level === 3
+                ? 'pt-2.5 text-[19px] font-semibold leading-[1.4]'
+                : 'pt-2 text-[17px] font-semibold leading-[1.45]';
+        nodes.push(
+          <h3
+            key={key}
+            id={headingId}
+            data-md-anchor={headingId ? 'heading' : undefined}
+            className={cn('scroll-mt-16 text-[var(--text-primary)]', sizeClass)}
+          >
+            {renderInline(block.text, inlineOpts)}
+          </h3>,
+        );
+        break;
+      }
+      case 'paragraph': {
+        const paraAnchorId =
+          !opts.nested && opts.idPrefix
+            ? `${opts.idPrefix}-p-${idx}`
+            : !opts.nested
+              ? `md-p-${idx}`
+              : undefined;
+        nodes.push(
+          <p
+            key={key}
+            id={paraAnchorId}
+            data-md-anchor={paraAnchorId ? 'paragraph' : undefined}
+            className="whitespace-pre-wrap break-words"
+          >
+            {renderInline(block.text, inlineOpts)}
+          </p>,
+        );
+        break;
+      }
+      case 'code':
+        nodes.push(
+          <CodeBlockView key={key} lang={block.lang} text={block.text} compact={opts.compact} />,
+        );
+        break;
+      case 'quote':
+        nodes.push(
+          <blockquote
+            key={key}
+            className="my-2.5 space-y-2 rounded-r-lg border-l-[3px] border-[var(--accent)]/75 bg-[var(--bg-control)] py-2.5 pl-4 pr-3.5 text-[0.93em] text-[var(--text-secondary)]"
+          >
+            {block.cite && (
+              <div className="text-[0.88em] font-semibold text-[var(--text-primary)]">
+                {block.citeUrl && isSafeHttpUrl(block.citeUrl) ? (
+                  <a
+                    href={block.citeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[var(--reader-link,var(--accent-text))] hover:underline"
+                  >
+                    {block.cite}
+                  </a>
+                ) : (
+                  block.cite
+                )}
+              </div>
+            )}
+            {renderStructuredBlocks(block.blocks, { ...opts, nested: true })}
+          </blockquote>,
+        );
+        break;
+      case 'list': {
+        const ListTag = block.ordered ? 'ol' : 'ul';
+        const liNodes: ReactNode[] = [];
+        for (let liIdx = 0; liIdx < block.items.length; liIdx++) {
+          const item = block.items[liIdx]!;
+          liNodes.push(
+            <li key={`sli-${idx}-${liIdx}-${item.text.slice(0, 8)}`} className="leading-[inherit]">
+              {item.text && renderInline(item.text, inlineOpts)}
+              {item.children.length > 0 && (
+                <div className="mt-1 space-y-1">
+                  {renderStructuredBlocks(item.children, { ...opts, nested: true })}
+                </div>
+              )}
+            </li>,
+          );
+        }
+        nodes.push(
+          <ListTag
+            key={key}
+            start={block.ordered && block.start !== 1 ? block.start : undefined}
+            className={cn('space-y-1.5 pl-6', block.ordered ? 'list-decimal' : 'list-disc')}
+          >
+            {liNodes}
+          </ListTag>,
+        );
+        break;
+      }
+      case 'table':
+        nodes.push(renderStructuredTable(block, key, opts));
+        break;
+      case 'image':
+        nodes.push(
+          <figure key={key} className="my-2">
+            <SmartImage
+              src={block.src}
+              origUrl={block.origUrl}
+              alt={block.alt}
+              compact={opts.compact}
+              hideImages={opts.hideImages}
+              onZoom={opts.onZoom}
+            />
+            {block.caption && block.caption !== block.alt && (
+              <figcaption className="mt-1 text-center text-[11px] text-[var(--text-muted)]">
+                {block.caption}
+              </figcaption>
+            )}
+          </figure>,
+        );
+        break;
+      case 'details':
+        nodes.push(
+          <details
+            key={key}
+            data-testid="md-details"
+            className="my-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3.5 py-2.5"
+          >
+            <summary className="cursor-pointer select-none text-[0.95em] font-semibold text-[var(--text-primary)]">
+              {block.summary}
+            </summary>
+            <div className="mt-2 space-y-2 border-t border-[var(--border-subtle)] pt-2">
+              {renderStructuredBlocks(block.blocks, { ...opts, nested: true })}
+            </div>
+          </details>,
+        );
+        break;
+      case 'onebox':
+        if (isSafeHttpUrl(block.url)) {
+          nodes.push(
+            <div
+              key={key}
+              data-testid="md-onebox-card"
+              className="my-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3.5 py-2.5 text-[0.92em]"
+            >
+              <a
+                href={block.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-[var(--reader-link,var(--accent-text))] hover:underline"
+              >
+                {block.title}
+              </a>
+              {block.description && (
+                <p className="mt-1 text-[0.9em] text-[var(--text-secondary)]">
+                  {block.description}
+                </p>
+              )}
+            </div>,
+          );
+        }
+        break;
+      case 'hr':
+        nodes.push(<hr key={key} className="my-4 border-[var(--border-subtle)]" />);
+        break;
+    }
+  }
+  return nodes;
+}
+
 export interface MarkdownRendererProps {
   markdown: string;
+  /** 可选：受控白名单结构化节点，优先用于复杂表格（colspan/rowspan/caption）、折叠与链接卡片渲染 */
+  structuredBlocks?: StructuredBlock[];
   compact?: boolean;
   hideImages?: boolean;
   /** 可选：标题与段落锚点前缀（多楼层连读时按楼层隔离，避免同名标题 ID 冲突） */
@@ -870,29 +1341,32 @@ export interface MarkdownRendererProps {
 
 export function MarkdownRenderer({
   markdown,
+  structuredBlocks,
   compact = false,
   hideImages = false,
   idPrefix,
 }: MarkdownRendererProps) {
   const [lightboxImage, setLightboxImage] = useState<LightboxState | null>(null);
-  const blocks = parseMarkdownBlocks(markdown);
   const headingCounter = { current: 0 };
+  const renderOpts: RenderBlocksOptions = {
+    compact,
+    hideImages,
+    idPrefix,
+    onZoom: setLightboxImage,
+    headingCounter,
+  };
 
   return (
     <>
       <div
         className={cn(
           'dokeep-prose text-[var(--text-body)]',
-          compact ? 'space-y-3 text-xs leading-relaxed' : 'dokeep-prose-full',
+          compact ? 'dokeep-prose-compact' : 'dokeep-prose-full',
         )}
       >
-        {renderBlocks(blocks, {
-          compact,
-          hideImages,
-          idPrefix,
-          onZoom: setLightboxImage,
-          headingCounter,
-        })}
+        {structuredBlocks && structuredBlocks.length > 0
+          ? renderStructuredBlocks(structuredBlocks, renderOpts)
+          : renderBlocks(parseMarkdownBlocks(markdown), renderOpts)}
       </div>
 
       <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />

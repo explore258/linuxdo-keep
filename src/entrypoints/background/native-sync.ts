@@ -13,7 +13,7 @@ import {
   fetchPostCookedHtml,
   type NativeDiscourseBookmark,
 } from '@/core/discourse/api';
-import { htmlToCleanMarkdown } from '@/core/discourse/markdown';
+import { parsePostContent } from '@/core/discourse/markdown';
 import {
   AbortOperationError,
   CircuitBreakerError,
@@ -360,17 +360,29 @@ export async function runNativeBookmarkImport(
           });
           progress.blockedFloor = undefined;
           if (result.status === 'ok') {
-            const md = htmlToCleanMarkdown(result.cookedHtml, baseOrigin);
-            if (!md.trim()) throw new Error('正文为空，请稍后重试补抓');
+            const parsed = parsePostContent(result.cookedHtml, baseOrigin);
+            if (!parsed.ok || !parsed.markdown.trim()) throw new Error('正文为空，请稍后重试补抓');
             if (
-              await saveBackfilledSnapshot(id, md, {
+              await saveBackfilledSnapshot(id, parsed.markdown, {
                 postId: result.postId,
                 postCreatedAt: result.postCreatedAt,
                 discourseTags: result.tags,
                 discourseCategory: categoryMap.get(result.categoryId ?? -1),
+                snapshotStructure: {
+                  blocks: parsed.blocks,
+                  hasComplexStructure: parsed.hasComplexStructure,
+                  parserVersion: parsed.parserVersion,
+                  editedAt: result.editedAt,
+                },
               })
             )
               progress.snapshotDone++;
+          } else if (result.status === 'mismatch') {
+            throw new Error(`楼层身份校验未通过（${result.reason}），未写入快照`);
+          } else if (result.status === 'missing-floor') {
+            throw new Error('接口未返回目标楼层，保留待补抓且未标为失效');
+          } else if (result.status === 'empty') {
+            throw new Error('接口返回空正文，未写入快照且未标为失效');
           } else {
             invalid.add(id);
             await markSnapshotBackfillUnavailable(id, result.status);
@@ -565,19 +577,31 @@ export async function runSnapshotBackfillJob(
           });
       if (signal.aborted) throw new AbortOperationError();
       if (data.status === 'ok') {
-        const md = htmlToCleanMarkdown(data.cookedHtml, baseOrigin);
-        if (!md.trim()) throw new Error('正文为空，未保存');
+        const parsed = parsePostContent(data.cookedHtml, baseOrigin);
+        if (!parsed.ok || !parsed.markdown.trim()) throw new Error('正文为空，未保存');
         if (
-          await saveBackfilledSnapshot(id, md, {
+          await saveBackfilledSnapshot(id, parsed.markdown, {
             postId: data.postId,
             postCreatedAt: data.postCreatedAt,
             discourseTags: data.tags,
             discourseCategory:
               reader.post?.discourseCategory || categories?.get(data.categoryId ?? -1),
             isPrivateMessage: reader.post?.isPrivateMessage,
+            snapshotStructure: {
+              blocks: parsed.blocks,
+              hasComplexStructure: parsed.hasComplexStructure,
+              parserVersion: parsed.parserVersion,
+              editedAt: data.editedAt,
+            },
           })
         )
           progress.snapshotDone++;
+      } else if (data.status === 'mismatch') {
+        throw new Error(`楼层身份校验未通过（${data.reason}），已保留原状`);
+      } else if (data.status === 'missing-floor') {
+        throw new Error('接口未返回目标楼层，保留待补抓且未标为失效');
+      } else if (data.status === 'empty') {
+        throw new Error('接口返回空正文，已保留原状且未标为失效');
       } else {
         await markSnapshotBackfillUnavailable(id, data.status);
         progress.snapshotFailedCount++;

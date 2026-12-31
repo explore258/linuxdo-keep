@@ -10,6 +10,7 @@ export interface VirtualBookmarkListProps {
   /** 可选：已按原帖聚合好的列表；不传时按 bookmarks 单条平铺渲染 */
   groups?: TopicBookmarkGroup[];
   foldersMap: Map<string, FolderRecord>;
+  selectedId?: string | null;
   sortBy?: BookmarkSortBy;
   sortOrder?: SortOrder;
   pendingDeleteKeys?: Set<string>;
@@ -32,6 +33,7 @@ export function VirtualBookmarkList({
   bookmarks,
   groups,
   foldersMap,
+  selectedId,
   sortBy = 'createdAt',
   sortOrder = 'desc',
   pendingDeleteKeys,
@@ -148,6 +150,7 @@ export function VirtualBookmarkList({
                   bookmark={item}
                   group={group}
                   folder={foldersMap.get(item.folderId)}
+                  selected={Boolean(selectedId && group.items.some((b) => b.id === selectedId))}
                   sortBy={sortBy}
                   sortOrder={sortOrder}
                   onOpenSnapshot={onOpenSnapshot}

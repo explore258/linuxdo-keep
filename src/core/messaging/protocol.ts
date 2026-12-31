@@ -1,4 +1,5 @@
 import { defineExtensionMessaging } from '@webext-core/messaging';
+import type { ApplySnapshotUpdateResult, SnapshotUpdateCandidate } from '@/core/db/snapshot-update';
 import type { AliveStatus, NativeImportProgress } from '@/types';
 
 export interface SaveBookmarkPayload {
@@ -19,6 +20,9 @@ export interface SaveBookmarkResponse {
   bookmarkId: string;
   duplicated: boolean;
   snapshotBytes: number;
+  snapshotDisabled?: boolean;
+  snapshotSkippedReason?: string;
+  snapshotSkippedDetail?: string;
 }
 
 export interface ImportNativeResponse {
@@ -76,8 +80,35 @@ export interface AliveCheckResponse {
   results: Record<string, AliveStatus>;
 }
 
+export type CheckFloorUpdateResponse =
+  | { ok: true; candidate: SnapshotUpdateCandidate }
+  | {
+      ok: false;
+      status:
+        | 'deleted'
+        | 'forbidden'
+        | 'mismatch'
+        | 'missing-floor'
+        | 'empty'
+        | 'size-limit'
+        | 'rate-limit'
+        | 'challenge'
+        | 'network'
+        | 'unauthorized'
+        | 'not-found';
+      message: string;
+      canOpenOriginal?: boolean;
+      paused?: boolean;
+    };
+
 export interface ProtocolMap {
   saveBookmark(data: SaveBookmarkPayload): SaveBookmarkResponse;
+  checkFloorSnapshotUpdate(data: {
+    bookmarkId: string;
+    requestId?: string;
+  }): CheckFloorUpdateResponse;
+  cancelFloorSnapshotUpdate(data: { requestId: string }): { cancelled: boolean };
+  applyFloorSnapshotUpdate(data: { candidate: SnapshotUpdateCandidate }): ApplySnapshotUpdateResult;
   removeBookmark(data: { bookmarkId: string }): { ok: boolean };
   restoreBookmark(data: { bookmarkId: string }): { ok: boolean };
   getBookmarkStatuses(data: { topicId: number; postNumbers: number[] }): Record<number, boolean>;

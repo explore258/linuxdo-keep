@@ -3,34 +3,63 @@ import { useCallback, useEffect, useState } from 'react';
 import { browser } from 'wxt/browser';
 import { ensureDefaultFolders, vaultDb } from '@/core/db';
 import { getStorageStats, summarizeBookmarks } from '@/core/db/repository';
-import { getSettings, isSettingsWritePending, mergeSettings } from '@/core/settings/store';
-import { type AppSettings, type BookmarkRecord, DEFAULT_SETTINGS } from '@/types';
+import {
+  getSettings,
+  isAppThemeDark,
+  isSettingsWritePending,
+  mergeSettings,
+  normalizeAppTheme,
+  resolveEffectiveAppTheme,
+} from '@/core/settings/store';
+import {
+  type AppSettings,
+  type BookmarkRecord,
+  DEFAULT_SETTINGS,
+  type ResolvedAppTheme,
+} from '@/types';
 
 const SETTINGS_STORAGE_KEY = 'dokeep_settings_v1';
 const THEME_SYNC_CACHE_KEY = 'dokeep_theme_v1';
+const DAY_THEME_CACHE_KEY = 'dokeep_day_theme_v1';
+const NIGHT_THEME_CACHE_KEY = 'dokeep_night_theme_v1';
 // 模块级内存缓存：弹窗等子组件再次挂载 useAppSettings 时零延迟拿到真实配置，彻底杜绝闪黑屏
 let cachedSettings: AppSettings | null = null;
+
+const THEME_BG_MAP: Record<ResolvedAppTheme, string> = {
+  charcoal: '#1c1e20',
+  'classic-dark': '#10161e',
+  'warm-night': '#221f1a',
+  paper: '#e9dfca',
+  light: '#f8fafc',
+};
 
 function readSyncThemeCache(): AppSettings['theme'] | null {
   try {
     const raw = window.localStorage.getItem(THEME_SYNC_CACHE_KEY);
-    if (raw === 'dark' || raw === 'light' || raw === 'system') return raw;
-    return null;
+    if (!raw) return null;
+    return normalizeAppTheme(raw);
   } catch {
     return null;
   }
 }
 
-function applyDocumentTheme(mode: AppSettings['theme']): void {
+function applyDocumentTheme(
+  mode: AppSettings['theme'],
+  dayTheme: AppSettings['dayTheme'] = DEFAULT_SETTINGS.dayTheme,
+  nightTheme: AppSettings['nightTheme'] = DEFAULT_SETTINGS.nightTheme,
+): void {
   const root = document.documentElement;
-  const isDark =
-    mode === 'dark' ||
-    (mode !== 'light' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
+  const prefersDark = Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const resolved = resolveEffectiveAppTheme(mode, prefersDark, dayTheme, nightTheme);
+  const isDark = isAppThemeDark(resolved);
+  root.dataset.appTheme = resolved;
   root.classList.toggle('dark', isDark);
   root.style.colorScheme = isDark ? 'dark' : 'light';
-  root.style.backgroundColor = isDark ? '#10161e' : '#f8fafc';
+  root.style.backgroundColor = THEME_BG_MAP[resolved];
   try {
-    window.localStorage.setItem(THEME_SYNC_CACHE_KEY, mode);
+    window.localStorage.setItem(THEME_SYNC_CACHE_KEY, normalizeAppTheme(mode));
+    window.localStorage.setItem(DAY_THEME_CACHE_KEY, dayTheme);
+    window.localStorage.setItem(NIGHT_THEME_CACHE_KEY, nightTheme);
   } catch {
     // 忽略受限存储环境
   }
@@ -135,16 +164,38 @@ export function useAppSettings() {
   // 仅在真实配置加载完成后才应用并镜像主题，避免新挂载弹窗抢刷，同时响应系统深浅色切换
   useEffect(() => {
     if (!loaded) return;
-    applyDocumentTheme(settings.theme);
+    applyDocumentTheme(settings.theme, settings.dayTheme, settings.nightTheme);
 
     if (settings.theme !== 'system' || !window.matchMedia) return;
     const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const onSystemThemeChange = () => applyDocumentTheme('system');
+    const onSystemThemeChange = () =>
+      applyDocumentTheme('system', settings.dayTheme, settings.nightTheme);
     media.addEventListener?.('change', onSystemThemeChange);
     return () => {
       media.removeEventListener?.('change', onSystemThemeChange);
     };
-  }, [loaded, settings.theme]);
+  }, [loaded, settings.theme, settings.dayTheme, settings.nightTheme]);
 
   return { settings, setSettings, loaded, loadError, retryLoad };
+}
+
+/** 响应式监听系统 prefers-color-scheme: dark，供旧版「跟随」阅读主题动态解析使用 */
+export function useSystemPrefersDark(): boolean {
+  const [prefersDark, setPrefersDark] = useState(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const sync = () => setPrefersDark(media.matches);
+    sync();
+    media.addEventListener?.('change', sync);
+    return () => {
+      media.removeEventListener?.('change', sync);
+    };
+  }, []);
+
+  return prefersDark;
 }

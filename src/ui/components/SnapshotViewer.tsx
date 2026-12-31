@@ -1,13 +1,17 @@
 import { Check, Copy, ExternalLink, FileText, Layers, Maximize2, Trash2, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { getSnapshotMarkdown } from '@/core/db/repository';
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
+import { getSnapshotContent } from '@/core/db/repository';
+import type { StructuredBlock } from '@/core/discourse/content-model';
 import { sendMessage } from '@/core/messaging/protocol';
-import type { BookmarkRecord } from '@/types';
+import { getReaderThemeClass } from '@/core/settings/store';
+import type { BookmarkRecord, ReaderPrefs, ResolvedReaderTheme } from '@/types';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
+import { resolveReaderFontFamily } from '@/ui/components/ReaderTypographyMenu';
 import { ReadingFallback } from '@/ui/components/ReadingFallback';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
 import { buildCombinedTopicMarkdown, buildFloorLabel } from '@/ui/lib/topic-grouping';
 import {
+  cn,
   formatBookmarkSourcesSummary,
   formatBytes,
   formatShortDate,
@@ -20,6 +24,8 @@ export interface SnapshotViewerProps {
   /** 可选：同一帖的多个收藏楼层（>1 条时自动启用连读与楼层快速跳转） */
   groupItems?: BookmarkRecord[];
   hideImages?: boolean;
+  readerPrefs?: ReaderPrefs;
+  effectiveTheme?: ResolvedReaderTheme;
   onOpenExternal?: (bookmark: BookmarkRecord) => void;
   onDelete?: (bookmarkId: string) => void;
   onClose: () => void;
@@ -29,11 +35,15 @@ export function SnapshotViewer({
   bookmark,
   groupItems,
   hideImages = false,
+  readerPrefs,
+  effectiveTheme,
   onOpenExternal,
   onDelete,
   onClose,
 }: SnapshotViewerProps) {
   const [snapshotsById, setSnapshotsById] = useState<Record<string, string>>({});
+  const [structuresById, setStructuresById] = useState<Record<string, StructuredBlock[]>>({});
+  const [degradedById, setDegradedById] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -55,6 +65,8 @@ export function SnapshotViewer({
   useEffect(() => {
     if (!snapIdsSig) {
       setSnapshotsById({});
+      setStructuresById({});
+      setDegradedById({});
       setLoading(false);
       return;
     }
@@ -64,6 +76,8 @@ export function SnapshotViewer({
       .filter((id): id is string => Boolean(id));
     if (targetIds.length === 0) {
       setSnapshotsById({});
+      setStructuresById({});
+      setDegradedById({});
       setLoading(false);
       return;
     }
@@ -71,17 +85,33 @@ export function SnapshotViewer({
     setLoading(true);
     void Promise.all(
       targetIds.map(async (id) => {
-        const md = await getSnapshotMarkdown(id);
-        return [id, md ?? ''] as const;
+        try {
+          const content = await getSnapshotContent(id);
+          return [id, content, null] as const;
+        } catch (err) {
+          return [id, null, (err as Error).message || '快照读取失败'] as const;
+        }
       }),
     )
       .then((entries) => {
         if (!active) return;
         const next: Record<string, string> = {};
-        for (const [id, md] of entries) {
-          next[id] = md;
+        const nextStructures: Record<string, StructuredBlock[]> = {};
+        const nextDegraded: Record<string, string> = {};
+        for (const [id, content, readErr] of entries) {
+          next[id] = content?.markdown ?? '';
+          if (content?.structuredBlocks) {
+            nextStructures[id] = content.structuredBlocks;
+          }
+          if (readErr) {
+            nextDegraded[id] = `快照读取失败（${readErr}）`;
+          } else if (content?.structureDegraded) {
+            nextDegraded[id] = content.degradeReason ?? '附加结构异常，已回退 Markdown 显示';
+          }
         }
         setSnapshotsById(next);
+        setStructuresById(nextStructures);
+        setDegradedById(nextDegraded);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -130,10 +160,33 @@ export function SnapshotViewer({
     });
   };
 
+  const resolvedTheme: ResolvedReaderTheme | undefined = effectiveTheme
+    ? effectiveTheme
+    : readerPrefs
+      ? readerPrefs.readingTheme === 'follow'
+        ? 'charcoal'
+        : readerPrefs.readingTheme
+      : undefined;
+  const readerThemeClass = resolvedTheme ? getReaderThemeClass(resolvedTheme) : '';
+
+  const bodyStyle: CSSProperties | undefined = readerPrefs
+    ? ({
+        '--reader-font-family': resolveReaderFontFamily(readerPrefs.fontFamily),
+        '--reader-font-size': `${readerPrefs.fontSize}px`,
+        '--reader-line-height': String(readerPrefs.lineHeight),
+        '--reader-para-gap': `${readerPrefs.paragraphGap}px`,
+      } as CSSProperties)
+    : undefined;
+
   return (
     <div
       data-testid="snapshot-viewer"
-      className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-surface)]"
+      data-reader-theme={resolvedTheme}
+      data-reader-theme-pref={readerPrefs?.readingTheme}
+      className={cn(
+        'fixed inset-0 z-50 flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]',
+        readerThemeClass,
+      )}
     >
       <header
         data-testid="snapshot-viewer-header"
@@ -142,10 +195,10 @@ export function SnapshotViewer({
         {/* 第 1 行：宽屏标题 + 关闭按钮，彻底避免窄侧边栏标题被挤压 */}
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-start gap-1.5">
-            <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+            <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
             <h2
               title={bookmark.title}
-              className="line-clamp-2 text-[13px] font-semibold leading-snug text-slate-900 dark:text-slate-100"
+              className="line-clamp-2 text-[13px] font-semibold leading-snug text-[var(--text-primary)]"
             >
               {bookmark.title}
             </h2>
@@ -264,7 +317,7 @@ export function SnapshotViewer({
         )}
       </header>
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3">
+      <div ref={scrollRef} style={bodyStyle} className="flex-1 overflow-y-auto px-4 py-3">
         {loading ? (
           <SnapshotSkeleton compact />
         ) : isMultiPost ? (
@@ -298,8 +351,21 @@ export function SnapshotViewer({
                       原楼
                     </a>
                   </div>
+                  {degradedById[item.id] && (
+                    <div
+                      data-testid="snapshot-structure-degraded"
+                      className="mb-2 rounded border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
+                    >
+                      {degradedById[item.id]}
+                    </div>
+                  )}
                   {md ? (
-                    <MarkdownRenderer markdown={md} compact hideImages={hideImages} />
+                    <MarkdownRenderer
+                      markdown={md}
+                      structuredBlocks={structuresById[item.id]}
+                      compact
+                      hideImages={hideImages}
+                    />
                   ) : (
                     <ReadingFallback bookmark={item} />
                   )}
@@ -310,7 +376,22 @@ export function SnapshotViewer({
         ) : !snapshotsById[bookmark.id] ? (
           <ReadingFallback bookmark={bookmark} />
         ) : (
-          <MarkdownRenderer markdown={combinedMarkdown} compact hideImages={hideImages} />
+          <>
+            {degradedById[bookmark.id] && (
+              <div
+                data-testid="snapshot-structure-degraded"
+                className="mb-2 rounded border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
+              >
+                {degradedById[bookmark.id]}
+              </div>
+            )}
+            <MarkdownRenderer
+              markdown={combinedMarkdown}
+              structuredBlocks={structuresById[bookmark.id]}
+              compact
+              hideImages={hideImages}
+            />
+          </>
         )}
       </div>
     </div>

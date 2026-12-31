@@ -4,7 +4,9 @@ import { gzipSync } from 'node:zlib';
 import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 
-const EVIDENCE_DIR = path.resolve(import.meta.dirname, '../../test-results/stage2-evidence');
+const EVIDENCE_DIR =
+  process.env.DOKEEP_STAGE2_EVIDENCE_DIR ||
+  path.resolve(import.meta.dirname, '../../test-results/stage2-evidence');
 
 async function setTheme(page: Page, target: 'dark' | 'light') {
   const isDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
@@ -467,7 +469,8 @@ test.describe('v1.5.0 阶段 2 阅读器实装验收（T03 / T04 / T09）', () =
     expect(scrollAtFloor3).toBeGreaterThan(200);
 
     // 3. 在三楼写入批注后定位到三楼第 6 段（顶部距阅读视口约 80px），严格校验专注、Aa 调字号/版心与返回原位时同一段落相对偏移 < 32px
-    await floor3Section.getByTestId('floor-note-btn').click();
+    await floor3Section.getByTestId('floor-more-btn').click();
+    await vaultPage.getByTestId('floor-note-btn').click();
     const floor3NoteInput = floor3Section.getByTestId('floor-note-input');
     await floor3NoteInput.fill('三楼实操备忘：先检查并发阈值');
     await floor3NoteInput.blur();
@@ -593,9 +596,9 @@ test.describe('v1.5.0 阶段 2 阅读器实装验收（T03 / T04 / T09）', () =
         maxWidth: article?.style.maxWidth ?? '',
       };
     });
-    expect(themeScope.mainBg).toBe('rgb(243, 235, 220)');
-    expect(themeScope.asideBg).not.toBe('rgb(243, 235, 220)');
-    expect(themeScope.listBg).not.toBe('rgb(243, 235, 220)');
+    expect(themeScope.mainBg).toBe('rgb(241, 234, 217)');
+    expect(themeScope.asideBg).not.toBe('rgb(241, 234, 217)');
+    expect(themeScope.listBg).not.toBe('rgb(241, 234, 217)');
     expect(themeScope.fontSizeVar).toBe('19px');
     expect(themeScope.maxWidth).toBe('924px');
 
@@ -607,7 +610,7 @@ test.describe('v1.5.0 阶段 2 阅读器实装验收（T03 / T04 / T09）', () =
           return catBtn ? getComputedStyle(catBtn).color : '';
         }),
       )
-      .toBe('rgb(45, 38, 31)');
+      .toBe('rgb(48, 41, 29)');
 
     // 暖纸 + Aa 排版弹层打开截图
     await vaultPage.screenshot({
@@ -627,10 +630,15 @@ test.describe('v1.5.0 阶段 2 阅读器实装验收（T03 / T04 / T09）', () =
       .poll(async () => Math.abs((await getParagraphRelTop()) - relTopBeforeLeave))
       .toBeLessThan(32);
 
-    // 校验三楼批注仍挂在三楼，且未串到主楼
+    // 校验三楼批注默认折叠但保留预览，展开后确认已落盘，且未串到主楼
     const floor1Section = vaultPage.locator(
       '[data-testid="reader-floor-section"][data-floor-id="96001:1"]',
     );
+    await expect(floor3Section.getByTestId('floor-note-input')).toHaveCount(0);
+    await expect(floor3Section.getByTestId('floor-note-preview')).toContainText(
+      '三楼实操备忘：先检查并发阈值',
+    );
+    await floor3Section.getByTestId('floor-note-preview').click();
     await expect(floor3Section.getByTestId('floor-note-input')).toHaveValue(
       '三楼实操备忘：先检查并发阈值',
     );
@@ -926,7 +934,7 @@ test.describe('v1.5.0 阶段 2 阅读器实装验收（T03 / T04 / T09）', () =
         theme: main?.getAttribute('data-reader-theme'),
       };
     });
-    expect(initialPrefs).toEqual({ fontSize: '17px', width: '720', theme: 'follow' });
+    expect(initialPrefs).toEqual({ fontSize: '17px', width: '820', theme: 'classic-dark' });
 
     // 通过 Aa 弹层修改排版偏好并关闭默认展开 AI 摘要
     await vaultPage.getByTestId('reader-typography-btn').click();

@@ -1,7 +1,9 @@
 import {
   AlertTriangle,
+  ChevronDown,
   ExternalLink,
-  Layers,
+  ListTree,
+  MoreHorizontal,
   RefreshCw,
   Sparkles,
   Star,
@@ -9,9 +11,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { StructuredBlock } from '@/core/discourse/content-model';
 import type { BookmarkRecord } from '@/types';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { LegacySummary, ReadingFallback } from '@/ui/components/ReadingFallback';
+import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
 import { buildFloorLabel } from '@/ui/lib/topic-grouping';
 import {
@@ -23,44 +27,141 @@ import {
   validImportTimestamp,
 } from '@/ui/lib/utils';
 
+export interface FloorTocMenuProps {
+  items: BookmarkRecord[];
+  matchedIds?: Set<string>;
+  onJumpFloor: (floorId: string) => void;
+}
+
+/** 紧凑「楼层目录（N）」菜单按钮，可放在阅读器标题元信息区或独立连读组件内复用 */
+export function FloorTocMenu({ items, matchedIds, onJumpFloor }: FloorTocMenuProps) {
+  const [tocOpen, setTocOpen] = useState(false);
+  const tocBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  return (
+    <>
+      <button
+        ref={tocBtnRef}
+        type="button"
+        data-testid="reader-floor-toc-btn"
+        aria-haspopup="menu"
+        aria-expanded={tocOpen}
+        onClick={() => setTocOpen((v) => !v)}
+        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors duration-120 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer"
+      >
+        <ListTree className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+        <span>楼层目录（{items.length}）</span>
+        <ChevronDown
+          className={cn(
+            'h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-120',
+            tocOpen && 'rotate-180',
+          )}
+        />
+      </button>
+
+      <AnchoredMenu
+        open={tocOpen}
+        anchorRef={tocBtnRef}
+        align="start"
+        offset={6}
+        closeOnScroll={false}
+        testId="reader-floor-toc-menu"
+        ariaLabel="楼层目录"
+        onClose={() => setTocOpen(false)}
+        className="max-h-72 w-56 overflow-y-auto p-1"
+      >
+        {items.map((floor) => {
+          const isMatched = Boolean(matchedIds?.has(floor.id));
+          return (
+            <button
+              key={floor.id}
+              type="button"
+              role="menuitem"
+              data-testid="reader-floor-jump-btn"
+              data-floor-id={floor.id}
+              onClick={() => {
+                setTocOpen(false);
+                onJumpFloor(floor.id);
+                tocBtnRef.current?.focus();
+              }}
+              className={cn(
+                'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors duration-120 cursor-pointer',
+                isMatched
+                  ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]'
+                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]',
+              )}
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <span className="shrink-0 tabular-nums">
+                  {formatSectionFloorTitle(floor.postNumber)}
+                </span>
+                <span className="truncate text-[11px] text-[var(--text-muted)]">
+                  @{floor.author}
+                </span>
+              </span>
+              {floor.starred && <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-500" />}
+            </button>
+          );
+        })}
+      </AnchoredMenu>
+    </>
+  );
+}
+
 export interface MultiFloorReaderProps {
   items: BookmarkRecord[];
   primaryId: string;
   primarySummary?: string;
   snapshotsById: Record<string, string>;
+  structuresById?: Record<string, StructuredBlock[]>;
+  degradedById?: Record<string, string>;
   loading: boolean;
   hideImages: boolean;
   isTrashView: boolean;
+  hideTocButton?: boolean;
   matchedIds?: Set<string>;
   onToggleFloorStar: (floor: BookmarkRecord) => Promise<void>;
   onDeleteFloor: (floor: BookmarkRecord) => Promise<void>;
   onApproveFloorSuggestion: (floor: BookmarkRecord) => Promise<void>;
   onReclassifyFloor: (floorId: string) => Promise<void>;
+  onUpdateFloorSnapshot?: (floor: BookmarkRecord) => void;
   onSaveFloorNote: (floorId: string, note: string) => Promise<void>;
   onOpenFloorOriginal: (floor: BookmarkRecord) => void;
   onJumpFloor: (floorId: string) => void;
   onOpenRecovery?: () => void;
 }
 
-/** 大屏阅读区同帖多楼层纵向连读组件（含吸顶楼层锚点导航、单楼独立星标/批注/移除） */
+function formatSectionFloorTitle(postNumber: number): string {
+  return postNumber <= 1 ? '主楼' : `第 ${postNumber} 楼`;
+}
+
+/** 大屏阅读区同帖多楼层纵向连读组件（紧凑楼层目录菜单 + 文章小节式楼层头 + 单楼低频动作收纳） */
 export function MultiFloorReader({
   items,
   primaryId,
   primarySummary,
   snapshotsById,
+  structuresById,
+  degradedById,
   loading,
   hideImages,
   isTrashView,
+  hideTocButton = false,
   matchedIds,
   onToggleFloorStar,
   onDeleteFloor,
   onApproveFloorSuggestion,
   onReclassifyFloor,
+  onUpdateFloorSnapshot,
   onSaveFloorNote,
   onOpenFloorOriginal,
   onJumpFloor,
   onOpenRecovery,
 }: MultiFloorReaderProps) {
+  const [openMoreFloorId, setOpenMoreFloorId] = useState<string | null>(null);
+  const moreBtnRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const activeMoreAnchorRef = useRef<HTMLElement | null>(null);
+
   const [expandedNotes, setExpandedNotes] = useState<Set<string>>(() => new Set());
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
@@ -160,56 +261,18 @@ export function MultiFloorReader({
 
   return (
     <div data-testid="multi-floor-reader" className="space-y-6">
-      {/* 吸顶楼层快速锚点导航条 */}
-      <nav
-        data-testid="reader-floor-nav"
-        aria-label="同帖收藏楼层导航"
-        className="sticky top-0 z-10 -mx-8 flex items-center gap-2 border-y border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-8 py-2 backdrop-blur"
-      >
-        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-          <Layers className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-          连读 {items.length} 楼
-        </span>
-        <div
-          onWheel={(e) => {
-            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-              e.currentTarget.scrollLeft += e.deltaY;
-            }
-          }}
-          className="dokeep-no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
-        >
-          {items.map((floor) => {
-            const isMatched = Boolean(matchedIds?.has(floor.id));
-            return (
-              <button
-                key={floor.id}
-                type="button"
-                data-testid="reader-floor-jump-btn"
-                data-floor-id={floor.id}
-                onClick={() => onJumpFloor(floor.id)}
-                className={cn(
-                  'inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-120 cursor-pointer',
-                  isMatched
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]',
-                )}
-              >
-                <span>{buildFloorLabel(floor.postNumber)}</span>
-                <span className="max-w-[84px] truncate opacity-65">@{floor.author}</span>
-                {floor.starred && (
-                  <Star className="h-2.5 w-2.5 shrink-0 fill-amber-400 text-amber-500" />
-                )}
-              </button>
-            );
-          })}
+      {/* 仅在未外置目录入口时渲染内置紧凑「楼层目录」 */}
+      {!hideTocButton && (
+        <div className="flex items-center justify-end">
+          <FloorTocMenu items={items} matchedIds={matchedIds} onJumpFloor={onJumpFloor} />
         </div>
-      </nav>
+      )}
 
-      {/* 纵向连读各收藏楼层区块 */}
+      {/* 纵向连读各收藏楼层区块（文章小节风格，正文不套卡片） */}
       {loading ? (
         <SnapshotSkeleton />
       ) : (
-        <div className="space-y-8">
+        <div className="space-y-9">
           {items.map((floor, index) => {
             const isPrimary = floor.id === primaryId;
             const floorMd = snapshotsById[floor.id] ?? '';
@@ -217,7 +280,9 @@ export function MultiFloorReader({
             const showFloorSummary =
               !isPrimary && Boolean(floor.summary) && floor.summary !== primarySummary;
             const hasSavedNote = Boolean(floor.note?.trim());
-            const noteOpen = !isPrimary && (expandedNotes.has(floor.id) || hasSavedNote);
+            const noteOpen = !isPrimary && expandedNotes.has(floor.id);
+            const floorLabel = buildFloorLabel(floor.postNumber);
+            const floorMoreOpen = openMoreFloorId === floor.id;
 
             return (
               <section
@@ -227,141 +292,206 @@ export function MultiFloorReader({
                 data-floor-id={floor.id}
                 data-post-number={floor.postNumber}
                 className={cn(
-                  'scroll-mt-14 space-y-3',
-                  index > 0 && 'border-t border-[var(--border-subtle)] pt-6',
+                  'scroll-mt-14 space-y-3.5',
+                  index > 0 && 'border-t border-[var(--border-subtle)] pt-8',
                 )}
               >
-                {/* 楼层头栏与单楼级操作 */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <Badge tone={floor.postNumber <= 1 ? 'teal' : 'indigo'}>
-                      {floor.postNumber <= 1 ? '主楼 #1' : `第 #${floor.postNumber} 楼`}
-                    </Badge>
-                    <span className="font-medium text-[var(--text-primary)]">@{floor.author}</span>
-                    <Badge tone="neutral" data-testid="floor-source">
-                      {formatBookmarkSource(floor.source)}
-                    </Badge>
-                    <span className="text-[11px] text-[var(--text-muted)]">
-                      {floor.postCreatedAt
-                        ? `发于 ${formatShortDate(floor.postCreatedAt)}`
-                        : `藏于 ${formatRelativeTime(floor.createdAt)}`}
-                    </span>
-                    {(() => {
-                      const floorImportedAt = validImportTimestamp(floor.importedAt);
-                      if (floorImportedAt !== undefined) {
-                        return (
-                          <span
-                            data-testid="floor-imported-at"
-                            title={`导入于 ${new Date(floorImportedAt).toLocaleString('zh-CN')}`}
-                            className="text-[11px] text-[var(--text-muted)]"
-                          >
-                            导于 {formatShortDate(floorImportedAt)}
-                          </span>
-                        );
-                      }
-                      if (hasNativeSource(floor.source)) {
-                        return (
-                          <span
-                            data-testid="floor-imported-at"
-                            className="text-[11px] text-[var(--text-muted)]"
-                          >
-                            导入时间：未知
-                          </span>
-                        );
-                      }
-                      return null;
-                    })()}
-                    {isMatched && <Badge tone="teal">命中搜索</Badge>}
-                    {floor.aliveStatus === 'deleted' && (
-                      <Badge tone="rose">
-                        <AlertTriangle className="h-3 w-3" />
-                        404
-                      </Badge>
-                    )}
+                {/* 文章小节式楼层头：系统无衬线 17px/600 主色标题 + 第二行次要说明，头与正文之间不重复描线 */}
+                <header className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3
+                        data-testid="floor-section-title"
+                        className="m-0 text-[17px] font-semibold leading-snug tracking-normal text-[var(--text-primary)] tabular-nums"
+                      >
+                        {formatSectionFloorTitle(floor.postNumber)}
+                      </h3>
+                      {floor.starred && (
+                        <Star
+                          aria-label="已加星标"
+                          className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500"
+                        />
+                      )}
+                      {isMatched && <Badge tone="teal">命中搜索</Badge>}
+                      {floor.aliveStatus === 'deleted' && (
+                        <Badge tone="rose">
+                          <AlertTriangle className="h-3 w-3" />
+                          404
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] leading-normal text-[var(--text-muted)]">
+                      <span className="font-medium text-[var(--text-secondary)]">
+                        @{floor.author}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {floor.postCreatedAt
+                          ? `发于 ${formatShortDate(floor.postCreatedAt)}`
+                          : `藏于 ${formatRelativeTime(floor.createdAt)}`}
+                      </span>
+                      <span data-testid="floor-source" className="opacity-80">
+                        · {formatBookmarkSource(floor.source)}
+                      </span>
+                      {(() => {
+                        const floorImportedAt = validImportTimestamp(floor.importedAt);
+                        if (floorImportedAt !== undefined) {
+                          return (
+                            <span
+                              data-testid="floor-imported-at"
+                              title={`导入于 ${new Date(floorImportedAt).toLocaleString('zh-CN')}`}
+                              className="opacity-80"
+                            >
+                              · 导于 {formatShortDate(floorImportedAt)}
+                            </span>
+                          );
+                        }
+                        if (hasNativeSource(floor.source)) {
+                          return (
+                            <span data-testid="floor-imported-at" className="opacity-80">
+                              · 导入时间：未知
+                            </span>
+                          );
+                        }
+                        return null;
+                      })()}
+                    </div>
                   </div>
 
                   {!isTrashView && (
-                    <div className="flex items-center gap-0.5">
-                      <button
-                        type="button"
-                        data-testid="floor-star-btn"
-                        data-starred={floor.starred ? 'true' : 'false'}
-                        aria-label={
-                          floor.starred
-                            ? `取消 ${buildFloorLabel(floor.postNumber)} 星标`
-                            : `给 ${buildFloorLabel(floor.postNumber)} 加星标`
-                        }
-                        title={floor.starred ? '取消本楼星标' : '给本楼单独加星标'}
-                        onClick={() => void onToggleFloorStar(floor)}
-                        className={cn(
-                          'rounded-md p-1 transition-colors duration-120 cursor-pointer',
-                          floor.starred
-                            ? 'text-amber-500 hover:bg-amber-500/12'
-                            : 'text-[var(--text-muted)] hover:bg-slate-200/60 hover:text-amber-500 dark:hover:bg-white/[0.06]',
-                        )}
-                      >
-                        <Star
-                          className={cn(
-                            'h-3.5 w-3.5',
-                            floor.starred && 'fill-amber-400 text-amber-500',
-                          )}
-                        />
-                      </button>
-
-                      {!isPrimary && (
+                    <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                      {onUpdateFloorSnapshot && (
                         <button
                           type="button"
-                          data-testid="floor-note-btn"
-                          aria-label={`编辑 ${buildFloorLabel(floor.postNumber)} 批注`}
-                          title="本楼单独批注"
-                          onClick={() => toggleNoteOpen(floor)}
-                          className={cn(
-                            'rounded-md p-1 transition-colors duration-120 cursor-pointer',
-                            hasSavedNote || noteOpen
-                              ? 'text-[var(--accent-text)] hover:bg-[var(--accent-soft)]'
-                              : 'text-[var(--text-muted)] hover:bg-slate-200/60 hover:text-[var(--text-primary)] dark:hover:bg-white/[0.06]',
-                          )}
+                          data-testid="floor-update-snapshot-btn"
+                          data-floor-id={floor.id}
+                          aria-label={`更新 ${floorLabel} 快照`}
+                          title="检查并预览该楼层最新正文"
+                          onClick={() => onUpdateFloorSnapshot(floor)}
+                          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--accent-text)] transition-colors duration-120 hover:bg-[var(--accent-soft)] whitespace-nowrap cursor-pointer"
                         >
-                          <StickyNote className="h-3.5 w-3.5" />
+                          <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                          <span>更新快照</span>
                         </button>
                       )}
 
                       <button
+                        ref={(el) => {
+                          moreBtnRefs.current.set(floor.id, el);
+                        }}
                         type="button"
-                        aria-label={`重新 AI 分类 ${buildFloorLabel(floor.postNumber)}`}
-                        title="重新提炼本楼 AI 摘要与标签"
-                        onClick={() => void onReclassifyFloor(floor.id)}
-                        className="rounded-md p-1 text-[var(--text-muted)] transition-colors duration-120 hover:bg-slate-200/60 hover:text-[var(--text-primary)] dark:hover:bg-white/[0.06] cursor-pointer"
+                        data-testid="floor-more-btn"
+                        aria-label={`${floorLabel} 更多操作`}
+                        aria-haspopup="menu"
+                        aria-expanded={floorMoreOpen}
+                        title="更多楼层操作（星标、原楼、批注、AI 重分类、移出）"
+                        onClick={() => {
+                          activeMoreAnchorRef.current = moreBtnRefs.current.get(floor.id) ?? null;
+                          setOpenMoreFloorId((cur) => (cur === floor.id ? null : floor.id));
+                        }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                       >
-                        <RefreshCw className="h-3.5 w-3.5" />
+                        <MoreHorizontal className="h-4 w-4" />
                       </button>
 
-                      <a
-                        href={floor.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid="floor-open-original"
-                        aria-label={`打开 ${buildFloorLabel(floor.postNumber)} 原楼链接`}
-                        title="打开该楼层原帖位置"
-                        onClick={() => onOpenFloorOriginal(floor)}
-                        className="rounded-md p-1 text-[var(--text-muted)] transition-colors duration-120 hover:bg-slate-200/60 hover:text-[var(--accent-text)] dark:hover:bg-white/[0.06]"
+                      <AnchoredMenu
+                        open={floorMoreOpen}
+                        anchorRef={activeMoreAnchorRef}
+                        align="end"
+                        offset={6}
+                        closeOnScroll={false}
+                        testId="floor-more-menu"
+                        ariaLabel={`${floorLabel} 更多操作`}
+                        onClose={() => setOpenMoreFloorId(null)}
+                        className="w-44 p-1"
                       >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="floor-star-btn"
+                          data-starred={floor.starred ? 'true' : 'false'}
+                          onClick={() => {
+                            setOpenMoreFloorId(null);
+                            void onToggleFloorStar(floor);
+                            moreBtnRefs.current.get(floor.id)?.focus();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                        >
+                          <Star
+                            className={cn(
+                              'h-3.5 w-3.5 shrink-0',
+                              floor.starred
+                                ? 'fill-amber-400 text-amber-500'
+                                : 'text-[var(--text-muted)]',
+                            )}
+                          />
+                          <span>{floor.starred ? '取消本楼星标' : '给本楼加星标'}</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        data-testid="floor-delete-btn"
-                        aria-label={`仅移出 ${buildFloorLabel(floor.postNumber)}`}
-                        title="仅将此楼层移入回收站（保留本帖其他收藏楼层）"
-                        onClick={() => void onDeleteFloor(floor)}
-                        className="rounded-md p-1 text-[var(--text-muted)] transition-colors duration-120 hover:bg-rose-500/12 hover:text-rose-500 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        <a
+                          href={floor.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          role="menuitem"
+                          data-testid="floor-open-original"
+                          onClick={() => {
+                            setOpenMoreFloorId(null);
+                            onOpenFloorOriginal(floor);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          <span>打开原楼</span>
+                        </a>
+
+                        {!isPrimary && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="floor-note-btn"
+                            onClick={() => {
+                              setOpenMoreFloorId(null);
+                              toggleNoteOpen(floor);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                          >
+                            <StickyNote className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                            <span>{hasSavedNote ? '编辑本楼批注' : '添加本楼批注'}</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-label={`重新 AI 分类 ${floorLabel}`}
+                          onClick={() => {
+                            setOpenMoreFloorId(null);
+                            void onReclassifyFloor(floor.id);
+                            moreBtnRefs.current.get(floor.id)?.focus();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          <span>重新 AI 分类</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="floor-delete-btn"
+                          onClick={() => {
+                            setOpenMoreFloorId(null);
+                            void onDeleteFloor(floor);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--danger-text)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                          <span>仅移出本楼</span>
+                        </button>
+                      </AnchoredMenu>
                     </div>
                   )}
-                </div>
+                </header>
 
                 {/* 非主代表楼层的待审核建议 */}
                 {!isPrimary && floor.aiStatus === 'review' && floor.aiSuggestion && (
@@ -386,7 +516,7 @@ export function MultiFloorReader({
                   </div>
                 )}
 
-                {/* 非主代表楼层的独立 AI 摘要要点（摘要标题禁止折成竖排） */}
+                {/* 非主代表楼层的独立 AI 摘要要点 */}
                 {showFloorSummary && (
                   <div className="flex items-start gap-2 rounded-lg border-l-2 border-[var(--accent)] bg-[var(--bg-control)] px-3 py-2 text-xs text-[var(--text-secondary)]">
                     <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
@@ -401,19 +531,41 @@ export function MultiFloorReader({
 
                 {!isPrimary && <LegacySummary bookmark={floor} />}
 
-                {/* 非主代表楼层的单楼批注编辑器 */}
+                {/* 非主代表楼层的单楼批注（默认折叠，有内容时展示一行轻量预览） */}
+                {!isPrimary && !noteOpen && hasSavedNote && (
+                  <button
+                    type="button"
+                    data-testid="floor-note-preview"
+                    onClick={() => toggleNoteOpen(floor)}
+                    className="flex w-full items-center gap-2 rounded-md border-l-2 border-[var(--accent)]/60 bg-[var(--bg-control)] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                  >
+                    <StickyNote className="h-3 w-3 shrink-0 text-[var(--accent-text)]" />
+                    <span className="min-w-0 flex-1 truncate">{floor.note}</span>
+                    <span className="shrink-0 text-[11px] text-[var(--text-muted)]">编辑</span>
+                  </button>
+                )}
+
                 {noteOpen && (
                   <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] p-2.5">
                     <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                       <span className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)]">
                         <StickyNote className="h-3 w-3 text-[var(--accent-text)]" />
-                        {buildFloorLabel(floor.postNumber)} 批注
+                        {floorLabel} 批注
                       </span>
-                      {savingNoteId === floor.id && <span>保存中…</span>}
+                      <div className="flex items-center gap-2">
+                        {savingNoteId === floor.id && <span>保存中…</span>}
+                        <button
+                          type="button"
+                          onClick={() => toggleNoteOpen(floor)}
+                          className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          收起
+                        </button>
+                      </div>
                     </div>
                     <textarea
                       data-testid="floor-note-input"
-                      aria-label={`${buildFloorLabel(floor.postNumber)} 个人批注`}
+                      aria-label={`${floorLabel} 个人批注`}
                       rows={2}
                       value={noteDrafts[floor.id] ?? floor.note ?? ''}
                       onChange={(e) => handleFloorNoteChange(floor, e.target.value)}
@@ -424,10 +576,19 @@ export function MultiFloorReader({
                   </div>
                 )}
 
-                {/* 该楼层离线正文快照（按楼层隔离标题 ID 前缀） */}
+                {/* 该楼层离线正文快照（按楼层隔离标题 ID 前缀与附加结构） */}
+                {degradedById?.[floor.id] && (
+                  <div
+                    data-testid="snapshot-structure-degraded"
+                    className="mb-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+                  >
+                    {degradedById[floor.id]}
+                  </div>
+                )}
                 {floorMd ? (
                   <MarkdownRenderer
                     markdown={floorMd}
+                    structuredBlocks={structuresById?.[floor.id]}
                     hideImages={hideImages}
                     idPrefix={`floor-${floor.id}`}
                   />

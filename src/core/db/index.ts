@@ -7,6 +7,7 @@ import {
   DEFAULT_FOLDERS,
   type FolderRecord,
   type MergeConflictRecord,
+  type SnapshotHistoryRecord,
   type SnapshotRecord,
   type TombstoneRecord,
 } from '@/types';
@@ -61,6 +62,7 @@ export class VaultDatabase extends Dexie {
   nativeIgnored!: EntityTable<{ id: string }, 'id'>;
   tombstones!: EntityTable<TombstoneRecord, 'id'>;
   mergeConflicts!: EntityTable<MergeConflictRecord, 'id'>;
+  snapshotHistory!: EntityTable<SnapshotHistoryRecord, 'bookmarkId'>;
 
   constructor(dbName = 'dokeep_db') {
     super(dbName);
@@ -97,6 +99,10 @@ export class VaultDatabase extends Dexie {
     this.version(4).stores({
       tombstones: 'id, kind, targetId, deletedAt',
       mergeConflicts: 'id, entityType, entityId, [entityType+entityId], field, status, updatedAt',
+    });
+    // v5：仅新增本机上一版历史冷表（不升级/不重写既有收藏、分类或旧快照，升级不联网）
+    this.version(5).stores({
+      snapshotHistory: 'bookmarkId, archivedAt',
     });
     // 读取历史记录时兼容对象标签，不升级库版本、不批量改写用户收藏。
     this.bookmarks.hook('reading', (record) =>

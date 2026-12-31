@@ -137,12 +137,22 @@ async function handleSaveClick(btn: HTMLButtonElement, article: HTMLElement): Pr
 
     const res = await sendMessage('saveBookmark', extracted);
     updateButtonState(btn, true, extracted.postNumber);
-    const kb = (res.snapshotBytes / 1024).toFixed(1);
-    const prefix = res.duplicated ? '已更新快照' : '已收藏到 DoKeep';
-    showToast(
-      `${prefix}（${extracted.postNumber > 1 ? `#${extracted.postNumber}楼` : '主楼'} · 快照 ${kb} KB）`,
-      { bookmarkId: res.bookmarkId },
-    );
+    const floorLabel = extracted.postNumber > 1 ? `#${extracted.postNumber}楼` : '主楼';
+    if (res.snapshotSkippedReason) {
+      const reason = res.snapshotSkippedDetail || res.snapshotSkippedReason;
+      const msg =
+        res.snapshotBytes > 0
+          ? `已保留旧版快照（${floorLabel} · ${reason}）`
+          : `已保存收藏，正文未保存（${floorLabel} · ${reason}，可在收藏库补抓）`;
+      showToast(msg, { bookmarkId: res.bookmarkId });
+    } else if (res.snapshotDisabled) {
+      const prefix = res.duplicated ? '已更新收藏元数据' : '已收藏到 DoKeep';
+      showToast(`${prefix}（${floorLabel} · 未开启自动保存正文）`, { bookmarkId: res.bookmarkId });
+    } else {
+      const kb = (res.snapshotBytes / 1024).toFixed(1);
+      const prefix = res.duplicated ? '已更新快照' : '已收藏到 DoKeep';
+      showToast(`${prefix}（${floorLabel} · 快照 ${kb} KB）`, { bookmarkId: res.bookmarkId });
+    }
   } catch (err) {
     showToast(`${isCurrentlySaved ? '取消收藏失败' : '收藏失败'}：${(err as Error).message}`);
   } finally {

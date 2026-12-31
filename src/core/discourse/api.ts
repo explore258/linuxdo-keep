@@ -68,6 +68,8 @@ interface RawPostJson {
   topic_id?: number;
   post_number?: number;
   created_at?: string;
+  updated_at?: string;
+  version?: number;
   cooked?: string;
 }
 
@@ -442,12 +444,38 @@ export type FetchPostCookedResult =
       status: 'ok';
       cookedHtml: string;
       postId?: number;
+      topicId?: number;
+      postNumber?: number;
       postCreatedAt?: number;
+      editedAt?: number;
       categoryId?: number;
       tags?: string[];
     }
   | { status: 'deleted' }
-  | { status: 'forbidden' };
+  | { status: 'forbidden' }
+  | { status: 'empty' }
+  | { status: 'missing-floor' }
+  | {
+      status: 'mismatch';
+      reason:
+        | 'missing-identity'
+        | 'post-id-mismatch'
+        | 'topic-id-mismatch'
+        | 'post-number-mismatch';
+    };
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
+
+function resolveEditedAt(post: RawPostJson): number | undefined {
+  const updated = parseIsoTimestamp(post.updated_at);
+  if (updated === undefined) return undefined;
+  const created = parseIsoTimestamp(post.created_at);
+  if (typeof post.version === 'number' && post.version > 1) return updated;
+  if (created !== undefined && updated > created) return updated;
+  return undefined;
+}
 
 /** 精准拉取指定帖子（或指定楼层）的完整 cooked HTML，区分 404/403 权限不足与 Cloudflare 拦截 */
 export async function fetchPostCookedHtml(params: {
@@ -511,24 +539,46 @@ export async function fetchPostCookedHtml(params: {
       return { kind: 'ok' as const, data };
     }, params.signal);
 
-  // 1. 已知精确 post_id：直接拉取单楼层 JSON（最省流量、最准确）
+  // 1. 已知精确 post_id：正向核对响应自带的 id / topic_id / post_number，绝不以请求参数回填观察身份
   if (params.postId) {
     const res = await requestJson(`${origin}/posts/${params.postId}.json`);
     if (res.kind === 'deleted') return { status: 'deleted' };
     if (res.kind === 'forbidden') return { status: 'forbidden' };
     const post = res.data as RawPostJson;
+    if (!post || typeof post !== 'object') {
+      return { status: 'mismatch', reason: 'missing-identity' };
+    }
+    if (
+      !isPositiveInt(post.id) ||
+      !isPositiveInt(post.topic_id) ||
+      !isPositiveInt(post.post_number)
+    ) {
+      return { status: 'mismatch', reason: 'missing-identity' };
+    }
+    if (post.id !== params.postId) {
+      return { status: 'mismatch', reason: 'post-id-mismatch' };
+    }
+    if (post.topic_id !== params.topicId) {
+      return { status: 'mismatch', reason: 'topic-id-mismatch' };
+    }
+    if (post.post_number !== params.postNumber) {
+      return { status: 'mismatch', reason: 'post-number-mismatch' };
+    }
     if (typeof post.cooked === 'string' && post.cooked.trim()) {
       return {
         status: 'ok',
         cookedHtml: post.cooked,
-        postId: post.id ?? params.postId,
+        postId: post.id,
+        topicId: post.topic_id,
+        postNumber: post.post_number,
         postCreatedAt: parseIsoTimestamp(post.created_at),
+        editedAt: resolveEditedAt(post),
       };
     }
-    return { status: 'deleted' };
+    return { status: 'empty' };
   }
 
-  // 2. 兜底按 topicId + postNumber 拉取话题切片，严格匹配对应楼层（绝不拿主楼顶替已删楼层）
+  // 2. 兜底按 topicId + postNumber 拉取话题切片：HTTP 200 缺失目标楼层仅返回 missing-floor（保留重试），明确 404/410 才返回 deleted
   const topicUrl =
     params.postNumber > 1
       ? `${origin}/t/${params.topicId}/${params.postNumber}.json`
@@ -538,19 +588,37 @@ export async function fetchPostCookedHtml(params: {
   if (res.kind === 'forbidden') return { status: 'forbidden' };
 
   const topic = res.data as RawTopicJson;
-  const posts = topic.post_stream?.posts ?? [];
+  if (!topic || typeof topic !== 'object' || !isPositiveInt(topic.id)) {
+    return { status: 'mismatch', reason: 'missing-identity' };
+  }
+  if (topic.id !== params.topicId) {
+    return { status: 'mismatch', reason: 'topic-id-mismatch' };
+  }
+  const posts = Array.isArray(topic.post_stream?.posts) ? topic.post_stream.posts : [];
   const exactPost = posts.find((p) => p.post_number === params.postNumber);
-  if (!exactPost?.cooked?.trim()) {
-    return { status: 'deleted' };
+  if (!exactPost) {
+    return { status: 'missing-floor' };
+  }
+  if (!isPositiveInt(exactPost.id) || !isPositiveInt(exactPost.post_number)) {
+    return { status: 'mismatch', reason: 'missing-identity' };
+  }
+  if (exactPost.topic_id !== undefined && exactPost.topic_id !== params.topicId) {
+    return { status: 'mismatch', reason: 'topic-id-mismatch' };
+  }
+  if (!exactPost.cooked?.trim()) {
+    return { status: 'empty' };
   }
 
   return {
     status: 'ok',
     cookedHtml: exactPost.cooked,
     postId: exactPost.id,
+    topicId: exactPost.topic_id ?? topic.id,
+    postNumber: exactPost.post_number,
     postCreatedAt: parseIsoTimestamp(
       exactPost.created_at ?? (params.postNumber === 1 ? topic.created_at : undefined),
     ),
+    editedAt: resolveEditedAt(exactPost),
     categoryId: topic.category_id,
     tags: Array.isArray(topic.tags) ? readTagNames(topic.tags) : undefined,
   };

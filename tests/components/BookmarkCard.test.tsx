@@ -268,4 +268,26 @@ describe('BookmarkCard 组件渲染与交互', () => {
     );
     expect(screen.getByTestId('card-time')).toHaveTextContent('无导入时间');
   });
+
+  it('已读卡片不衰减透明度且保留标题主色与可见状态图标', () => {
+    render(
+      <BookmarkCard
+        bookmark={{ ...sampleBookmark, readStatus: 'read' }}
+        folder={sampleFolder}
+        selected
+        onOpenSnapshot={vi.fn()}
+        onToggleRead={vi.fn()}
+        onReclassify={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId('bookmark-card');
+    expect(card.className).not.toContain('opacity-75');
+    expect(card).toHaveAttribute('data-read-status', 'read');
+    expect(card).toHaveAttribute('data-selected', 'true');
+    const titleLink = screen.getByText('年末免费 GPU 额度汇总');
+    expect(titleLink.className).toContain('text-[var(--text-primary)]');
+    expect(screen.getByTestId('card-read-toggle-btn')).toHaveAttribute('data-read-status', 'read');
+  });
 });

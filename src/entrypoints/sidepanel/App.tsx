@@ -29,7 +29,11 @@ import {
   updateBookmarksStarBatch,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
-import { patchSettings } from '@/core/settings/store';
+import {
+  getDayNightToggleTarget,
+  patchSettings,
+  resolveEffectiveReaderTheme,
+} from '@/core/settings/store';
 import type { BookmarkRecord, BookmarkSortBy } from '@/types';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
@@ -38,7 +42,12 @@ import { VaultLogo } from '@/ui/components/VaultLogo';
 import { VirtualBookmarkList } from '@/ui/components/VirtualBookmarkList';
 import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
-import { useAppSettings, useVaultFolders, useVaultLibrary } from '@/ui/hooks/useVaultData';
+import {
+  useAppSettings,
+  useSystemPrefersDark,
+  useVaultFolders,
+  useVaultLibrary,
+} from '@/ui/hooks/useVaultData';
 import { groupBookmarksByTopic, type TopicBookmarkGroup } from '@/ui/lib/topic-grouping';
 import { cn, formatBytes } from '@/ui/lib/utils';
 import { useUiStore } from '@/ui/stores/ui-store';
@@ -47,6 +56,15 @@ export function SidePanelApp() {
   const { bookmarks, stats } = useVaultLibrary();
   const folders = useVaultFolders();
   const { settings, setSettings, loaded: settingsLoaded } = useAppSettings();
+  const systemPrefersDark = useSystemPrefersDark();
+  const effectiveReaderTheme = resolveEffectiveReaderTheme(
+    settings.reader.readingTheme,
+    settings.theme,
+    systemPrefersDark,
+    settings.dayTheme,
+    settings.nightTheme,
+  );
+  const themeToggleInfo = getDayNightToggleTarget(settings, systemPrefersDark);
 
   const {
     selectedFolderId,
@@ -188,8 +206,7 @@ export function SidePanelApp() {
   };
 
   const toggleTheme = async () => {
-    const nextTheme = settings.theme === 'dark' ? 'light' : 'dark';
-    const next = await patchSettings({ theme: nextTheme });
+    const next = await patchSettings({ theme: themeToggleInfo.target });
     setSettings(next);
   };
 
@@ -329,11 +346,11 @@ export function SidePanelApp() {
             variant="ghost"
             size="icon"
             className="h-7 w-7"
-            aria-label="切换明暗主题"
-            title="切换明暗主题"
+            aria-label={themeToggleInfo.label}
+            title={themeToggleInfo.label}
             onClick={() => void toggleTheme()}
           >
-            {settings.theme === 'dark' ? (
+            {themeToggleInfo.isDark ? (
               <Sun className="h-3.5 w-3.5" />
             ) : (
               <Moon className="h-3.5 w-3.5" />
@@ -414,8 +431,8 @@ export function SidePanelApp() {
               className={cn(
                 'shrink-0 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors duration-120 cursor-pointer',
                 selectedFolderId === 'all'
-                  ? 'bg-[var(--accent)] text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]',
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'bg-[var(--bg-control)] text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
               )}
             >
               全部 ({bookmarks.length})
@@ -432,8 +449,8 @@ export function SidePanelApp() {
                   className={cn(
                     'inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors duration-120 cursor-pointer',
                     active
-                      ? 'bg-[var(--accent)] text-white'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]',
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'bg-[var(--bg-control)] text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
                   )}
                 >
                   <FolderIcon
@@ -442,7 +459,12 @@ export function SidePanelApp() {
                     className={cn('h-3 w-3 shrink-0', !active && 'opacity-75')}
                   />
                   <span>{folder.name}</span>
-                  <span className={cn('text-[10px]', count === 0 ? 'opacity-40' : 'opacity-75')}>
+                  <span
+                    className={cn(
+                      'text-[10px] tabular-nums',
+                      count === 0 ? 'opacity-50' : 'opacity-80',
+                    )}
+                  >
                     {count}
                   </span>
                 </button>
@@ -485,17 +507,18 @@ export function SidePanelApp() {
 
         {/* 二级状态筛选与当前标签 */}
         <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             {(['all', 'unread', 'read'] as const).map((mode) => (
               <button
                 key={mode}
                 type="button"
+                aria-pressed={readFilter === mode}
                 onClick={() => setReadFilter(mode)}
                 className={cn(
-                  'rounded-md px-1.5 py-0.5 transition cursor-pointer',
+                  'shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-medium transition-colors cursor-pointer',
                   readFilter === mode
-                    ? 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900'
-                    : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800',
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
                 )}
               >
                 {mode === 'all' ? '全部状态' : mode === 'unread' ? '未读' : '已读'}
@@ -505,15 +528,23 @@ export function SidePanelApp() {
             <button
               type="button"
               data-testid="sidepanel-starred-filter"
+              aria-pressed={starredOnly}
               onClick={() => setStarredOnly(!starredOnly)}
               className={cn(
-                'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium transition cursor-pointer',
+                'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-medium transition-colors cursor-pointer',
                 starredOnly
-                  ? 'bg-amber-500 text-white'
-                  : 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300',
+                  ? 'bg-[var(--warning-soft)] text-[var(--warning-text)] ring-1 ring-inset ring-[var(--warning-text)]/40'
+                  : 'bg-[var(--bg-control)] text-[var(--warning-text)] hover:bg-[var(--warning-soft)]',
               )}
             >
-              <Star className={cn('h-3 w-3', starredOnly ? 'fill-white' : 'fill-amber-400')} />
+              <Star
+                className={cn(
+                  'h-3 w-3',
+                  starredOnly
+                    ? 'fill-amber-400 text-[var(--warning-text)]'
+                    : 'text-[var(--warning-text)]',
+                )}
+              />
               星标 ({stats.starredCount})
             </button>
 
@@ -522,10 +553,10 @@ export function SidePanelApp() {
                 type="button"
                 onClick={() => setAiFilter(aiFilter === 'review' ? 'all' : 'review')}
                 className={cn(
-                  'rounded-md px-1.5 py-0.5 font-medium transition cursor-pointer',
+                  'shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-medium transition-colors cursor-pointer',
                   aiFilter === 'review'
-                    ? 'bg-amber-500 text-white'
-                    : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
+                    ? 'bg-[var(--warning-soft)] text-[var(--warning-text)] ring-1 ring-inset ring-[var(--warning-text)]/40'
+                    : 'bg-[var(--bg-control)] text-[var(--warning-text)] hover:bg-[var(--warning-soft)]',
                 )}
               >
                 待审核 ({stats.reviewAiCount})
@@ -538,7 +569,7 @@ export function SidePanelApp() {
                 data-testid="sidepanel-trash-link"
                 onClick={() => void sendMessage('openFullPage', { view: 'trash' })}
                 title="前往大屏回收站恢复或清理"
-                className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600 transition hover:bg-rose-50 hover:text-rose-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-rose-500/15 dark:hover:text-rose-300 cursor-pointer"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[var(--bg-control)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] cursor-pointer"
               >
                 <Trash2 className="h-3 w-3" />
                 回收站 ({stats.trashCount})
@@ -546,7 +577,7 @@ export function SidePanelApp() {
             )}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             {(selectedTag ||
               selectedFolderId !== 'all' ||
               readFilter !== 'all' ||
@@ -555,7 +586,7 @@ export function SidePanelApp() {
               <button
                 type="button"
                 onClick={resetFilters}
-                className="mr-1 text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+                className="mr-1 whitespace-nowrap text-[var(--accent-text)] hover:underline cursor-pointer"
               >
                 {selectedTag ? `清除 #${selectedTag}` : '重置'}
               </button>
@@ -578,8 +609,8 @@ export function SidePanelApp() {
               className={cn(
                 'inline-flex h-[22px] items-center gap-0.5 rounded border px-1 text-[11px] transition cursor-pointer',
                 settings.groupByTopic
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                  : 'border-slate-200 text-slate-600 hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:text-slate-300 dark:hover:border-teal-500 dark:hover:text-teal-300',
+                  ? 'border-[var(--accent-text)]/50 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-text)] hover:text-[var(--accent-text)]',
               )}
             >
               {settings.groupByTopic ? (
@@ -651,6 +682,7 @@ export function SidePanelApp() {
           bookmarks={filteredBookmarks}
           groups={displayGroups}
           foldersMap={foldersMap}
+          selectedId={activeSnapshotBookmarkId}
           sortBy={sortBy}
           sortOrder={sortOrder}
           pendingDeleteKeys={pendingDeleteKeys}
@@ -693,6 +725,8 @@ export function SidePanelApp() {
         bookmark={activeSnapshotBookmark}
         groupItems={activeSnapshotGroup?.items}
         hideImages={!settings.showSnapshotImages}
+        readerPrefs={settings.reader}
+        effectiveTheme={effectiveReaderTheme}
         onOpenExternal={(b) => handleOpenExternal(b, activeSnapshotGroup ?? undefined)}
         onDelete={(id) => handleDelete(id, activeSnapshotGroup ?? undefined)}
         onClose={() => setActiveSnapshotBookmarkId(null)}

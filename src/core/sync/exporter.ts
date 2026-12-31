@@ -10,6 +10,11 @@ import {
   stableStringify,
 } from '@/core/db/merge-meta';
 import { getSnapshotMarkdown } from '@/core/db/repository';
+import {
+  decodeSnapshotStructure,
+  decompressTextWithLimit,
+  SNAPSHOT_LIMITS,
+} from '@/core/db/snapshot-codec';
 import { sanitizeSettingsForExport } from '@/core/settings/store';
 import { cleanTagText, withTagNames } from '@/core/tags/normalize';
 import type {
@@ -38,6 +43,15 @@ export interface VaultBackupPayload {
     gzipBase64: string;
     rawCharCount: number;
     capturedAt: number;
+    parserVersion?: number;
+    structureGzipBase64?: string;
+    structureRawChars?: number;
+    structureVersion?: number;
+    hasComplexStructure?: boolean;
+    structureDegraded?: boolean;
+    structureDegradeReason?: string;
+    editedAt?: number;
+    revision?: number;
   }>;
   tombstones?: TombstoneRecord[];
   conflicts?: MergeConflictRecord[];
@@ -148,6 +162,24 @@ export async function buildSanitizedBackupPayload(options: {
           gzipBase64: bytesToBase64(s.compressed),
           rawCharCount: s.rawCharCount,
           capturedAt: s.capturedAt,
+          ...(s.parserVersion !== undefined ? { parserVersion: s.parserVersion } : {}),
+          ...(s.structureCompressed && s.structureCompressed.byteLength > 0
+            ? {
+                structureGzipBase64: bytesToBase64(s.structureCompressed),
+                structureRawChars: s.structureRawChars,
+                structureVersion: s.structureVersion,
+                hasComplexStructure: true,
+              }
+            : s.structureDegraded
+              ? {
+                  structureDegraded: true,
+                  ...(s.structureDegradeReason
+                    ? { structureDegradeReason: s.structureDegradeReason }
+                    : {}),
+                }
+              : {}),
+          ...(s.editedAt !== undefined ? { editedAt: s.editedAt } : {}),
+          ...(s.revision !== undefined ? { revision: s.revision } : {}),
         }))
       : undefined,
     ...(allTombstones.length > 0 ? { tombstones: allTombstones } : {}),
@@ -1005,12 +1037,109 @@ export async function mergeBackupPayload(
     }
   }
 
+  // 在进入 IndexedDB 读写事务前完成所有 gzip 解压与结构白名单校验，防止 DecompressionStream 导致 PrematureCommitError
+  const preparedSnapshots = new Map<string, import('@/types').SnapshotRecord>();
+  for (const snap of payload.snapshots ?? []) {
+    if (
+      typeof snap.gzipBase64 !== 'string' ||
+      snap.gzipBase64.length === 0 ||
+      snap.gzipBase64.length > SNAPSHOT_LIMITS.maxBackupBase64Chars
+    ) {
+      continue;
+    }
+    const compressed = base64ToBytes(snap.gzipBase64);
+    if (
+      compressed.byteLength === 0 ||
+      compressed.byteLength > SNAPSHOT_LIMITS.maxCompressedMarkdownBytes
+    ) {
+      continue;
+    }
+    let decompressedMd: string;
+    try {
+      decompressedMd = await decompressTextWithLimit(compressed, SNAPSHOT_LIMITS.maxMarkdownBytes);
+    } catch {
+      continue;
+    }
+
+    const record: import('@/types').SnapshotRecord = {
+      bookmarkId: snap.bookmarkId,
+      format: 'md-gzip',
+      compressed,
+      rawCharCount:
+        typeof snap.rawCharCount === 'number' && snap.rawCharCount > 0
+          ? snap.rawCharCount
+          : decompressedMd.length,
+      capturedAt: snap.capturedAt,
+      ...(typeof snap.parserVersion === 'number' && Number.isInteger(snap.parserVersion)
+        ? { parserVersion: snap.parserVersion }
+        : {}),
+      ...(typeof snap.editedAt === 'number' && Number.isFinite(snap.editedAt)
+        ? { editedAt: snap.editedAt }
+        : {}),
+      ...(typeof snap.revision === 'number' && Number.isInteger(snap.revision)
+        ? { revision: snap.revision }
+        : {}),
+    };
+
+    const declaresStructure =
+      snap.hasComplexStructure === true ||
+      snap.structureDegraded === true ||
+      (typeof snap.structureGzipBase64 === 'string' && snap.structureGzipBase64.length > 0);
+    if (declaresStructure) {
+      if (snap.structureDegraded === true && !snap.structureGzipBase64) {
+        record.structureDegraded = true;
+        record.structureDegradeReason =
+          typeof snap.structureDegradeReason === 'string' && snap.structureDegradeReason
+            ? snap.structureDegradeReason
+            : '备份中的附加结构已降级，已回退 Markdown 显示';
+      } else if (
+        typeof snap.structureGzipBase64 !== 'string' ||
+        snap.structureGzipBase64.length === 0
+      ) {
+        record.structureDegraded = true;
+        record.structureDegradeReason = '备份声明包含附加结构但数据缺失，已回退 Markdown 显示';
+      } else if (snap.structureGzipBase64.length > SNAPSHOT_LIMITS.maxBackupBase64Chars) {
+        record.structureDegraded = true;
+        record.structureDegradeReason = '附加结构数据超出备份上限，已回退 Markdown 显示';
+      } else {
+        try {
+          const structBytes = base64ToBytes(snap.structureGzipBase64);
+          const validated = await decodeSnapshotStructure(structBytes);
+          if (validated.ok) {
+            record.structureCompressed = structBytes;
+            record.structureRawChars =
+              typeof snap.structureRawChars === 'number' && snap.structureRawChars > 0
+                ? snap.structureRawChars
+                : undefined;
+            record.structureVersion =
+              typeof snap.structureVersion === 'number' && Number.isInteger(snap.structureVersion)
+                ? snap.structureVersion
+                : 1;
+            record.hasComplexStructure = true;
+          } else {
+            record.structureDegraded = true;
+            record.structureDegradeReason = `附加结构不可读（${validated.detail}），已回退 Markdown 显示`;
+          }
+        } catch {
+          record.structureDegraded = true;
+          record.structureDegradeReason = '附加结构解码失败，已回退 Markdown 显示';
+        }
+      }
+    }
+
+    const prev = preparedSnapshots.get(snap.bookmarkId);
+    if (!prev || record.capturedAt > prev.capturedAt) {
+      preparedSnapshots.set(snap.bookmarkId, record);
+    }
+  }
+
   await db.transaction(
     'rw',
     [
       db.folders,
       db.bookmarks,
       db.snapshots,
+      db.snapshotHistory,
       db.tombstones,
       db.mergeConflicts,
       db.nativeIgnored,
@@ -1533,6 +1662,7 @@ export async function mergeBackupPayload(
               : undefined;
 
           await db.snapshots.delete(existing.id);
+          await db.snapshotHistory.delete(existing.id);
           await db.aiQueue.where('bookmarkId').equals(existing.id).delete();
 
           const oldConflicts = await db.mergeConflicts
@@ -2038,18 +2168,16 @@ export async function mergeBackupPayload(
         }
       }
 
-      // Phase 4：合并快照（独立于书签 updatedAt；拒绝 0 字节、墓碑项、旧代项、隔离项与非空孤儿快照）
-      for (const snap of payload.snapshots ?? []) {
-        const compressed = base64ToBytes(snap.gzipBase64);
-        if (compressed.byteLength === 0) continue;
+      // Phase 4：合并快照（事务前已完成解压与结构白名单校验；拒绝 0 字节、超限、墓碑项、旧代项、隔离项与非空孤儿快照）
+      for (const nextRecord of preparedSnapshots.values()) {
         if (
-          blockedBookmarkIds.has(snap.bookmarkId) ||
-          staleIncarnationBookmarkIds.has(snap.bookmarkId)
+          blockedBookmarkIds.has(nextRecord.bookmarkId) ||
+          staleIncarnationBookmarkIds.has(nextRecord.bookmarkId)
         ) {
           continue;
         }
-        const tomb = tombstoneMap.get(makeTombstoneId('bookmark', snap.bookmarkId));
-        const localBookmark = await db.bookmarks.get(snap.bookmarkId);
+        const tomb = tombstoneMap.get(makeTombstoneId('bookmark', nextRecord.bookmarkId));
+        const localBookmark = await db.bookmarks.get(nextRecord.bookmarkId);
         if (!localBookmark) continue;
         if (tomb && !provesSupersedesDeletion(localBookmark, tomb.deletedAt)) {
           continue;
@@ -2059,23 +2187,20 @@ export async function mergeBackupPayload(
         }
         if (
           typeof localBookmark.purgedBefore === 'number' &&
-          snap.capturedAt <= localBookmark.purgedBefore
+          nextRecord.capturedAt <= localBookmark.purgedBefore
         ) {
           continue;
         }
 
-        affected.add(snap.bookmarkId);
-        const existingSnap = await db.snapshots.get(snap.bookmarkId);
-        if (!existingSnap || snap.capturedAt > existingSnap.capturedAt) {
-          await db.snapshots.put({
-            bookmarkId: snap.bookmarkId,
-            format: 'md-gzip',
-            compressed,
-            rawCharCount: snap.rawCharCount,
-            capturedAt: snap.capturedAt,
-          });
-          importedSnapshots++;
+        const existingSnap = await db.snapshots.get(nextRecord.bookmarkId);
+        if (existingSnap && nextRecord.capturedAt <= existingSnap.capturedAt) {
+          affected.add(nextRecord.bookmarkId);
+          continue;
         }
+
+        affected.add(nextRecord.bookmarkId);
+        await db.snapshots.put(nextRecord);
+        importedSnapshots++;
       }
 
       // Phase 5：分批修复 hasSnapshot 与 snapshotSizeBytes（保持与冷表严格一致）

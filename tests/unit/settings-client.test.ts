@@ -14,6 +14,7 @@ import {
   getSettings,
   mergeSettings,
   patchSettings,
+  resolveEffectiveReaderTheme,
   sanitizeSettingsForExport,
   saveSettings,
 } from '@/core/settings/store';
@@ -49,8 +50,8 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
       llm: { ...initial.llm, apiKey: 'sk-secret', model: 'deepseek-chat' },
     });
 
-    const patched = await patchSettings({ theme: 'dark' });
-    expect(patched.theme).toBe('dark');
+    const patched = await patchSettings({ theme: 'classic-dark' });
+    expect(patched.theme).toBe('classic-dark');
     expect(patched.llm.model).toBe('deepseek-chat');
     expect(patched.llm.apiKey).toBe('sk-secret');
 
@@ -69,7 +70,7 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
         apiKey: 'sk-legacy-keep',
       },
       autoMarkReadOnOpen: false,
-      theme: 'dark',
+      theme: 'dark' as unknown as import('@/types').AppTheme,
       nativeSync: {
         ...DEFAULT_SETTINGS.nativeSync,
         username: 'legacy_user',
@@ -108,7 +109,7 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
     const reloaded = await getSettings();
     expect(reloaded.reader.fontSize).toBe(19);
     expect(reloaded.reader.readingTheme).toBe('paper');
-    expect(reloaded.theme).toBe('dark'); // 阅读主题与应用主题独立
+    expect(reloaded.theme).toBe('classic-dark'); // 旧明确 'dark' 保留为经典深色，且与阅读主题独立
     expect(reloaded.llm.apiKey).toBe('sk-legacy-keep');
     expect(reloaded.llm.maxInputChars).toBe(2200);
     expect(reloaded.autoMarkReadOnOpen).toBe(false);
@@ -118,11 +119,56 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
     const corrupted = mergeSettings({
       reader: {
         fontSize: 999 as unknown as 17,
-        readingTheme: 'neon' as unknown as 'follow',
+        readingTheme: 'neon' as unknown as 'charcoal',
       } as unknown as typeof DEFAULT_READER_PREFS,
     });
     expect(corrupted.reader.fontSize).toBe(DEFAULT_READER_PREFS.fontSize);
     expect(corrupted.reader.readingTheme).toBe(DEFAULT_READER_PREFS.readingTheme);
+
+    // 旧版夜间与跟随主题兼容映射，并保留已存字号、行距、段距、宽度与字体
+    const legacyDark = mergeSettings({
+      theme: 'light',
+      reader: {
+        fontFamily: 'serif',
+        fontSize: 19,
+        lineHeight: 1.78,
+        paragraphGap: 12,
+        contentWidth: 720,
+        readingTheme: 'dark' as unknown as 'charcoal',
+        expandAiSummary: false,
+        autoShowOutline: false,
+        rememberReadingPosition: true,
+      },
+    });
+    expect(legacyDark.reader).toEqual({
+      fontFamily: 'serif',
+      fontSize: 19,
+      lineHeight: 1.78,
+      paragraphGap: 12,
+      contentWidth: 720,
+      readingTheme: 'classic-dark',
+      expandAiSummary: false,
+      autoShowOutline: false,
+      rememberReadingPosition: true,
+    });
+
+    const legacyFollowLight = mergeSettings({
+      theme: 'light',
+      reader: {
+        ...DEFAULT_READER_PREFS,
+        readingTheme: 'follow',
+      },
+    });
+    expect(legacyFollowLight.reader.readingTheme).toBe('follow');
+    expect(resolveEffectiveReaderTheme('follow', 'light', true)).toBe('light');
+    expect(resolveEffectiveReaderTheme('follow', 'system', false)).toBe('light');
+    expect(resolveEffectiveReaderTheme('follow', 'system', true)).toBe('charcoal');
+    expect(resolveEffectiveReaderTheme('follow', 'dark', false)).toBe('classic-dark');
+    expect(resolveEffectiveReaderTheme('follow', 'classic-dark', false)).toBe('classic-dark');
+    expect(resolveEffectiveReaderTheme('follow', 'warm-night', false)).toBe('warm-night');
+    expect(resolveEffectiveReaderTheme('follow', 'paper', false)).toBe('paper');
+    expect(resolveEffectiveReaderTheme('warm-night', 'light', false)).toBe('warm-night');
+    expect(resolveEffectiveReaderTheme('paper', 'dark', true)).toBe('paper');
 
     // 连续并发 patchSettings（如快速连点 Aa 多项开关）串行写队列不丢字段
     await Promise.all([

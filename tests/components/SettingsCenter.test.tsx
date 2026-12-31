@@ -37,6 +37,7 @@ vi.mock('@/ui/hooks/useNativeProgress', () => ({
 }));
 
 vi.mock('@/ui/hooks/useVaultData', () => ({
+  useSystemPrefersDark: () => false,
   useAppSettings: () => ({
     settings: mockState.settings,
     setSettings: mockState.setSettings,
@@ -72,11 +73,15 @@ vi.mock('@/ui/hooks/useVaultData', () => ({
   }),
 }));
 
-vi.mock('@/core/settings/store', () => ({
-  patchSettings: (...args: unknown[]) => mockState.patchSettings(...args),
-  appendIgnoredNativeBookmarkIds: (...args: unknown[]) =>
-    mockState.appendIgnoredNativeBookmarkIds(...args),
-}));
+vi.mock('@/core/settings/store', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/core/settings/store')>();
+  return {
+    ...actual,
+    patchSettings: (...args: unknown[]) => mockState.patchSettings(...args),
+    appendIgnoredNativeBookmarkIds: (...args: unknown[]) =>
+      mockState.appendIgnoredNativeBookmarkIds(...args),
+  };
+});
 
 vi.mock('@/core/messaging/protocol', () => ({
   sendMessage: (...args: unknown[]) => mockState.sendMessage(...args),

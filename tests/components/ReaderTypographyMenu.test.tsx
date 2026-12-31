@@ -61,6 +61,18 @@ describe('ReaderTypographyMenu', () => {
     fireEvent.click(screen.getByTestId('reader-theme-paper'));
     expect(onChange).toHaveBeenLastCalledWith({ readingTheme: 'paper' });
 
+    fireEvent.click(screen.getByTestId('reader-theme-warm-night'));
+    expect(onChange).toHaveBeenLastCalledWith({ readingTheme: 'warm-night' });
+
+    fireEvent.click(screen.getByTestId('reader-lh-1_65'));
+    expect(onChange).toHaveBeenLastCalledWith({ lineHeight: 1.65 });
+
+    fireEvent.click(screen.getByTestId('reader-gap-15'));
+    expect(onChange).toHaveBeenLastCalledWith({ paragraphGap: 15 });
+
+    fireEvent.click(screen.getByTestId('reader-width-820'));
+    expect(onChange).toHaveBeenLastCalledWith({ contentWidth: 820 });
+
     fireEvent.click(screen.getByTestId('reader-pref-expand-summary'));
     expect(onChange).toHaveBeenLastCalledWith({ expandAiSummary: false });
 

@@ -1,3 +1,4 @@
+import type { StructuredBlock } from '@/core/discourse/content-model';
 import { atOrigin, needsSnapshot } from '@/core/sync/native-work';
 import {
   cleanTagText,
@@ -20,6 +21,8 @@ import type {
   MergeConflictRecord,
   MergeConflictResolution,
   ReadStatus,
+  SnapshotHistoryRecord,
+  SnapshotRecord,
   StorageStats,
 } from '@/types';
 import { compressText, decompressText } from './compression';
@@ -37,9 +40,95 @@ import {
   stampBookmarkFieldsFromRecord,
   stampFolderFieldsFromRecord,
 } from './merge-meta';
+import {
+  decodeSnapshotStructure,
+  decompressTextWithLimit,
+  encodeSnapshotStructure,
+  SNAPSHOT_LIMITS,
+} from './snapshot-codec';
 
 export function makeBookmarkId(topicId: number, postNumber: number): string {
   return `${topicId}:${postNumber}`;
+}
+
+export interface SnapshotStructureInput {
+  blocks?: StructuredBlock[];
+  hasComplexStructure?: boolean;
+  parserVersion?: number;
+  editedAt?: number;
+}
+
+export interface SnapshotContentResult {
+  markdown: string;
+  structuredBlocks?: StructuredBlock[];
+  parserVersion?: number;
+  structureVersion?: number;
+  hasComplexStructure?: boolean;
+  structureDegraded?: boolean;
+  degradeReason?: string;
+  legacyReadCompat?: boolean;
+  revision?: number;
+  editedAt?: number;
+  capturedAt: number;
+}
+
+const markdownByteEncoder = new TextEncoder();
+
+type PreparedSnapshotWrite =
+  { ok: true; record: SnapshotRecord } | { ok: false; reason: string; detail: string };
+
+async function prepareSnapshotWrite(
+  bookmarkId: string,
+  markdown: string,
+  capturedAt: number,
+  structure?: SnapshotStructureInput,
+): Promise<PreparedSnapshotWrite | null> {
+  if (markdown.trim().length === 0) return null;
+  const mdBytes = markdownByteEncoder.encode(markdown).byteLength;
+  if (mdBytes > SNAPSHOT_LIMITS.maxMarkdownBytes) {
+    return {
+      ok: false,
+      reason: 'markdown-size-limit',
+      detail: `正文超出单篇上限（${mdBytes} > ${SNAPSHOT_LIMITS.maxMarkdownBytes} 字节），已保留原版本`,
+    };
+  }
+  const compressed = await compressText(markdown);
+  if (compressed.byteLength > SNAPSHOT_LIMITS.maxCompressedMarkdownBytes) {
+    return {
+      ok: false,
+      reason: 'compressed-size-limit',
+      detail: `正文压缩后超出单篇上限（${compressed.byteLength} > ${SNAPSHOT_LIMITS.maxCompressedMarkdownBytes} 字节），已保留原版本`,
+    };
+  }
+
+  const record: SnapshotRecord = {
+    bookmarkId,
+    format: 'md-gzip',
+    compressed,
+    rawCharCount: markdown.length,
+    capturedAt,
+    ...(structure?.parserVersion !== undefined ? { parserVersion: structure.parserVersion } : {}),
+    ...(structure?.editedAt !== undefined ? { editedAt: structure.editedAt } : {}),
+  };
+
+  // 普通 Markdown 可无损呈现时，不重复保存 structureCompressed；
+  // 已知包含复杂语义结构时，若编码/白名单/大小校验失败则显式拒绝，绝不用降级版本静默覆盖旧版完整快照
+  if (structure?.hasComplexStructure && structure.blocks && structure.blocks.length > 0) {
+    const encoded = await encodeSnapshotStructure(structure.blocks, compressText);
+    if (!encoded.ok) {
+      return {
+        ok: false,
+        reason: `structure-${encoded.reason}`,
+        detail: `复杂结构未通过校验或超出上限（${encoded.detail}），已保留原版本`,
+      };
+    }
+    record.structureCompressed = encoded.compressed;
+    record.structureRawChars = encoded.rawChars;
+    record.structureVersion = encoded.structureVersion;
+    record.parserVersion = encoded.parserVersion;
+    record.hasComplexStructure = true;
+  }
+  return { ok: true, record };
 }
 
 export interface UpsertBookmarkInput {
@@ -51,6 +140,7 @@ export interface UpsertBookmarkInput {
   discourseCategory: string;
   discourseTags: string[];
   snapshotMarkdown?: string;
+  snapshotStructure?: SnapshotStructureInput;
   folderId?: string;
   tags?: string[];
   summary?: string;
@@ -69,6 +159,9 @@ export interface UpsertBookmarkResult {
   bookmark: BookmarkRecord;
   duplicated: boolean;
   snapshotBytes: number;
+  /** 若本次主动写入因正文/复杂结构超限或校验失败而被保护性跳过，返回明确原因 */
+  snapshotSkippedReason?: string;
+  snapshotSkippedDetail?: string;
 }
 
 async function recordBookmarkTombstonesInTx(
@@ -210,13 +303,16 @@ export async function upsertBookmarkWithSnapshot(
   const id = makeBookmarkId(input.topicId, input.postNumber);
   const discourseTags = readTagNames(input.discourseTags);
   const now = Date.now();
-  let compressedSnapshot: Uint8Array | null = null;
-  let rawCharCount = 0;
-
-  if (input.snapshotMarkdown && input.snapshotMarkdown.trim().length > 0) {
-    rawCharCount = input.snapshotMarkdown.length;
-    compressedSnapshot = await compressText(input.snapshotMarkdown);
-  }
+  const preparedWrite =
+    input.snapshotMarkdown && input.snapshotMarkdown.trim().length > 0
+      ? await prepareSnapshotWrite(id, input.snapshotMarkdown, now, input.snapshotStructure)
+      : null;
+  const snapshotRecord = preparedWrite?.ok ? preparedWrite.record : null;
+  const snapshotSkippedReason =
+    preparedWrite && !preparedWrite.ok ? preparedWrite.reason : undefined;
+  const snapshotSkippedDetail =
+    preparedWrite && !preparedWrite.ok ? preparedWrite.detail : undefined;
+  const compressedSnapshot = snapshotRecord?.compressed ?? null;
 
   return db.transaction(
     'rw',
@@ -343,17 +439,17 @@ export async function upsertBookmarkWithSnapshot(
 
       await db.bookmarks.put(record);
 
-      if (compressedSnapshot) {
-        await db.snapshots.put({
-          bookmarkId: id,
-          format: 'md-gzip',
-          compressed: compressedSnapshot,
-          rawCharCount,
-          capturedAt: now,
-        });
+      if (snapshotRecord) {
+        await db.snapshots.put(snapshotRecord);
       }
 
-      return { bookmark: record, duplicated, snapshotBytes };
+      return {
+        bookmark: record,
+        duplicated,
+        snapshotBytes,
+        ...(snapshotSkippedReason ? { snapshotSkippedReason } : {}),
+        ...(snapshotSkippedDetail ? { snapshotSkippedDetail } : {}),
+      };
     },
   );
 }
@@ -490,25 +586,31 @@ export async function saveBackfilledSnapshot(
     postId?: number;
     postCreatedAt?: number;
     isPrivateMessage?: boolean;
+    snapshotStructure?: SnapshotStructureInput;
   },
   db: VaultDatabase = vaultDb,
 ): Promise<{ snapshotBytes: number } | null> {
   const cleaned = snapshotMarkdown.trim();
   if (!cleaned) return null;
-  const compressed = await compressText(cleaned);
   const now = Date.now();
+  const preparedWrite = await prepareSnapshotWrite(
+    bookmarkId,
+    cleaned,
+    now,
+    extra?.snapshotStructure,
+  );
+  if (!preparedWrite) return null;
+  if (!preparedWrite.ok) {
+    throw new Error(preparedWrite.detail);
+  }
+  const snapshotRecord = preparedWrite.record;
+  const compressed = snapshotRecord.compressed;
 
   return db.transaction('rw', [db.bookmarks, db.snapshots], async () => {
     const existing = await db.bookmarks.get(bookmarkId);
     if (!existing || existing.deletedAt || existing.hasSnapshot) return null;
 
-    await db.snapshots.put({
-      bookmarkId,
-      format: 'md-gzip',
-      compressed,
-      rawCharCount: cleaned.length,
-      capturedAt: now,
-    });
+    await db.snapshots.put(snapshotRecord);
 
     const clocks = stampBookmarkFieldsFromRecord(existing, ['aliveStatus', 'meta'], now);
     await db.bookmarks.update(bookmarkId, {
@@ -575,7 +677,15 @@ export async function deleteBookmark(
   const now = Date.now();
   return db.transaction(
     'rw',
-    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored, db.tombstones, db.mergeConflicts],
+    [
+      db.bookmarks,
+      db.snapshots,
+      db.snapshotHistory,
+      db.aiQueue,
+      db.nativeIgnored,
+      db.tombstones,
+      db.mergeConflicts,
+    ],
     async () => {
       const existing = await db.bookmarks.get(bookmarkId);
       const wasNative = existing?.source === 'native-import' || existing?.source === 'native-sync';
@@ -583,6 +693,7 @@ export async function deleteBookmark(
       await recordBookmarkTombstonesInTx(db, [bookmarkId], now);
       await db.bookmarks.delete(bookmarkId);
       await db.snapshots.delete(bookmarkId);
+      await db.snapshotHistory.delete(bookmarkId);
       await db.aiQueue.where('bookmarkId').equals(bookmarkId).delete();
       return { wasNative };
     },
@@ -648,7 +759,15 @@ export async function permanentlyDeleteBookmarksBatch(
   const now = Date.now();
   return db.transaction(
     'rw',
-    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored, db.tombstones, db.mergeConflicts],
+    [
+      db.bookmarks,
+      db.snapshots,
+      db.snapshotHistory,
+      db.aiQueue,
+      db.nativeIgnored,
+      db.tombstones,
+      db.mergeConflicts,
+    ],
     async () => {
       const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
         Boolean(b),
@@ -665,6 +784,7 @@ export async function permanentlyDeleteBookmarksBatch(
       await recordBookmarkTombstonesInTx(db, ids, now);
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
+      await db.snapshotHistory.bulkDelete(ids);
       await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
       return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
     },
@@ -914,7 +1034,15 @@ export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurg
   const now = Date.now();
   return db.transaction(
     'rw',
-    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored, db.tombstones, db.mergeConflicts],
+    [
+      db.bookmarks,
+      db.snapshots,
+      db.snapshotHistory,
+      db.aiQueue,
+      db.nativeIgnored,
+      db.tombstones,
+      db.mergeConflicts,
+    ],
     async () => {
       const trashed = await db.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
       if (trashed.length === 0) {
@@ -929,6 +1057,7 @@ export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurg
       await recordBookmarkTombstonesInTx(db, ids, now);
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
+      await db.snapshotHistory.bulkDelete(ids);
       await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
       return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
     },
@@ -947,7 +1076,15 @@ export async function purgeExpiredTrash(
   const cutoff = now - retentionDays * 86_400_000;
   return db.transaction(
     'rw',
-    [db.bookmarks, db.snapshots, db.aiQueue, db.nativeIgnored, db.tombstones, db.mergeConflicts],
+    [
+      db.bookmarks,
+      db.snapshots,
+      db.snapshotHistory,
+      db.aiQueue,
+      db.nativeIgnored,
+      db.tombstones,
+      db.mergeConflicts,
+    ],
     async () => {
       const expired = await db.bookmarks
         .filter(
@@ -967,6 +1104,7 @@ export async function purgeExpiredTrash(
       await recordBookmarkTombstonesInTx(db, ids, now);
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
+      await db.snapshotHistory.bulkDelete(ids);
       await db.aiQueue.where('bookmarkId').anyOf(ids).delete();
       return { deletedCount: ids.length, freedSnapshotBytes, deletedNativeIds };
     },
@@ -980,6 +1118,70 @@ export async function getSnapshotMarkdown(
   const snapshot = await db.snapshots.get(bookmarkId);
   if (!snapshot) return null;
   return decompressText(snapshot.compressed);
+}
+
+/** 读取快照 Markdown 及可选结构化数据；旧库合法长文走兼容读上限，附加结构异常或超限时自动回退 Markdown 并标记降级 */
+export async function getSnapshotContent(
+  bookmarkId: string,
+  db: VaultDatabase = vaultDb,
+): Promise<SnapshotContentResult | null> {
+  const snapshot = await db.snapshots.get(bookmarkId);
+  if (!snapshot) return null;
+  // v1.5.0 及更早旧快照无 parserVersion / structureCompressed / revision，使用独立兼容读取上限，绝不因新写 1 MiB 上限隐藏旧内容
+  const isLegacyUnversioned =
+    snapshot.parserVersion === undefined &&
+    !snapshot.structureCompressed &&
+    snapshot.revision === undefined;
+  const maxReadBytes = isLegacyUnversioned
+    ? SNAPSHOT_LIMITS.maxLegacyMarkdownReadBytes
+    : SNAPSHOT_LIMITS.maxMarkdownBytes;
+  const markdown = await decompressTextWithLimit(snapshot.compressed, maxReadBytes);
+  const result: SnapshotContentResult = {
+    markdown,
+    capturedAt: snapshot.capturedAt,
+    ...(isLegacyUnversioned &&
+    markdownByteEncoder.encode(markdown).byteLength > SNAPSHOT_LIMITS.maxMarkdownBytes
+      ? { legacyReadCompat: true }
+      : {}),
+    ...(snapshot.parserVersion !== undefined ? { parserVersion: snapshot.parserVersion } : {}),
+    ...(snapshot.structureVersion !== undefined
+      ? { structureVersion: snapshot.structureVersion }
+      : {}),
+    ...(snapshot.hasComplexStructure ? { hasComplexStructure: true } : {}),
+    ...(snapshot.revision !== undefined ? { revision: snapshot.revision } : {}),
+    ...(snapshot.editedAt !== undefined ? { editedAt: snapshot.editedAt } : {}),
+  };
+
+  if (snapshot.structureCompressed && snapshot.structureCompressed.byteLength > 0) {
+    const decoded = await decodeSnapshotStructure(snapshot.structureCompressed);
+    if (decoded.ok) {
+      result.structuredBlocks = decoded.blocks;
+    } else {
+      result.structureDegraded = true;
+      result.degradeReason = decoded.detail;
+    }
+  } else if (snapshot.structureDegraded) {
+    result.structureDegraded = true;
+    result.degradeReason =
+      snapshot.structureDegradeReason ?? '附加结构不可读，已回退 Markdown 显示';
+  }
+  return result;
+}
+
+/** 供阶段 4 复用的本机上一版历史读取接口（默认不进入备份与云端） */
+export async function getSnapshotHistory(
+  bookmarkId: string,
+  db: VaultDatabase = vaultDb,
+): Promise<SnapshotHistoryRecord | undefined> {
+  return db.snapshotHistory.get(bookmarkId);
+}
+
+/** 供阶段 4 复用的本机上一版历史清理接口 */
+export async function clearSnapshotHistory(
+  bookmarkId: string,
+  db: VaultDatabase = vaultDb,
+): Promise<void> {
+  await db.snapshotHistory.delete(bookmarkId);
 }
 
 export async function updateBookmarkReadStatus(
@@ -1939,12 +2141,14 @@ export async function getStorageStats(
 }
 
 export async function clearAllSnapshots(db: VaultDatabase = vaultDb): Promise<number> {
-  return db.transaction('rw', [db.snapshots, db.bookmarks], async () => {
+  return db.transaction('rw', [db.snapshots, db.snapshotHistory, db.bookmarks], async () => {
     const count = await db.snapshots.count();
     await db.snapshots.clear();
-    await db.bookmarks.toCollection().modify({
-      hasSnapshot: false,
-      snapshotSizeBytes: 0,
+    await db.snapshotHistory.clear();
+    await db.bookmarks.toCollection().modify((row) => {
+      row.hasSnapshot = false;
+      row.snapshotSizeBytes = 0;
+      row.snapshotEpoch = (row.snapshotEpoch ?? 0) + 1;
     });
     return count;
   });

@@ -88,14 +88,16 @@ describe('MultiFloorReader 同帖多楼层连读组件', () => {
       />,
     );
 
-    expect(screen.getByTestId('reader-floor-nav')).toHaveTextContent('连读 2 楼');
+    expect(screen.queryByTestId('reader-floor-nav')).toBeNull();
+    expect(screen.getByTestId('reader-floor-toc-btn')).toHaveTextContent('楼层目录（2）');
     expect(screen.getAllByTestId('reader-floor-section')).toHaveLength(2);
     expect(screen.getByText('这是主楼离线正文内容')).toBeInTheDocument();
     expect(screen.getByText('这是第14楼大佬回复内容')).toBeInTheDocument();
     expect(screen.getByText('14楼补充避坑要点')).toBeInTheDocument();
     expect(screen.getByText('命中搜索')).toBeInTheDocument();
 
-    // 点击顶部锚点跳到 #14
+    // 打开紧凑「楼层目录」菜单并跳到 #14
+    await user.click(screen.getByTestId('reader-floor-toc-btn'));
     const jumpBtns = screen.getAllByTestId('reader-floor-jump-btn');
     await user.click(jumpBtns[1]!);
     expect(onJumpFloor).toHaveBeenCalledWith('700:14');
@@ -104,19 +106,22 @@ describe('MultiFloorReader 同帖多楼层连读组件', () => {
     await user.click(screen.getByRole('button', { name: '采纳建议' }));
     expect(onApproveFloorSuggestion).toHaveBeenCalledWith(r14);
 
-    // 单楼加星
-    await user.click(screen.getByLabelText('给 #14 加星标'));
+    // 打开 #14 更多菜单执行单楼加星
+    await user.click(screen.getByLabelText('#14 更多操作'));
+    await user.click(screen.getByTestId('floor-star-btn'));
     expect(onToggleFloorStar).toHaveBeenCalledWith(r14);
 
-    // 单楼批注编辑与失焦保存
-    await user.click(screen.getByLabelText('编辑 #14 批注'));
+    // 打开 #14 更多菜单展开批注并失焦保存
+    await user.click(screen.getByLabelText('#14 更多操作'));
+    await user.click(screen.getByTestId('floor-note-btn'));
     const noteBox = screen.getByTestId('floor-note-input');
     await user.type(noteBox, '14楼脚本实测有效');
     await user.tab();
     expect(onSaveFloorNote).toHaveBeenCalledWith('700:14', '14楼脚本实测有效');
 
-    // 仅移除 #14 楼
-    await user.click(screen.getByLabelText('仅移出 #14'));
+    // 打开 #14 更多菜单仅移除 #14 楼
+    await user.click(screen.getByLabelText('#14 更多操作'));
+    await user.click(screen.getByTestId('floor-delete-btn'));
     expect(onDeleteFloor).toHaveBeenCalledWith(r14);
   });
 
@@ -167,8 +172,9 @@ describe('MultiFloorReader 同帖多楼层连读组件', () => {
     expect(summaryLabel.className).toContain('shrink-0');
     expect(summaryLabel.className).toContain('whitespace-nowrap');
 
-    // 在第 3 楼输入批注后直接卸载（未失焦），自动刷盘防止丢稿
-    await user.click(screen.getByLabelText('编辑 #3 批注'));
+    // 在第 3 楼打开更多菜单输入批注后直接卸载（未失焦），自动刷盘防止丢稿
+    await user.click(screen.getByLabelText('#3 更多操作'));
+    await user.click(screen.getByTestId('floor-note-btn'));
     await user.type(screen.getByTestId('floor-note-input'), '第3楼未失焦批注');
     unmount();
     expect(onSaveFloorNote).toHaveBeenCalledWith('800:3', '第3楼未失焦批注');

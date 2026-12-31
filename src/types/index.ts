@@ -136,6 +136,8 @@ export interface BookmarkRecord {
   isPrivateMessage?: boolean; // 站内私信类书签，强制套用隐私防线
   hasSnapshot: boolean;
   snapshotSizeBytes: number;
+  /** 可选：每次清空全部快照时在同一事务递增，使清空前创建的旧更新候选失效 */
+  snapshotEpoch?: number;
   postCreatedAt?: number; // 原帖/楼层发布时间戳（毫秒）
   importedAt?: number; // 首次 Linux.do 原生导入/同步写入本地的时间戳（毫秒），非原站收藏时间
   createdAt: number;
@@ -151,13 +153,50 @@ export interface BookmarkRecord {
   quarantinedByTombstoneAt?: number;
 }
 
-/** 冷表：snapshots（gzip 压缩后的 Markdown 正文，按需读取解压） */
+/** 冷表：snapshots（gzip 压缩后的 Markdown 正文及可选结构数据，按需读取解压） */
 export interface SnapshotRecord {
   bookmarkId: string;
   format: 'md-gzip';
   compressed: Uint8Array;
   rawCharCount: number;
   capturedAt: number;
+  /** 可选：生成快照时的解析器版本（旧快照缺省，直接按 Markdown 降级读取） */
+  parserVersion?: number;
+  /** 可选：仅当 hasComplexStructure === true 时存储的压缩结构 JSON（普通 Markdown 可无损表达时不重复存） */
+  structureCompressed?: Uint8Array;
+  /** 可选：结构 JSON 原始字符数 */
+  structureRawChars?: number;
+  /** 可选：结构格式版本 */
+  structureVersion?: number;
+  /** 可选：是否包含复杂语义结构 */
+  hasComplexStructure?: boolean;
+  /** 可选：备份导入时声明包含必要结构但附加数据损坏/超限/版本不可读，已安全降级回退 Markdown（不保存坏字节） */
+  structureDegraded?: boolean;
+  /** 可选：降级原因说明（供阅读入口展示） */
+  structureDegradeReason?: string;
+  /** 可选：本机保存版本序号（阶段 4 单楼层更新/恢复使用） */
+  revision?: number;
+  /** 可选：原帖实际编辑时间戳（毫秒，仅站点提供时记录） */
+  editedAt?: number;
+  /** 可选：若由“恢复上一版”提交产生，记录来源版本序号 */
+  restoredFromRevision?: number;
+}
+
+/** 冷表：snapshotHistory（每条收藏本机最多保留 1 份可恢复上一版，永不进入备份和云同步） */
+export interface SnapshotHistoryRecord {
+  bookmarkId: string;
+  format: 'md-gzip';
+  compressed: Uint8Array;
+  rawCharCount: number;
+  capturedAt: number;
+  parserVersion?: number;
+  structureCompressed?: Uint8Array;
+  structureRawChars?: number;
+  structureVersion?: number;
+  hasComplexStructure?: boolean;
+  revision?: number;
+  editedAt?: number;
+  archivedAt: number;
 }
 
 /** 分类目录极简线性图标标识（精选 24 个贴合论坛高频主题的 Lucide 图标） */
@@ -308,10 +347,15 @@ export interface NativeImportProgress {
 
 export type ReaderFontFamily = 'sans' | 'serif' | 'mono';
 export type ReaderFontSize = 15 | 17 | 19 | 21;
-export type ReaderLineHeight = 1.5 | 1.78 | 2;
-export type ReaderParagraphGap = 6 | 12 | 19;
-export type ReaderWidth = 580 | 720 | 860 | 'full';
-export type ReaderTheme = 'follow' | 'dark' | 'paper' | 'light';
+export type ReaderLineHeight = 1.5 | 1.65 | 1.78 | 2;
+export type ReaderParagraphGap = 6 | 12 | 15 | 19;
+export type ReaderWidth = 580 | 720 | 820 | 860 | 'full';
+export type DayAppTheme = 'light' | 'paper';
+export type NightAppTheme = 'charcoal' | 'classic-dark' | 'warm-night';
+export type AppTheme = 'system' | DayAppTheme | NightAppTheme;
+export type ResolvedAppTheme = DayAppTheme | NightAppTheme;
+export type ReaderTheme = 'follow' | 'charcoal' | 'classic-dark' | 'warm-night' | 'paper' | 'light';
+export type ResolvedReaderTheme = Exclude<ReaderTheme, 'follow'>;
 
 export interface ReaderPrefs {
   fontFamily: ReaderFontFamily;
@@ -332,7 +376,11 @@ export interface AppSettings {
   nativeSync: NativeBookmarkSyncConfig;
   rules: LocalRule[];
   reader: ReaderPrefs;
-  theme: 'system' | 'light' | 'dark';
+  theme: AppTheme;
+  /** 白天模式自选色板（浅色 / 暖纸），与夜间预设独立保存 */
+  dayTheme: DayAppTheme;
+  /** 夜间模式自选色板（新版炭灰 / 经典深色 / 暖夜），与白天预设独立保存 */
+  nightTheme: NightAppTheme;
   autoClassifyOnSave: boolean;
   autoCaptureSnapshot: boolean;
   showSnapshotImages: boolean;
@@ -434,9 +482,9 @@ export const DEFAULT_FOLDERS: Omit<FolderRecord, 'createdAt'>[] = [
 export const DEFAULT_READER_PREFS: ReaderPrefs = {
   fontFamily: 'sans',
   fontSize: 17,
-  lineHeight: 1.78,
-  paragraphGap: 12,
-  contentWidth: 720,
+  lineHeight: 1.65,
+  paragraphGap: 15,
+  contentWidth: 820,
   readingTheme: 'follow',
   expandAiSummary: true,
   autoShowOutline: true,
@@ -485,7 +533,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   rules: [],
   reader: { ...DEFAULT_READER_PREFS },
-  theme: 'system',
+  theme: 'charcoal',
+  dayTheme: 'light',
+  nightTheme: 'charcoal',
   autoClassifyOnSave: true,
   autoCaptureSnapshot: true,
   showSnapshotImages: true,

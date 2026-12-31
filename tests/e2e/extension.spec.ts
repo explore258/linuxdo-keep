@@ -809,18 +809,38 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
       '批注：上线前记得修改反代端口 8443',
     );
     await vaultPage.getByTestId('reader-meta-toggle').click();
+    await expect(vaultPage.getByTestId('reader-note-input')).toHaveCount(0);
+    await expect(vaultPage.getByTestId('reader-note-preview')).toContainText(
+      '上线前记得修改反代端口 8443',
+    );
+    await vaultPage.getByTestId('reader-note-preview').click();
     await expect(vaultPage.getByTestId('reader-note-input')).toHaveValue(
       '上线前记得修改反代端口 8443',
     );
 
-    // 1.5 验证暗色模式下刷新零白屏闪烁：切换暗色后同步写入 localStorage，重载在 domcontentloaded 首帧即挂上 .dark 与深色背景
-    await vaultPage.getByRole('button', { name: '切换明暗主题' }).click();
+    // 1.5 验证暗色模式下刷新零白屏闪烁：显式选择新版炭灰后同步写入 localStorage，重载在 domcontentloaded 首帧即挂上 .dark 与炭灰背景
+    await vaultPage.evaluate(async () => {
+      const storage = (
+        globalThis as unknown as {
+          chrome: {
+            storage: {
+              local: {
+                get: (k: string) => Promise<Record<string, Record<string, unknown>>>;
+                set: (v: Record<string, unknown>) => Promise<void>;
+              };
+            };
+          };
+        }
+      ).chrome.storage.local;
+      const cur = (await storage.get('dokeep_settings_v1')).dokeep_settings_v1 ?? {};
+      await storage.set({ dokeep_settings_v1: { ...cur, theme: 'charcoal' } });
+    });
     await expect
       .poll(() => vaultPage.evaluate(() => document.documentElement.classList.contains('dark')))
       .toBe(true);
     await expect
       .poll(() => vaultPage.evaluate(() => window.localStorage.getItem('dokeep_theme_v1')))
-      .toBe('dark');
+      .toBe('charcoal');
     await vaultPage.reload({ waitUntil: 'domcontentloaded' });
     const firstPaintDark = await vaultPage.evaluate(() => ({
       hasDarkClass: document.documentElement.classList.contains('dark'),
@@ -829,7 +849,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     }));
     expect(firstPaintDark).toEqual({
       hasDarkClass: true,
-      bg: 'rgb(16, 22, 30)',
+      bg: 'rgb(28, 30, 32)',
       colorScheme: 'dark',
     });
 
@@ -878,6 +898,10 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     const vaultPage = await context.newPage();
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
     await vaultPage.getByTestId('vault-open-settings-btn').click();
+    // 本用例聚焦导入/增量同步/顺风车未读计数与防复活，先通过设置页关闭与本用例无关的「3 秒停留自动已读」，避免时序竞态
+    await vaultPage.getByTestId('tab-reading').click();
+    await vaultPage.getByTestId('setting-auto-mark-read').uncheck();
+    await expect(vaultPage.getByTestId('setting-auto-mark-read')).not.toBeChecked();
     await vaultPage.getByTestId('tab-import').click();
 
     // 1. 填入本地 mockServer 地址并点击「自动识别账号」

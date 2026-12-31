@@ -58,6 +58,7 @@ import { sendMessage } from '@/core/messaging/protocol';
 import {
   appendIgnoredNativeBookmarkIds,
   patchSettings,
+  resolveEffectiveReaderTheme,
   type SettingsPatch,
 } from '@/core/settings/store';
 import {
@@ -98,7 +99,12 @@ import { TagManagerPanel } from '@/ui/components/TagManagerPanel';
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { useNativeProgress } from '@/ui/hooks/useNativeProgress';
-import { useAppSettings, useVaultFolders, useVaultLibrary } from '@/ui/hooks/useVaultData';
+import {
+  useAppSettings,
+  useSystemPrefersDark,
+  useVaultFolders,
+  useVaultLibrary,
+} from '@/ui/hooks/useVaultData';
 import { cn, formatBytes, TRASH_RETENTION_OPTIONS } from '@/ui/lib/utils';
 
 export type SettingsTabKey =
@@ -296,6 +302,14 @@ export function SettingsCenter({
     loadError: settingsLoadError,
     retryLoad: retryLoadSettings,
   } = useAppSettings();
+  const systemPrefersDark = useSystemPrefersDark();
+  const effectiveReaderTheme = resolveEffectiveReaderTheme(
+    settings.reader.readingTheme,
+    settings.theme,
+    systemPrefersDark,
+    settings.dayTheme,
+    settings.nightTheme,
+  );
   const { bookmarks, trashBookmarks, stats } = useVaultLibrary(activeTab === 'sync');
   const folders = useVaultFolders();
 
@@ -1143,13 +1157,13 @@ export function SettingsCenter({
     settings.reader.rememberReadingPosition === DEFAULT_READER_PREFS.rememberReadingPosition;
 
   const readerPreviewSurfaceClass =
-    settings.reader.readingTheme === 'paper'
-      ? 'bg-[#f3ebdc] text-[#2c2519] border-[#d8cbb2]'
-      : settings.reader.readingTheme === 'light'
-        ? 'bg-white text-[#1e293b] border-slate-200'
-        : settings.reader.readingTheme === 'dark'
-          ? 'bg-[#141b24] text-[#d0d9e4] border-white/10'
-          : 'bg-[var(--bg-surface)] text-[var(--text-body)] border-[var(--border-subtle)]';
+    effectiveReaderTheme === 'paper'
+      ? 'bg-[#f1ead9] text-[#473f32] border-[#d4c8ae]'
+      : effectiveReaderTheme === 'light'
+        ? 'bg-[#fafaf9] text-[#383c3d] border-[#d8dddc]'
+        : effectiveReaderTheme === 'warm-night'
+          ? 'bg-[#292621] text-[#e1dbcc] border-[#484237]'
+          : 'bg-[#1c1e20] text-[#dbdddb] border-[#3c3e3e]';
 
   const renderNavButton = (tab: {
     key: SettingsTabKey;
@@ -1454,45 +1468,219 @@ export function SettingsCenter({
                 <section data-testid="settings-page-general" className="space-y-4">
                   <SettingsCard
                     title="外观与主题"
-                    description="应用主题控制左栏、列表与设置中心的深浅外观；正文阅读区的「暖纸主题」可在「阅读与收藏」中独立设置。"
+                    description="分别自选白天与夜间主题；左下角快捷按钮会在两套自选色板之间直接切换。"
                   >
-                    <fieldset
-                      className="grid grid-cols-3 gap-2 border-0 p-0"
-                      aria-label="应用外观主题"
-                    >
-                      {(
-                        [
-                          { value: 'system', label: '跟随系统', desc: '自动匹配操作系统' },
-                          { value: 'light', label: '浅色主题', desc: '清爽高亮阅读界面' },
-                          { value: 'dark', label: '深色主题', desc: 'V5 低眩光夜间层级' },
-                        ] as const
-                      ).map((opt) => {
-                        const active = settings.theme === opt.value;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            aria-pressed={active}
-                            data-testid={`setting-theme-${opt.value}`}
-                            onClick={() =>
-                              void applyImmediatePatch(
-                                { theme: opt.value },
-                                `已切换应用主题：${opt.label}`,
-                              )
-                            }
-                            className={cn(
-                              'rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer',
-                              active
-                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]',
-                            )}
-                          >
-                            <div className="text-xs font-semibold">{opt.label}</div>
-                            <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
-                          </button>
-                        );
-                      })}
-                    </fieldset>
+                    <div className="space-y-4">
+                      <div>
+                        <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                          当前模式
+                        </div>
+                        <fieldset
+                          aria-label="当前外观模式"
+                          className="grid grid-cols-3 gap-2 border-0 p-0"
+                        >
+                          {(
+                            [
+                              {
+                                value: 'system',
+                                label: '跟随系统',
+                                desc: '自动切换日/夜预设',
+                              },
+                              {
+                                value: 'day',
+                                label: '白天模式',
+                                desc: '使用下方自选白天色板',
+                              },
+                              {
+                                value: 'night',
+                                label: '夜间模式',
+                                desc: '使用下方自选夜间色板',
+                              },
+                            ] as const
+                          ).map((opt) => {
+                            const isDayMode =
+                              settings.theme === 'light' || settings.theme === 'paper';
+                            const isNightMode =
+                              settings.theme === 'charcoal' ||
+                              settings.theme === 'classic-dark' ||
+                              settings.theme === 'warm-night';
+                            const active =
+                              opt.value === 'system'
+                                ? settings.theme === 'system'
+                                : opt.value === 'day'
+                                  ? isDayMode
+                                  : isNightMode;
+                            const nextTheme =
+                              opt.value === 'system'
+                                ? 'system'
+                                : opt.value === 'day'
+                                  ? settings.dayTheme
+                                  : settings.nightTheme;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                aria-pressed={active}
+                                data-testid={`setting-theme-mode-${opt.value}`}
+                                onClick={() =>
+                                  void applyImmediatePatch(
+                                    { theme: nextTheme },
+                                    `已切换为${opt.label}`,
+                                  )
+                                }
+                                className={cn(
+                                  'rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer',
+                                  active
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]',
+                                )}
+                              >
+                                <div className="text-xs font-semibold">{opt.label}</div>
+                                <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
+                              </button>
+                            );
+                          })}
+                        </fieldset>
+                      </div>
+
+                      <div>
+                        <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                          白天主题（快捷切换使用）
+                        </div>
+                        <fieldset
+                          aria-label="白天主题"
+                          className="grid grid-cols-2 gap-2 border-0 p-0"
+                        >
+                          {(
+                            [
+                              {
+                                value: 'light',
+                                label: '浅色（默认）',
+                                desc: '清爽高亮日间界面',
+                                swatch: 'bg-[#fafaf9] ring-[#0f766e]/40',
+                              },
+                              {
+                                value: 'paper',
+                                label: '暖纸',
+                                desc: '柔和纸张米色长文界面',
+                                swatch: 'bg-[#f1ead9] ring-[#735121]/40',
+                              },
+                            ] as const
+                          ).map((opt) => {
+                            const active = settings.dayTheme === opt.value;
+                            const isCurrentlyDay =
+                              settings.theme === 'light' || settings.theme === 'paper';
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                aria-pressed={active}
+                                data-testid={`setting-day-theme-${opt.value}`}
+                                onClick={() =>
+                                  void applyImmediatePatch(
+                                    isCurrentlyDay
+                                      ? { dayTheme: opt.value, theme: opt.value }
+                                      : { dayTheme: opt.value },
+                                    `已设白天主题为：${opt.label}`,
+                                  )
+                                }
+                                className={cn(
+                                  'flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer',
+                                  active
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]',
+                                )}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    'mt-0.5 h-5 w-5 shrink-0 rounded-full ring-2',
+                                    opt.swatch,
+                                  )}
+                                />
+                                <span className="min-w-0">
+                                  <div className="text-xs font-semibold">{opt.label}</div>
+                                  <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </fieldset>
+                      </div>
+
+                      <div>
+                        <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                          夜间主题（快捷切换使用）
+                        </div>
+                        <fieldset
+                          aria-label="夜间主题"
+                          className="grid grid-cols-1 gap-2 border-0 p-0 sm:grid-cols-3"
+                        >
+                          {(
+                            [
+                              {
+                                value: 'charcoal',
+                                label: '炭灰（默认）',
+                                desc: '中性低眩光深灰与青绿',
+                                swatch: 'bg-[#1c1e20] ring-[#77d8c9]/50',
+                              },
+                              {
+                                value: 'classic-dark',
+                                label: '经典深色',
+                                desc: 'v1.5.0 蓝灰夜间层级',
+                                swatch: 'bg-[#141b24] ring-[#57dcc6]/50',
+                              },
+                              {
+                                value: 'warm-night',
+                                label: '暖夜',
+                                desc: '偏暖低蓝光夜间阅读',
+                                swatch: 'bg-[#292621] ring-[#ead094]/60',
+                              },
+                            ] as const
+                          ).map((opt) => {
+                            const active = settings.nightTheme === opt.value;
+                            const isCurrentlyNight =
+                              settings.theme === 'charcoal' ||
+                              settings.theme === 'classic-dark' ||
+                              settings.theme === 'warm-night';
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                aria-pressed={active}
+                                data-testid={`setting-night-theme-${opt.value}`}
+                                onClick={() =>
+                                  void applyImmediatePatch(
+                                    isCurrentlyNight
+                                      ? { nightTheme: opt.value, theme: opt.value }
+                                      : { nightTheme: opt.value },
+                                    `已设夜间主题为：${opt.label}`,
+                                  )
+                                }
+                                className={cn(
+                                  'flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer',
+                                  active
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]',
+                                )}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    'mt-0.5 h-5 w-5 shrink-0 rounded-full ring-2',
+                                    opt.swatch,
+                                  )}
+                                />
+                                <span className="min-w-0">
+                                  <div className="text-xs font-semibold">{opt.label}</div>
+                                  <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </fieldset>
+                      </div>
+                    </div>
                   </SettingsCard>
 
                   <SettingsCard
@@ -1680,10 +1868,11 @@ export function SettingsCenter({
                           </div>
 
                           <div>
-                            <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                              行间距
+                            <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
+                              <span>行间距</span>
+                              <span className="tabular-nums">{settings.reader.lineHeight}</span>
                             </div>
-                            <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-control)] p-1">
+                            <div className="grid grid-cols-4 gap-1 rounded-lg bg-[var(--bg-control)] p-1">
                               {READER_LINE_HEIGHT_OPTIONS.map((opt) => (
                                 <button
                                   key={opt.value}
@@ -1692,7 +1881,7 @@ export function SettingsCenter({
                                   aria-pressed={settings.reader.lineHeight === opt.value}
                                   onClick={() => handleUpdateReaderPref({ lineHeight: opt.value })}
                                   className={cn(
-                                    'rounded-md px-1.5 py-1.5 font-medium transition-colors cursor-pointer',
+                                    'rounded-md px-1 py-1.5 font-medium transition-colors cursor-pointer',
                                     settings.reader.lineHeight === opt.value
                                       ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)]',
@@ -1707,10 +1896,13 @@ export function SettingsCenter({
 
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div>
-                            <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                              段间距
+                            <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
+                              <span>段间距</span>
+                              <span className="tabular-nums">
+                                {settings.reader.paragraphGap} px
+                              </span>
                             </div>
-                            <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-control)] p-1">
+                            <div className="grid grid-cols-4 gap-1 rounded-lg bg-[var(--bg-control)] p-1">
                               {READER_PARA_GAP_OPTIONS.map((opt) => (
                                 <button
                                   key={opt.value}
@@ -1721,7 +1913,7 @@ export function SettingsCenter({
                                     handleUpdateReaderPref({ paragraphGap: opt.value })
                                   }
                                   className={cn(
-                                    'rounded-md px-1.5 py-1.5 font-medium transition-colors cursor-pointer',
+                                    'rounded-md px-1 py-1.5 font-medium transition-colors cursor-pointer',
                                     settings.reader.paragraphGap === opt.value
                                       ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)]',
@@ -1737,7 +1929,7 @@ export function SettingsCenter({
                             <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                               正文净宽（px）
                             </div>
-                            <div className="grid grid-cols-4 gap-1 rounded-lg bg-[var(--bg-control)] p-1">
+                            <div className="grid grid-cols-5 gap-1 rounded-lg bg-[var(--bg-control)] p-1">
                               {READER_WIDTH_OPTIONS.map((opt) => (
                                 <button
                                   key={String(opt.value)}
@@ -1765,6 +1957,16 @@ export function SettingsCenter({
                           <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                             阅读区主题（独立于「通用设置」中的应用主题）
                           </div>
+                          {settings.reader.readingTheme === 'follow' && (
+                            <div
+                              data-testid="setting-reader-theme-follow-hint"
+                              className="mb-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]"
+                            >
+                              当前沿用旧版「跟随应用」模式（当前生效：
+                              {effectiveReaderTheme === 'light' ? '浅色' : '炭灰'}
+                              ），点击下方任一主题可固定。
+                            </div>
+                          )}
                           <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--bg-control)] p-1 sm:grid-cols-4">
                             {READER_THEME_OPTIONS.map((opt) => (
                               <button

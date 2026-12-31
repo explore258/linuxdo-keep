@@ -5,6 +5,10 @@ import type { BookmarkRecord } from '@/types';
 import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
 
 vi.mock('@/core/db/repository', () => ({
+  getSnapshotContent: vi.fn().mockResolvedValue({
+    markdown: '# 标题\n\n这是离线正文内容，用于快照抽屉测试。',
+    capturedAt: Date.now(),
+  }),
   getSnapshotMarkdown: vi.fn().mockResolvedValue('# 标题\n\n这是离线正文内容，用于快照抽屉测试。'),
 }));
 
@@ -81,5 +85,41 @@ describe('SnapshotViewer 侧边栏快照阅读器', () => {
     expect(screen.getByText(/离线快照 · 2楼/)).toBeInTheDocument();
     expect(screen.getByTestId('snapshot-viewer-floor-nav')).toHaveTextContent('主楼');
     expect(screen.getByTestId('snapshot-viewer-floor-nav')).toHaveTextContent('#14');
+  });
+
+  it('传入 readerPrefs 时在侧栏快照应用共享主题类与排版 CSS 变量并渲染 dokeep-prose-compact', async () => {
+    render(
+      <SnapshotViewer
+        bookmark={sampleBookmark}
+        readerPrefs={{
+          fontFamily: 'serif',
+          fontSize: 21,
+          lineHeight: 2,
+          paragraphGap: 19,
+          contentWidth: 820,
+          readingTheme: 'paper',
+          expandAiSummary: true,
+          autoShowOutline: true,
+          rememberReadingPosition: true,
+        }}
+        effectiveTheme="paper"
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/这是离线正文内容/)).toBeInTheDocument();
+    });
+
+    const viewer = screen.getByTestId('snapshot-viewer');
+    expect(viewer).toHaveAttribute('data-reader-theme', 'paper');
+    expect(viewer.className).toContain('dokeep-reader-theme-paper');
+    const prose = viewer.querySelector('.dokeep-prose-compact');
+    expect(prose).not.toBeNull();
+    const scroller = prose?.closest('[style]') as HTMLElement | null;
+    expect(scroller?.style.getPropertyValue('--reader-font-size')).toBe('21px');
+    expect(scroller?.style.getPropertyValue('--reader-line-height')).toBe('2');
+    expect(scroller?.style.getPropertyValue('--reader-para-gap')).toBe('19px');
+    expect(scroller?.style.getPropertyValue('--reader-font-family')).toContain('serif');
   });
 });
