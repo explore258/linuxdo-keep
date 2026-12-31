@@ -90,10 +90,15 @@ test('无主楼的 50 楼连读、缺失快照、锚点、搜索、复制及跨�
   console.log('50 floors reload ms', Date.now() - start);
   await expect(sections.first()).toHaveAttribute('data-post-number', '2');
   await expect(sections.nth(10)).toContainText('暂无离线正文');
+  if (await page.locator('html.dark').count()) {
+    await page.getByRole('button', { name: /^切换为白天模式/ }).click();
+    await expect(page.locator('html')).not.toHaveClass(/dark/);
+  }
   await page.screenshot({ path: info.outputPath('light.png') });
-  await page.getByLabel('切换明暗主题').click();
+  await page.getByRole('button', { name: /^切换为夜间模式/ }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
-  await page.getByTestId('reader-floor-jump-btn').nth(35).click();
+  await page.getByTestId('reader-floor-toc-btn').click();
+  await page.locator('[data-testid="reader-floor-jump-btn"][data-floor-id="71000:37"]').click();
   await expect(sections.nth(35)).toBeInViewport();
   await page.screenshot({ path: info.outputPath('dark.png') });
   await page.evaluate(() => {

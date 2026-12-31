@@ -945,7 +945,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
       '批注：回家电脑照着改端口',
     );
     await vaultPage.getByTestId('reader-meta-toggle').click();
-    await expect(vaultPage.getByTestId('reader-note-input')).toHaveValue('回家电脑照着改端口');
+    await expect(vaultPage.getByTestId('reader-note-preview')).toContainText('回家电脑照着改端口');
 
     await vaultPage.getByTestId('vault-list-item').last().click();
     await expect(reader.getByTestId('reader-excerpt')).toContainText('原站摘录');
@@ -1143,9 +1143,9 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
       vaultPage.locator('aside').getByRole('button', { name: '开源工具' }).locator('..'),
     ).toContainText('2');
 
-    // 3. 验证大屏纵向连读视图：吸顶导航 + 两楼正文同时可见 + 单楼加星与单楼批注持久化
+    // 3. 验证大屏楼层目录、连读正文、单楼星标与批注持久化
     const reader = vaultPage.getByTestId('vault-reader-pane');
-    await expect(reader.getByTestId('reader-floor-nav')).toContainText('连读 2 楼');
+    await expect(reader.getByTestId('reader-floor-toc-btn')).toContainText('楼层目录（2）');
     await expect(reader.getByTestId('reader-floor-section')).toHaveCount(2);
     await expect(reader).toContainText("console.log('hello linux.do vault');");
     await expect(reader).toContainText('第 14 楼大佬补充的完整避坑指南');
@@ -1153,31 +1153,26 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     const floor14Section = reader.locator(
       '[data-testid="reader-floor-section"][data-post-number="14"]',
     );
-    await floor14Section.getByTestId('floor-star-btn').click();
-    await expect(floor14Section.getByTestId('floor-star-btn')).toHaveAttribute(
-      'data-starred',
-      'true',
-    );
+    await floor14Section.getByTestId('floor-more-btn').click();
+    await vaultPage.getByTestId('floor-star-btn').click();
+    await expect(floor14Section.getByLabel('已加星标')).toBeVisible();
     await expect(vaultPage.getByTestId('nav-starred')).toContainText('1');
 
-    await floor14Section.getByTestId('floor-note-btn').click();
+    await floor14Section.getByTestId('floor-more-btn').click();
+    await vaultPage.getByTestId('floor-note-btn').click();
     const floor14Note = floor14Section.getByTestId('floor-note-input');
     await floor14Note.fill('14楼命令实测有效');
     await floor14Note.blur();
     await expect(vaultPage.getByTestId('vault-notice')).toContainText('已保存楼层批注');
 
     await vaultPage.reload();
-    await expect(
-      vaultPage
-        .locator('[data-testid="reader-floor-section"][data-post-number="14"]')
-        .getByTestId('floor-note-input'),
-    ).toHaveValue('14楼命令实测有效');
+    await expect(floor14Section.getByTestId('floor-note-preview')).toContainText(
+      '14楼命令实测有效',
+    );
 
     // 4. 仅移出单楼层 #14 → 主楼保留在列表且变回单楼；点击 Toast 撤销瞬间恢复连读 2 楼
-    await vaultPage
-      .locator('[data-testid="reader-floor-section"][data-post-number="14"]')
-      .getByTestId('floor-delete-btn')
-      .click();
+    await floor14Section.getByTestId('floor-more-btn').click();
+    await vaultPage.getByTestId('floor-delete-btn').click();
     await expect(vaultPage.getByTestId('vault-group-floor-badge')).toHaveCount(0);
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('1');
     await vaultPage.getByTestId('vault-undo-bulk-delete').click();

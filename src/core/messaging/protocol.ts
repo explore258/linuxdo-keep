@@ -1,6 +1,11 @@
 import { defineExtensionMessaging } from '@webext-core/messaging';
 import type { ApplySnapshotUpdateResult, SnapshotUpdateCandidate } from '@/core/db/snapshot-update';
-import type { AliveStatus, NativeImportProgress } from '@/types';
+import type {
+  AliveStatus,
+  BatchSnapshotJobState,
+  BatchSnapshotScope,
+  NativeImportProgress,
+} from '@/types';
 
 export interface SaveBookmarkPayload {
   topicId: number;
@@ -44,6 +49,7 @@ export interface BackfillSnapshotsResponse {
   unavailable: number;
   remaining: number;
   paused: boolean;
+  cancelled?: boolean;
   summary: string;
   errors: string[];
 }
@@ -149,8 +155,20 @@ export interface ProtocolMap {
     fromOpenPage?: boolean;
     triggerAi?: boolean;
   }): BackfillSnapshotsResponse;
-  stopNativeBookmarkSync(): { stopped: boolean };
+  stopNativeBookmarkSync(data?: { reason?: 'pause' | 'cancel' }): { stopped: boolean };
   getNativeSyncProgress(): NativeImportProgress | null;
+  resumeNativeSync(): BackfillSnapshotsResponse;
+  startBatchSnapshotMaintenance(data: {
+    scope: BatchSnapshotScope;
+    scopeLabel?: string;
+    bookmarkIds: string[];
+    mode?: 'new' | 'resume' | 'retry-failed';
+  }): BatchSnapshotJobState;
+  pauseBatchSnapshotMaintenance(): { paused: boolean; state: BatchSnapshotJobState | null };
+  resumeBatchSnapshotMaintenance(): BatchSnapshotJobState | null;
+  cancelBatchSnapshotMaintenance(): { cancelled: boolean; state: BatchSnapshotJobState | null };
+  getBatchSnapshotJobState(): BatchSnapshotJobState | null;
+  clearBatchSnapshotJobState(): { cleared: boolean };
   runPiggybackSync(data: { session: string }): void;
   readPiggybackJson(data: { session: string; url: string; username?: string }): {
     status: number;
@@ -179,7 +197,17 @@ export interface ProtocolMap {
   openFullPage(data?: {
     bookmarkId?: string;
     view?: 'all' | 'starred' | 'unread' | 'review' | 'broken' | 'trash';
-    settingsTab?: 'review' | 'folders' | 'tags' | 'llm' | 'rules' | 'import' | 'sync' | 'help';
+    settingsTab?:
+      | 'general'
+      | 'reading'
+      | 'review'
+      | 'folders'
+      | 'tags'
+      | 'llm'
+      | 'rules'
+      | 'import'
+      | 'sync'
+      | 'help';
   }): { ok: boolean };
   fetchImageProxy(data: { url: string }): {
     ok: boolean;

@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ExternalLink,
+  Layers,
   ListTree,
   MoreHorizontal,
   RefreshCw,
@@ -81,8 +82,8 @@ export function FloorTocMenu({ items, matchedIds, onJumpFloor }: FloorTocMenuPro
               data-floor-id={floor.id}
               onClick={() => {
                 setTocOpen(false);
+                tocBtnRef.current?.focus({ preventScroll: true });
                 onJumpFloor(floor.id);
-                tocBtnRef.current?.focus();
               }}
               className={cn(
                 'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors duration-120 cursor-pointer',
@@ -132,7 +133,7 @@ export interface MultiFloorReaderProps {
 }
 
 function formatSectionFloorTitle(postNumber: number): string {
-  return postNumber <= 1 ? '主楼' : `第 ${postNumber} 楼`;
+  return postNumber <= 1 ? '主楼' : `#${postNumber}`;
 }
 
 /** 大屏阅读区同帖多楼层纵向连读组件（紧凑楼层目录菜单 + 文章小节式楼层头 + 单楼低频动作收纳） */
@@ -291,27 +292,34 @@ export function MultiFloorReader({
                 data-testid="reader-floor-section"
                 data-floor-id={floor.id}
                 data-post-number={floor.postNumber}
-                className={cn(
-                  'scroll-mt-14 space-y-3.5',
-                  index > 0 && 'border-t border-[var(--border-subtle)] pt-8',
-                )}
+                className={cn('dokeep-floor-section scroll-mt-14 space-y-4', index > 0 && 'pt-4')}
               >
-                {/* 文章小节式楼层头：系统无衬线 17px/600 主色标题 + 第二行次要说明，头与正文之间不重复描线 */}
-                <header className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-0.5">
+                {/* 推荐版楼层条：柔和深底细描边 + 轻微青绿渐变 + 主/回楼层标记 + 清晰高对比标题 + 弱化元信息 + 显式更新快照与更多菜单 */}
+                <header
+                  data-testid="floor-bar"
+                  className={cn('dokeep-floor-bar', floor.postNumber > 1 && 'is-reply')}
+                >
+                  <div className="dokeep-floor-mark" aria-hidden="true">
+                    <Layers className="h-[23px] w-[23px]" strokeWidth={1.55} />
+                  </div>
+
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3
                         data-testid="floor-section-title"
-                        className="m-0 text-[17px] font-semibold leading-snug tracking-normal text-[var(--text-primary)] tabular-nums"
+                        className="m-0 text-[17px] font-semibold leading-6 tracking-[0.02em] text-[var(--text-primary)] tabular-nums"
                       >
                         {formatSectionFloorTitle(floor.postNumber)}
                       </h3>
                       {floor.starred && (
                         <Star
                           aria-label="已加星标"
-                          className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500"
+                          className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-400"
                         />
                       )}
+                      <span className="dokeep-floor-author text-[13px] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                        @{floor.author}
+                      </span>
                       {isMatched && <Badge tone="teal">命中搜索</Badge>}
                       {floor.aliveStatus === 'deleted' && (
                         <Badge tone="rose">
@@ -320,37 +328,44 @@ export function MultiFloorReader({
                         </Badge>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] leading-normal text-[var(--text-muted)]">
-                      <span className="font-medium text-[var(--text-secondary)]">
-                        @{floor.author}
-                      </span>
-                      <span>·</span>
+                    <div className="dokeep-floor-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] leading-normal text-[var(--text-muted)]">
                       <span>
                         {floor.postCreatedAt
                           ? `发于 ${formatShortDate(floor.postCreatedAt)}`
                           : `藏于 ${formatRelativeTime(floor.createdAt)}`}
                       </span>
-                      <span data-testid="floor-source" className="opacity-80">
-                        · {formatBookmarkSource(floor.source)}
-                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="h-[3px] w-[3px] rounded-full bg-current opacity-60"
+                      />
+                      <span data-testid="floor-source">{formatBookmarkSource(floor.source)}</span>
                       {(() => {
                         const floorImportedAt = validImportTimestamp(floor.importedAt);
                         if (floorImportedAt !== undefined) {
                           return (
-                            <span
-                              data-testid="floor-imported-at"
-                              title={`导入于 ${new Date(floorImportedAt).toLocaleString('zh-CN')}`}
-                              className="opacity-80"
-                            >
-                              · 导于 {formatShortDate(floorImportedAt)}
-                            </span>
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="h-[3px] w-[3px] rounded-full bg-current opacity-60"
+                              />
+                              <span
+                                data-testid="floor-imported-at"
+                                title={`导入于 ${new Date(floorImportedAt).toLocaleString('zh-CN')}`}
+                              >
+                                导于 {formatShortDate(floorImportedAt)}
+                              </span>
+                            </>
                           );
                         }
                         if (hasNativeSource(floor.source)) {
                           return (
-                            <span data-testid="floor-imported-at" className="opacity-80">
-                              · 导入时间：未知
-                            </span>
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="h-[3px] w-[3px] rounded-full bg-current opacity-60"
+                              />
+                              <span data-testid="floor-imported-at">导入时间：未知</span>
+                            </>
                           );
                         }
                         return null;
@@ -359,7 +374,7 @@ export function MultiFloorReader({
                   </div>
 
                   {!isTrashView && (
-                    <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       {onUpdateFloorSnapshot && (
                         <button
                           type="button"
@@ -368,10 +383,10 @@ export function MultiFloorReader({
                           aria-label={`更新 ${floorLabel} 快照`}
                           title="检查并预览该楼层最新正文"
                           onClick={() => onUpdateFloorSnapshot(floor)}
-                          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--accent-text)] transition-colors duration-120 hover:bg-[var(--accent-soft)] whitespace-nowrap cursor-pointer"
+                          className="dokeep-floor-refresh inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-120 cursor-pointer"
                         >
                           <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-                          <span>更新快照</span>
+                          <span className="dokeep-floor-refresh-label">更新快照</span>
                         </button>
                       )}
 
@@ -389,9 +404,9 @@ export function MultiFloorReader({
                           activeMoreAnchorRef.current = moreBtnRefs.current.get(floor.id) ?? null;
                           setOpenMoreFloorId((cur) => (cur === floor.id ? null : floor.id));
                         }}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors duration-120 hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                       >
-                        <MoreHorizontal className="h-4 w-4" />
+                        <MoreHorizontal className="h-5 w-5" />
                       </button>
 
                       <AnchoredMenu
@@ -474,6 +489,8 @@ export function MultiFloorReader({
                           <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                           <span>重新 AI 分类</span>
                         </button>
+
+                        <hr className="my-1 border-0 border-t border-[var(--border-subtle)]" />
 
                         <button
                           type="button"

@@ -6,7 +6,6 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
-  Square,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { isLlmConfigured } from '@/core/ai/client';
@@ -17,6 +16,7 @@ import { nativeWork } from '@/core/sync/native-work';
 import type { AppSettings, BookmarkRecord } from '@/types';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SnapshotRecovery } from '@/ui/components/SnapshotRecovery';
+import { TaskResultReport } from '@/ui/components/TaskResultReport';
 import { Button } from '@/ui/components/ui/primitives';
 import { useNativeProgress } from '@/ui/hooks/useNativeProgress';
 import { cn } from '@/ui/lib/utils';
@@ -69,7 +69,12 @@ export function NativeTaskPanel({
       ? new Date(cfg.lastSyncedAt)
       : null;
   const status =
-    progress?.running || progress?.phase === 'paused' || progress?.phase === 'error'
+    progress &&
+    (progress.running ||
+      progress.phase === 'paused' ||
+      progress.phase === 'cancelled' ||
+      progress.phase === 'partial' ||
+      progress.phase === 'error')
       ? progress.message
       : '';
   const manage = () => openSettings('import');
@@ -110,12 +115,31 @@ export function NativeTaskPanel({
     }
   }
 
-  async function stop() {
+  async function stop(reason: 'pause' | 'cancel' = 'pause') {
     try {
-      const { stopped } = await sendMessage('stopNativeBookmarkSync', undefined);
-      flash(stopped ? '已请求停止，已保存的收藏与正文会保留' : '当前没有运行中的同步或补抓任务');
+      const { stopped } = await sendMessage('stopNativeBookmarkSync', { reason });
+      flash(
+        stopped
+          ? reason === 'cancel'
+            ? '已请求取消，已保存的收藏与正文会保留'
+            : '已请求暂停，断点已保留，可稍后继续'
+          : '当前没有运行中的同步或补抓任务',
+      );
     } catch {
       flash('未能确认停止，请查看任务进度。');
+    }
+  }
+
+  async function resume() {
+    if (busy || !progress?.canResume) return;
+    setAction('backfill');
+    try {
+      const res = await sendMessage('resumeNativeSync', undefined);
+      flash([res.summary, ...res.errors].filter(Boolean).join(' · '));
+    } catch {
+      flash('暂时无法连接扩展后台，请稍后重试恢复。');
+    } finally {
+      setAction(null);
     }
   }
 
@@ -188,42 +212,22 @@ export function NativeTaskPanel({
                 : '同步原站'}
         </Button>
       </div>
-      {status && (
-        <div
-          className="space-y-1 break-words rounded-md bg-[var(--bg-canvas)] px-2 py-1.5 leading-relaxed"
-          role="status"
-        >
-          <p
-            className={
-              progress?.running ? 'text-[var(--accent-text)]' : 'text-amber-600 dark:text-amber-400'
-            }
-          >
-            {status}
-          </p>
-          {progress && (
-            <SnapshotRecovery
-              bookmarks={bookmarks}
-              progress={progress}
-              disabled={blocked}
-              flash={flash}
-            />
-          )}
-          {progress?.running && (
-            <>
-              {progress.snapshotTotal > 0 && (
-                <progress
-                  aria-label="正文补抓进度"
-                  className="block h-1 w-full accent-teal-500"
-                  value={progress.snapshotDone + progress.snapshotFailedCount}
-                  max={progress.snapshotTotal}
-                />
-              )}
-              <Button size="xs" variant="outline" onClick={() => void stop()}>
-                <Square className="h-2.5 w-2.5" />
-                安全停止
-              </Button>
-            </>
-          )}
+      {status && progress && (
+        <div className="space-y-1.5" role="status">
+          <TaskResultReport
+            progress={progress}
+            compact
+            busy={busy}
+            onPause={() => void stop('pause')}
+            onCancel={() => void stop('cancel')}
+            onResume={() => void resume()}
+          />
+          <SnapshotRecovery
+            bookmarks={bookmarks}
+            progress={progress}
+            disabled={blocked}
+            flash={flash}
+          />
         </div>
       )}
       {(missingSnapshotCount > 0 ||

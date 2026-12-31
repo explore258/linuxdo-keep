@@ -350,7 +350,7 @@ export function VaultFullPageApp() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(() => readInitialSettingsTab() !== null);
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>(
-    () => readInitialSettingsTab() ?? 'review',
+    () => readInitialSettingsTab() ?? 'general',
   );
   const appVersion = useMemo(() => getExtensionVersion(), []);
 
@@ -1553,7 +1553,7 @@ export function VaultFullPageApp() {
     }
   };
 
-  const openSettingsModal = (tab: SettingsTabKey = 'review') => {
+  const openSettingsModal = (tab: SettingsTabKey = 'general') => {
     setSettingsTab(tab);
     setSettingsOpen(true);
   };
@@ -6429,7 +6429,7 @@ export function VaultFullPageApp() {
         onOpenFolderManager={() => openSettingsModal('folders')}
         onOpenTagManager={() => openSettingsModal('tags')}
         onOpenHelp={() => openSettingsModal('help')}
-        onOpenOptions={() => openSettingsModal('review')}
+        onOpenOptions={() => openSettingsModal('general')}
       />
 
       {/* 页面内设置与管理弹窗（无需跳转离开全屏阅读页） */}

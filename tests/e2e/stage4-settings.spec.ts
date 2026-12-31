@@ -634,8 +634,8 @@ test.describe('Stage 4 七页设置中心 E2E 与脱敏截图验收', () => {
 
     // 浅色主题宽屏
     await page.getByTestId('tab-general').click();
-    await page.getByTestId('setting-theme-light').click();
-    await page.waitForTimeout(200);
+    await page.getByTestId('setting-theme-mode-day').click();
+    await expect(page.locator('html')).not.toHaveClass(/dark/);
     await page.screenshot({
       path: path.join(EVIDENCE_DIR, 'stage4-general-light-1440.png'),
       fullPage: false,

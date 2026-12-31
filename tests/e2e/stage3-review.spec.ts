@@ -317,17 +317,21 @@ test.describe('v1.5.0 阶段 3 审核与管理实装验收（T05 / T06 / T08 / T
     await expect(page.getByTestId('review-batch-bar')).toContainText('仅采纳已有分类 · 5 条');
 
     // 三栏审核台浅色 & 深色截图
+    if (await page.locator('html.dark').count()) {
+      await page.getByRole('button', { name: /^切换为白天模式/ }).click();
+      await expect(page.locator('html')).not.toHaveClass(/dark/);
+    }
     await page.screenshot({
       path: path.join(EVIDENCE_DIR, '01-review-workspace-light-1440.png'),
     });
-    await page.getByRole('button', { name: '切换明暗主题' }).click();
+    await page.getByRole('button', { name: /^切换为夜间模式/ }).click();
     await expect
       .poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
       .toBe(true);
     await page.screenshot({
       path: path.join(EVIDENCE_DIR, '01-review-workspace-dark-1440.png'),
     });
-    await page.getByRole('button', { name: '切换明暗主题' }).click();
+    await page.getByRole('button', { name: /^切换为白天模式/ }).click();
     await expect
       .poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
       .toBe(false);

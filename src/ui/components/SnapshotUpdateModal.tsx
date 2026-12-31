@@ -100,6 +100,7 @@ export function SnapshotUpdateModal({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const checkSeqRef = useRef(0);
   const activeReqIdRef = useRef<string | null>(null);
+  const autoCheckedKeyRef = useRef<string | null>(null);
   const cancelActiveRequest = useCallback(() => {
     const reqId = activeReqIdRef.current;
     if (!reqId) return;
@@ -124,8 +125,58 @@ export function SnapshotUpdateModal({
       setChecking(false);
       setApplying(false);
       setViewMode('diff');
+    } else {
+      autoCheckedKeyRef.current = null;
     }
   }, [open, initialFloorId, cancelActiveRequest]);
+
+  const runCheckForFloor = useCallback(
+    async (reqFloorId: string) => {
+      const reqId = ++checkSeqRef.current;
+      const remoteReqId = `${Date.now()}-${reqId}-${Math.random().toString(36).slice(2, 8)}`;
+      cancelActiveRequest();
+      activeReqIdRef.current = remoteReqId;
+      setChecking(true);
+      setErrorMsg(null);
+      setCandidate(null);
+      try {
+        const res = await sendMessage('checkFloorSnapshotUpdate', {
+          bookmarkId: reqFloorId,
+          requestId: remoteReqId,
+        });
+        if (reqId !== checkSeqRef.current) return;
+        if (!res.ok) {
+          setErrorMsg(res.message);
+          return;
+        }
+        if (res.candidate.bookmarkId !== reqFloorId) {
+          setErrorMsg('返回候选与目标楼层不一致，已拒绝展示');
+          return;
+        }
+        setCandidate(res.candidate);
+      } catch (err) {
+        if (reqId !== checkSeqRef.current) return;
+        setErrorMsg(`检查失败：${(err as Error).message || '未知错误'}`);
+      } finally {
+        if (activeReqIdRef.current === remoteReqId) {
+          activeReqIdRef.current = null;
+        }
+        if (reqId === checkSeqRef.current) {
+          setChecking(false);
+        }
+      }
+    },
+    [cancelActiveRequest],
+  );
+
+  // 仅一篇收藏时点「更新快照」直接进入检查和预览；多楼层仍保留选择并等待用户点击
+  const singleFloorId = floors.length === 1 ? (floors[0]?.id ?? null) : null;
+  useEffect(() => {
+    if (!open || !singleFloorId) return;
+    if (autoCheckedKeyRef.current === singleFloorId) return;
+    autoCheckedKeyRef.current = singleFloorId;
+    void runCheckForFloor(singleFloorId);
+  }, [open, singleFloorId, runCheckForFloor]);
 
   useDialogFocusTrap(open, dialogRef, onClose, returnFocusRef);
 
@@ -145,40 +196,7 @@ export function SnapshotUpdateModal({
   };
 
   const handleCheck = async () => {
-    const reqId = ++checkSeqRef.current;
-    const remoteReqId = `${Date.now()}-${reqId}-${Math.random().toString(36).slice(2, 8)}`;
-    cancelActiveRequest();
-    activeReqIdRef.current = remoteReqId;
-    const reqFloorId = targetFloor.id;
-    setChecking(true);
-    setErrorMsg(null);
-    setCandidate(null);
-    try {
-      const res = await sendMessage('checkFloorSnapshotUpdate', {
-        bookmarkId: reqFloorId,
-        requestId: remoteReqId,
-      });
-      if (reqId !== checkSeqRef.current) return;
-      if (!res.ok) {
-        setErrorMsg(res.message);
-        return;
-      }
-      if (res.candidate.bookmarkId !== reqFloorId) {
-        setErrorMsg('返回候选与目标楼层不一致，已拒绝展示');
-        return;
-      }
-      setCandidate(res.candidate);
-    } catch (err) {
-      if (reqId !== checkSeqRef.current) return;
-      setErrorMsg(`检查失败：${(err as Error).message || '未知错误'}`);
-    } finally {
-      if (activeReqIdRef.current === remoteReqId) {
-        activeReqIdRef.current = null;
-      }
-      if (reqId === checkSeqRef.current) {
-        setChecking(false);
-      }
-    }
+    await runCheckForFloor(targetFloor.id);
   };
 
   const handleApply = async () => {

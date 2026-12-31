@@ -127,7 +127,6 @@ test('A12–A17：阅读器更新预览/取消保留旧版、采用新版、跨�
     expect(dialogBg).not.toBe('rgba(0, 0, 0, 0)');
     expect(dialogBg).not.toBe('transparent');
 
-    await vaultPage.getByTestId('snapshot-update-check-btn').click();
     await expect(vaultPage.getByTestId('snapshot-update-result')).toContainText('新词OMEGA');
     await vaultPage.getByTestId('snapshot-update-keep-btn').click();
     await expect(dialog).toHaveCount(0);
@@ -136,7 +135,6 @@ test('A12–A17：阅读器更新预览/取消保留旧版、采用新版、跨�
 
     // 4. 再次检查 → 采用新版 → 刷新确认持久化
     await updateBtn.click();
-    await vaultPage.getByTestId('snapshot-update-check-btn').click();
     await expect(vaultPage.getByTestId('snapshot-update-apply-btn')).toBeVisible();
     await vaultPage.screenshot({ path: testInfo.outputPath('stage4-update-diff-1440.png') });
     await vaultPage.getByTestId('snapshot-update-apply-btn').click();
@@ -422,7 +420,6 @@ test('A14 反向禁止：nativeSync.username 与 /session/current.json 不一致
 
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html#id=99100:11`);
     await vaultPage.getByTestId('reader-update-snapshot-btn').click();
-    await vaultPage.getByTestId('snapshot-update-check-btn').click();
 
     await expect(vaultPage.getByTestId('snapshot-update-error')).toContainText('other_demo');
     await expect(vaultPage.getByTestId('snapshot-update-error')).toContainText('expected_demo');
@@ -547,7 +544,6 @@ test('A14 反向禁止（配置不变仅切换论坛登录账号）：采用前�
 
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html#id=99200:11`);
     await vaultPage.getByTestId('reader-update-snapshot-btn').click();
-    await vaultPage.getByTestId('snapshot-update-check-btn').click();
     await expect(vaultPage.getByTestId('snapshot-update-apply-btn')).toBeVisible();
     expect(accountReqCount).toBe(1);
     expect(postReqCount).toBe(1);

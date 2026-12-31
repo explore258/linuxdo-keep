@@ -201,7 +201,7 @@ export function SidePanelApp() {
 
   const openFullPageSettings = () => {
     void sendMessage('openFullPage', {
-      settingsTab: 'review',
+      settingsTab: 'general',
     });
   };
 

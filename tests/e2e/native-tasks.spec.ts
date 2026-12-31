@@ -100,7 +100,7 @@ test('跨窗口显示补抓进度，安全停止后可继续补抓', async ({ co
   await options.getByTestId('backfill-all').click();
   await expect(panel.getByRole('progressbar')).toBeVisible();
   await expect(panel.getByTestId('vault-quick-native-sync-btn')).toBeDisabled();
-  await panel.getByText('安全停止').click();
+  await panel.getByTestId('task-pause-btn').click();
   await expect(options.getByTestId('native-import-progress')).toContainText('正文补抓已暂停');
   await panel.getByTestId('vault-task-backfill').click();
   await expect(options.getByTestId('native-import-progress')).toContainText('成功 25 份');

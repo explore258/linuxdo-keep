@@ -26,7 +26,7 @@ import {
 } from '@/core/discourse/rate-limiter';
 import type { BackfillSnapshotsResponse, ImportNativeResponse } from '@/core/messaging/protocol';
 import { getSettings, patchSettings } from '@/core/settings/store';
-import { migrate } from '@/core/sync/native-migration';
+import { migrate, nativeKey } from '@/core/sync/native-migration';
 import type { NativeImportProgress } from '@/types';
 import { defaultAiWorker } from './ai-worker';
 import { forumOrigin, resolveForumAccount, snapshotReader } from './forum-account';
@@ -38,6 +38,7 @@ const REST_EVERY = 20;
 const REST_MS = 20_000;
 
 let activeController: AbortController | null = null;
+let activeStopReason: 'pause' | 'cancel' | null = null;
 let lastProgress: NativeImportProgress | null = null;
 
 function isLocalTestOrigin(origin: string): boolean {
@@ -69,21 +70,212 @@ async function publishProgress(progress: NativeImportProgress): Promise<void> {
   }
 }
 
+interface ResumeCapability {
+  canResume: boolean;
+  resumeLabel?: string;
+  baseOrigin?: string;
+  username?: string;
+  fullAction?: 'scan' | 'confirm';
+  recoveryHint?: string;
+}
+
+/** 统一根据真实持久化断点计算可恢复能力，确保 UI 按钮与后台 resumeNativeSyncFromProgress 严格一致 */
+export async function resolveResumeCapability(
+  progress: NativeImportProgress,
+): Promise<ResumeCapability> {
+  if (progress.mode === 'backfill') {
+    const saved = (await browser.storage?.local?.get(BACKFILL_KEY))?.[BACKFILL_KEY] as
+      | { baseOrigin: string; ids: string[] }
+      | undefined;
+    if (saved?.ids?.length) {
+      return {
+        canResume: true,
+        resumeLabel: '继续补抓',
+        baseOrigin: saved.baseOrigin,
+        recoveryHint: '已保留剩余待补抓队列，点击继续补抓将跳过已完成的楼层。',
+      };
+    }
+    if (progress.retryIds?.length) {
+      return {
+        canResume: true,
+        resumeLabel: '继续补抓',
+        baseOrigin: progress.batchBaseOrigin,
+        recoveryHint: '已保留剩余待补抓队列，点击继续补抓将跳过已完成的楼层。',
+      };
+    }
+    const remaining = await getBookmarksNeedingSnapshotBackfill(
+      undefined,
+      vaultDb,
+      progress.batchBaseOrigin,
+    );
+    if (remaining.length > 0) {
+      return {
+        canResume: true,
+        resumeLabel: '继续补抓',
+        baseOrigin: progress.batchBaseOrigin,
+        recoveryHint: '检测到仍有缺失正文的收藏，点击继续将按队列补抓。',
+      };
+    }
+    return { canResume: false };
+  }
+
+  const cfg = (await getSettings()).nativeSync;
+  const origin = progress.batchBaseOrigin || cfg.baseOrigin;
+  const username = progress.batchUsername || cfg.username;
+  if (!origin || !username) {
+    return { canResume: false };
+  }
+  const key = nativeKey(origin, username);
+
+  if (progress.mode === 'full') {
+    const task = await vaultDb.nativeTasks.get(key);
+    if (task?.phase === 'scan') {
+      return {
+        canResume: true,
+        resumeLabel: '继续扫描',
+        baseOrigin: origin,
+        username,
+        fullAction: 'scan',
+        recoveryHint: '已保留扫描页断点，点击继续仅扫描未完成的页面。',
+      };
+    }
+    if (task?.phase === 'write') {
+      return {
+        canResume: true,
+        resumeLabel: '继续写入',
+        baseOrigin: origin,
+        username,
+        fullAction: 'confirm',
+        recoveryHint: '已保留写入页断点，点击继续将从上次中断页写入。',
+      };
+    }
+    return { canResume: false };
+  }
+
+  if (progress.mode === 'incremental') {
+    const delta = await vaultDb.nativeTasks.get(`${key}:delta`);
+    if (delta?.phase === 'delta') {
+      return {
+        canResume: true,
+        resumeLabel: '继续同步',
+        baseOrigin: origin,
+        username,
+        recoveryHint: '已保留增量同步断点，点击继续将从上次中断页核对。',
+      };
+    }
+    return { canResume: false };
+  }
+
+  return { canResume: false };
+}
+
 export async function getActiveNativeSyncProgress(): Promise<NativeImportProgress | null> {
   if (lastProgress) return lastProgress;
   const old = (await browser.storage.local.get(NATIVE_IMPORT_PROGRESS_KEY))[
     NATIVE_IMPORT_PROGRESS_KEY
   ] as NativeImportProgress | undefined;
   if (!old) return null;
-  return old.running
-    ? { ...old, running: false, phase: 'paused', message: '任务已中断，保留上次断点，请继续' }
-    : old;
+  if (old.running) {
+    const cap = await resolveResumeCapability(old);
+    const recovered: NativeImportProgress = {
+      ...old,
+      running: false,
+      phase: 'paused',
+      outcome: 'paused',
+      canResume: cap.canResume,
+      resumeLabel: cap.resumeLabel,
+      recoveryHint:
+        cap.recoveryHint ??
+        '任务因刷新或重启中断，未检测到可直接续跑的断点，请在「原站同步」中重新发起。',
+      message: cap.canResume
+        ? '任务已中断，保留上次断点，请继续'
+        : '任务已中断，请核对当前状态后重试',
+    };
+    lastProgress = recovered;
+    await publishProgress(recovered);
+    return recovered;
+  }
+  return old;
 }
 
-export function stopActiveNativeSync(): boolean {
+export function stopActiveNativeSync(reason: 'pause' | 'cancel' = 'pause'): boolean {
   if (!activeController) return false;
+  activeStopReason = reason;
   activeController.abort();
   return true;
+}
+
+export async function resumeNativeSyncFromProgress(): Promise<BackfillSnapshotsResponse> {
+  const progress = await getActiveNativeSyncProgress();
+  if (!progress) {
+    return {
+      fetched: 0,
+      unavailable: 0,
+      remaining: (await getBookmarksNeedingSnapshotBackfill()).length,
+      paused: false,
+      summary: '当前没有可从断点继续的任务',
+      errors: [],
+    };
+  }
+
+  const cap = await resolveResumeCapability(progress);
+  if (!cap.canResume) {
+    await publishProgress({
+      ...progress,
+      canResume: false,
+      resumeLabel: undefined,
+      updatedAt: Date.now(),
+    });
+    return {
+      fetched: 0,
+      unavailable: 0,
+      remaining: (await getBookmarksNeedingSnapshotBackfill()).length,
+      paused: false,
+      summary: '未检测到可续跑的断点，请在「原站同步」中确认当前任务状态',
+      errors: [],
+    };
+  }
+
+  if (progress.mode === 'backfill') {
+    const saved = (await browser.storage.local.get(BACKFILL_KEY))[BACKFILL_KEY] as
+      | { baseOrigin: string; ids: string[] }
+      | undefined;
+    if (saved?.ids?.length) {
+      return runSnapshotBackfillJob({ baseOrigin: saved.baseOrigin, continuous: true }, saved.ids);
+    }
+    if (progress.retryIds?.length) {
+      return runSnapshotBackfillJob(
+        {
+          baseOrigin: progress.batchBaseOrigin,
+          continuous: Boolean(progress.batchContinuous),
+        },
+        progress.retryIds,
+      );
+    }
+    return runSnapshotBackfillJob({
+      baseOrigin: progress.batchBaseOrigin,
+      continuous: Boolean(progress.batchContinuous),
+    });
+  }
+
+  const cfg = (await getSettings()).nativeSync;
+  const importedRes = await runNativeBookmarkImport({
+    baseOrigin: cap.baseOrigin || cfg.baseOrigin,
+    username: cap.username || cfg.username,
+    mode: progress.mode,
+    action: progress.mode === 'full' ? cap.fullAction : undefined,
+    fetchFullSnapshots: cfg.fetchFullSnapshots,
+    maxSnapshots: cfg.maxSnapshotsPerRun,
+    triggerAi: progress.mode === 'incremental' ? cfg.triggerAiOnSync : false,
+  });
+  return {
+    fetched: importedRes.snapshotsFetched,
+    unavailable: importedRes.snapshotsUnavailable,
+    remaining: importedRes.remainingWithoutSnapshot,
+    paused: importedRes.paused,
+    summary: importedRes.summary,
+    errors: importedRes.errors,
+  };
 }
 
 export async function handleDetectDiscourseUser(baseOrigin: string): Promise<{
@@ -147,6 +339,7 @@ function emptyResult(): ImportNativeResponse {
 }
 
 function progressFor(mode: NativeImportProgress['mode']): NativeImportProgress {
+  const now = Date.now();
   return {
     running: true,
     mode,
@@ -161,7 +354,10 @@ function progressFor(mode: NativeImportProgress['mode']): NativeImportProgress {
     snapshotTotal: 0,
     snapshotFailedCount: 0,
     queuedAiCount: 0,
-    updatedAt: Date.now(),
+    updatedAt: now,
+    startedAt: now,
+    canResume: false,
+    failedItems: [],
   };
 }
 
@@ -177,6 +373,7 @@ export async function runNativeBookmarkImport(
   }
   const controller = new AbortController();
   activeController = controller;
+  activeStopReason = null;
   const mode = params.mode ?? 'full';
   const progress = progressFor(mode);
   let status: NativeImportProgress['phase'] = 'done';
@@ -184,6 +381,7 @@ export async function runNativeBookmarkImport(
     const settings = await getSettings();
     const cfg = settings.nativeSync;
     const baseOrigin = forumOrigin(params.baseOrigin || cfg.baseOrigin);
+    progress.batchBaseOrigin = baseOrigin;
     const local = isLocalTestOrigin(baseOrigin);
     const signal = controller.signal;
     const listLimiter = new DiscourseRateLimiter({
@@ -212,6 +410,7 @@ export async function runNativeBookmarkImport(
         : (await resolveForumAccount(baseOrigin, signal)).username);
     if (!username) throw new UnauthorizedDiscourseError('请先登录 Linux.do');
     res.detectedUsername = username;
+    progress.batchUsername = username;
     const full = mode === 'full';
     const added: NativeDiscourseBookmark[] = [];
     const onProgress = async (task: NativeTask) => {
@@ -412,10 +611,14 @@ export async function runNativeBookmarkImport(
     res.errors.push(msg);
     if (!(error instanceof CloudflareChallengeError || error instanceof ForumAccessError))
       progress.blockedFloor = undefined;
-    res.paused = isPauseError(error) || controller.signal.aborted;
-    status = res.paused ? 'paused' : 'error';
-    res.summary =
-      progress.phase === 'snapshots'
+    const isCancelled = controller.signal.aborted && activeStopReason === 'cancel';
+    res.paused = !isCancelled && (isPauseError(error) || controller.signal.aborted);
+    status = isCancelled ? 'cancelled' : res.paused ? 'paused' : 'error';
+    res.summary = isCancelled
+      ? progress.phase === 'snapshots'
+        ? '已取消补抓，已保存的收藏与正文已保留'
+        : '已取消同步，已保存的收藏已保留'
+      : progress.phase === 'snapshots'
         ? '书签已保存，正文补抓中断'
         : mode === 'full' && params.action === 'confirm'
           ? '导入或新增核对中断，请按进度继续'
@@ -423,20 +626,50 @@ export async function runNativeBookmarkImport(
     return res;
   } finally {
     try {
+      const finishedAt = Date.now();
       res.snapshotsFetched = progress.snapshotDone;
       res.snapshotsUnavailable = progress.snapshotFailedCount;
       res.queuedForAi = progress.queuedAiCount;
       if (mode === 'incremental' || params.action === 'confirm')
         res.remainingWithoutSnapshot = (await getBookmarksNeedingSnapshotBackfill()).length;
+      if (status === 'done' && progress.snapshotFailedCount > 0) {
+        status = 'partial';
+      }
+      const outcome: NativeImportProgress['outcome'] =
+        status === 'cancelled'
+          ? 'cancelled'
+          : status === 'paused'
+            ? 'paused'
+            : status === 'partial'
+              ? 'partial'
+              : status === 'error'
+                ? 'failed'
+                : 'completed';
+      const resumeCap =
+        status === 'paused' ? await resolveResumeCapability(progress) : { canResume: false };
       await publishProgress({
         ...progress,
         running: false,
         phase: status,
-        message: [res.summary, ...res.errors].join(' · '),
-        updatedAt: Date.now(),
+        outcome: status === 'idle' || status === 'preview' ? undefined : outcome,
+        canResume: resumeCap.canResume,
+        resumeLabel: resumeCap.resumeLabel,
+        recoveryHint:
+          status === 'cancelled'
+            ? '任务已主动取消，已保存的数据不会回滚。'
+            : status === 'paused'
+              ? (resumeCap.recoveryHint ??
+                '未检测到可直接续跑的断点，请在「原站同步」中核对并重新发起。')
+              : status === 'partial'
+                ? '部分楼层失效或无权限，可在下方失败列表查看或单独重试。'
+                : undefined,
+        finishedAt,
+        message: [res.summary, ...res.errors].filter(Boolean).join(' · '),
+        updatedAt: finishedAt,
       });
     } finally {
       activeController = null;
+      activeStopReason = null;
     }
   }
 }
@@ -450,6 +683,13 @@ export async function resumeBackfill() {
   const saved = (await browser.storage.local.get(BACKFILL_KEY))[BACKFILL_KEY] as
     | { baseOrigin: string; ids: string[] }
     | undefined;
+  const old = (await browser.storage.local.get(NATIVE_IMPORT_PROGRESS_KEY))[
+    NATIVE_IMPORT_PROGRESS_KEY
+  ] as NativeImportProgress | undefined;
+  // 用户主动暂停或取消的任务不自动在后台重启续跑，仅恢复意外中断（running=true）的连续任务
+  if (old && !old.running && (old.phase === 'paused' || old.phase === 'cancelled')) {
+    return;
+  }
   if (saved?.ids?.length && !activeController)
     await runSnapshotBackfillJob({ baseOrigin: saved.baseOrigin, continuous: true }, saved.ids);
 }
@@ -473,10 +713,13 @@ export async function runSnapshotBackfillJob(
   }
   const controller = new AbortController();
   activeController = controller;
+  activeStopReason = null;
   const signal = controller.signal;
   const progress = progressFor('backfill');
   progress.phase = 'snapshots';
   let baseOrigin: string | undefined;
+  let shouldKeepBackfillKey = false;
+  let remainingIds: string[] = [];
   try {
     const cfg = (await getSettings()).nativeSync;
     baseOrigin = forumOrigin(params.baseOrigin || cfg.baseOrigin);
@@ -497,6 +740,9 @@ export async function runSnapshotBackfillJob(
     if (params.fromOpenPage && (!params.retryId || params.continuous))
       throw new Error('请选择要保存的单个楼层');
     if (params.continuous) await browser.storage.local.set({ [BACKFILL_KEY]: { baseOrigin, ids } });
+    remainingIds = [...ids];
+    progress.batchBaseOrigin = baseOrigin;
+    progress.batchContinuous = Boolean(params.continuous);
     progress.snapshotTotal = ids.length;
     progress.discoveredCount = ids.length;
     const limiter = new DiscourseRateLimiter({
@@ -605,7 +851,17 @@ export async function runSnapshotBackfillJob(
       } else {
         await markSnapshotBackfillUnavailable(id, data.status);
         progress.snapshotFailedCount++;
+        progress.failedItems = [
+          ...(progress.failedItems ?? []).slice(-49),
+          {
+            bookmarkId: id,
+            label: `${row.title} #${row.postNumber}`,
+            reason: data.status === 'deleted' ? '原帖或楼层已删除（404）' : '无权访问该楼层（403）',
+            status: data.status,
+          },
+        ];
       }
+      remainingIds = remainingIds.filter((itemId) => itemId !== id);
       progress.blockedFloor = undefined;
       processed++;
       const left = progress.snapshotTotal - processed;
@@ -631,27 +887,79 @@ export async function runSnapshotBackfillJob(
       )
     )
       progress.blockedFloor = undefined;
-    result.paused = isPauseError(error) || signal.aborted;
+    const isCancelled = signal.aborted && activeStopReason === 'cancel';
+    result.cancelled = isCancelled;
+    result.paused = !isCancelled && (isPauseError(error) || signal.aborted);
+    shouldKeepBackfillKey = Boolean(params.continuous) && result.paused && remainingIds.length > 0;
     result.errors.push((error as Error).message);
   } finally {
     try {
-      await browser.storage.local.remove(BACKFILL_KEY);
+      if (shouldKeepBackfillKey && baseOrigin) {
+        await browser.storage.local.set({
+          [BACKFILL_KEY]: { baseOrigin, ids: remainingIds },
+        });
+      } else {
+        await browser.storage.local.remove(BACKFILL_KEY);
+      }
+      const finishedAt = Date.now();
       result.fetched = progress.snapshotDone;
       result.unavailable = progress.snapshotFailedCount;
       result.remaining = (
         await getBookmarksNeedingSnapshotBackfill(undefined, vaultDb, baseOrigin)
       ).length;
-      const state = result.paused ? '已暂停' : result.errors.length ? '中断' : '本批结束';
+      const isPartial =
+        !result.cancelled && !result.paused && result.errors.length === 0 && result.unavailable > 0;
+      const state = result.cancelled
+        ? '已取消'
+        : result.paused
+          ? '已暂停'
+          : result.errors.length
+            ? '中断'
+            : isPartial
+              ? '部分完成'
+              : '本批结束';
       result.summary = `正文补抓${state}，成功 ${result.fetched} 份，失效/无权限 ${result.unavailable} 篇，剩余 ${result.remaining} 篇`;
+      const phase: NativeImportProgress['phase'] = result.cancelled
+        ? 'cancelled'
+        : result.paused
+          ? 'paused'
+          : result.errors.length
+            ? 'error'
+            : isPartial
+              ? 'partial'
+              : 'done';
+      const outcome: NativeImportProgress['outcome'] = result.cancelled
+        ? 'cancelled'
+        : result.paused
+          ? 'paused'
+          : result.errors.length
+            ? 'failed'
+            : isPartial
+              ? 'partial'
+              : 'completed';
+      const canResume = result.paused && (remainingIds.length > 0 || result.remaining > 0);
       await publishProgress({
         ...progress,
         running: false,
-        phase: result.paused ? 'paused' : result.errors.length ? 'error' : 'done',
-        message: [result.summary, ...result.errors].join(' · '),
-        updatedAt: Date.now(),
+        phase,
+        outcome,
+        canResume,
+        resumeLabel: canResume ? '继续补抓' : undefined,
+        retryIds: canResume ? remainingIds : undefined,
+        recoveryHint: result.cancelled
+          ? '任务已主动取消，已保存的正文快照均已保留。'
+          : canResume
+            ? '已保留剩余待补抓队列，点击继续补抓将跳过已完成的楼层。'
+            : isPartial
+              ? '部分楼层已标记为失效或无权限，可在下方查看明细或单独重试。'
+              : undefined,
+        finishedAt,
+        message: [result.summary, ...result.errors].filter(Boolean).join(' · '),
+        updatedAt: finishedAt,
       });
     } finally {
       activeController = null;
+      activeStopReason = null;
     }
   }
   return result;

@@ -11,7 +11,7 @@ const EVIDENCE_DIR =
 async function setTheme(page: Page, target: 'dark' | 'light') {
   const isDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
   if ((target === 'dark' && !isDark) || (target === 'light' && isDark)) {
-    await page.getByRole('button', { name: '切换明暗主题' }).click();
+    await page.getByRole('button', { name: /^切换为(?:白天|夜间)模式/ }).click();
     await expect
       .poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
       .toBe(target === 'dark');

@@ -83,6 +83,7 @@ import {
   type ReaderPrefs,
 } from '@/types';
 import { AiReviewTable } from '@/ui/components/AiReviewTable';
+import { BatchSnapshotPanel } from '@/ui/components/BatchSnapshotPanel';
 import { FolderManagerPanel } from '@/ui/components/FolderManagerPanel';
 import { HelpCenterPanel } from '@/ui/components/HelpCenterPanel';
 import {
@@ -96,6 +97,7 @@ import {
 } from '@/ui/components/ReaderTypographyMenu';
 import { SnapshotRecovery } from '@/ui/components/SnapshotRecovery';
 import { TagManagerPanel } from '@/ui/components/TagManagerPanel';
+import { TaskResultReport } from '@/ui/components/TaskResultReport';
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { useNativeProgress } from '@/ui/hooks/useNativeProgress';
@@ -289,7 +291,7 @@ function SettingsLoadingSkeleton() {
 
 export function SettingsCenter({
   mode,
-  initialTab = 'review',
+  initialTab = 'general',
   onClose,
   requestCloseRef,
   onSettingsSaved,
@@ -1011,9 +1013,25 @@ export function SettingsCenter({
     }
   };
 
-  const handleStopNativeSync = async () => {
-    await sendMessage('stopNativeBookmarkSync', undefined);
-    flash('已请求安全停止，当前已完成条目均已落库保留');
+  const handleStopNativeSync = async (reason: 'pause' | 'cancel' = 'pause') => {
+    const res = await sendMessage('stopNativeBookmarkSync', { reason });
+    flash(
+      res.stopped
+        ? reason === 'cancel'
+          ? '已请求取消任务，当前已完成条目均已落库保留'
+          : '已请求暂停任务，断点与已完成条目均已保留'
+        : '当前没有运行中的任务',
+    );
+  };
+
+  const handleResumeNativeSync = async () => {
+    setBackfilling(true);
+    try {
+      const res = await sendMessage('resumeNativeSync', undefined);
+      flash([res.summary, ...res.errors].filter(Boolean).join(' · '));
+    } finally {
+      setBackfilling(false);
+    }
   };
 
   const handleCheckAlive = async () => {
@@ -2872,91 +2890,20 @@ export function SettingsCenter({
                     )}
 
                     {nativeProgress && nativeProgress.phase !== 'idle' && (
-                      <div
-                        data-testid="native-import-progress"
-                        className={cn(
-                          'mt-4 rounded-xl border p-3 text-xs',
-                          nativeProgress.phase === 'error'
-                            ? 'border-rose-300/70 bg-[var(--danger-soft)] text-[var(--danger-text)]'
-                            : nativeProgress.phase === 'paused'
-                              ? 'border-amber-300/70 bg-[var(--warning-soft)] text-[var(--warning-text)]'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]',
-                        )}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-medium text-[var(--text-primary)]">
-                            {nativeProgress.message}
-                          </span>
-                          <Badge
-                            tone={
-                              nativeProgress.running
-                                ? 'teal'
-                                : ['done', 'preview'].includes(nativeProgress.phase)
-                                  ? 'emerald'
-                                  : nativeProgress.phase === 'paused'
-                                    ? 'amber'
-                                    : 'rose'
-                            }
-                          >
-                            {nativeProgress.running
-                              ? '进行中'
-                              : nativeProgress.phase === 'preview'
-                                ? '待确认'
-                                : nativeProgress.phase === 'done'
-                                  ? '已完成'
-                                  : nativeProgress.phase === 'paused'
-                                    ? '已安全暂停'
-                                    : '异常'}
-                          </Badge>
-                        </div>
+                      <div data-testid="native-import-progress" className="mt-4 space-y-2">
+                        <TaskResultReport
+                          progress={nativeProgress}
+                          busy={nativeBusy || detectingUser}
+                          onPause={() => void handleStopNativeSync('pause')}
+                          onCancel={() => void handleStopNativeSync('cancel')}
+                          onResume={() => void handleResumeNativeSync()}
+                        />
                         <SnapshotRecovery
                           bookmarks={bookmarks}
                           progress={nativeProgress}
                           disabled={nativeBusy || detectingUser}
                           flash={flash}
                         />
-                        <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] opacity-80">
-                          {nativeProgress.pagesFetched > 0 && (
-                            <span>已翻 {nativeProgress.pagesFetched} 页</span>
-                          )}
-                          {nativeProgress.mode !== 'backfill' && (
-                            <>
-                              <span>新增 {nativeProgress.importedCount} 篇</span>
-                              <span>跳过已有 {nativeProgress.skippedCount} 篇</span>
-                            </>
-                          )}
-                          {nativeProgress.skippedNonPostCount > 0 && (
-                            <span>跳过非帖子 {nativeProgress.skippedNonPostCount} 条</span>
-                          )}
-                          {nativeProgress.snapshotTotal > 0 && (
-                            <span>
-                              快照进度{' '}
-                              {nativeProgress.snapshotDone + nativeProgress.snapshotFailedCount} /{' '}
-                              {nativeProgress.snapshotTotal}
-                            </span>
-                          )}
-                          {nativeProgress.snapshotFailedCount > 0 && (
-                            <span>失效/无权限 {nativeProgress.snapshotFailedCount} 篇</span>
-                          )}
-                        </div>
-                        {nativeProgress.snapshotTotal > 0 && (
-                          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
-                            <div
-                              className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
-                              style={{
-                                width: `${Math.min(
-                                  100,
-                                  Math.round(
-                                    ((nativeProgress.snapshotDone +
-                                      nativeProgress.snapshotFailedCount) /
-                                      nativeProgress.snapshotTotal) *
-                                      100,
-                                  ),
-                                )}%`,
-                              }}
-                            />
-                          </div>
-                        )}
                       </div>
                     )}
 
@@ -3066,6 +3013,14 @@ export function SettingsCenter({
                         提交 {candidates.length} 篇审核
                       </Button>
                     </div>
+
+                    <BatchSnapshotPanel
+                      bookmarks={bookmarks}
+                      baseOrigin={
+                        importOrigin.trim() || settings.nativeSync.baseOrigin || 'https://linux.do'
+                      }
+                      flash={flash}
+                    />
                   </div>
 
                   {/* 手机端单向顺风车自动同步 */}

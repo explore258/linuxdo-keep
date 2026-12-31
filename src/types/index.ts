@@ -317,6 +317,15 @@ export interface NativeBookmarkSyncConfig {
   ignoredBookmarkIds: string[]; // 永久删除过的源自原生书签的 ID，防止增量同步复活
 }
 
+export type TaskOutcome = 'completed' | 'partial' | 'cancelled' | 'paused' | 'failed';
+
+export interface TaskFailureItem {
+  bookmarkId: string;
+  label: string;
+  reason: string;
+  status?: string;
+}
+
 export interface NativeImportProgress {
   running: boolean;
   mode: 'full' | 'incremental' | 'backfill';
@@ -328,7 +337,9 @@ export interface NativeImportProgress {
     | 'listing'
     | 'snapshots'
     | 'done'
+    | 'partial'
     | 'paused'
+    | 'cancelled'
     | 'error';
   message: string;
   pagesFetched: number;
@@ -343,6 +354,69 @@ export interface NativeImportProgress {
   snapshotSource?: 'page' | 'background' | 'open-floor';
   queuedAiCount: number;
   updatedAt: number;
+  outcome?: TaskOutcome;
+  startedAt?: number;
+  finishedAt?: number;
+  canResume?: boolean;
+  resumeLabel?: string;
+  recoveryHint?: string;
+  failedItems?: TaskFailureItem[];
+  retryIds?: string[];
+  batchBaseOrigin?: string;
+  batchUsername?: string;
+  batchContinuous?: boolean;
+}
+
+export type BatchSnapshotScope = 'selected' | 'missing' | 'failed' | 'all-in-scope';
+
+export type BatchSnapshotItemStatus =
+  'pending' | 'checking' | 'updated' | 'unchanged' | 'skipped' | 'failed' | 'cancelled';
+
+export interface BatchSnapshotItemResult {
+  bookmarkId: string;
+  topicId: number;
+  postNumber: number;
+  title: string;
+  url?: string;
+  status: BatchSnapshotItemStatus;
+  diffKind?:
+    | 'new-snapshot'
+    | 'unchanged'
+    | 'content-changed'
+    | 'structure-repaired'
+    | 'content-and-structure';
+  addedLines?: number;
+  removedLines?: number;
+  revision?: number;
+  error?: string;
+  errorStatus?: string;
+  updatedAt: number;
+}
+
+export type BatchSnapshotJobStatus =
+  'idle' | 'running' | 'paused' | 'cancelled' | 'done' | 'partial' | 'error';
+
+export interface BatchSnapshotJobState {
+  jobId: string;
+  status: BatchSnapshotJobStatus;
+  scope: BatchSnapshotScope;
+  scopeLabel: string;
+  total: number;
+  done: number;
+  updatedCount: number;
+  unchangedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  cancelledCount: number;
+  currentBookmarkId?: string;
+  cursor: number;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+  message: string;
+  recoveryHint?: string;
+  canResume: boolean;
+  items: BatchSnapshotItemResult[];
 }
 
 export type ReaderFontFamily = 'sans' | 'serif' | 'mono';
