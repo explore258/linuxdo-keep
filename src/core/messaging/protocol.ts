@@ -1,5 +1,7 @@
 import { defineExtensionMessaging } from '@webext-core/messaging';
 import type { ApplySnapshotUpdateResult, SnapshotUpdateCandidate } from '@/core/db/snapshot-update';
+import type { NativeCleanupForumResult } from '@/core/discourse/native-cleanup';
+import type { NativeCleanupTarget } from '@/core/sync/native-cleanup-state';
 import type {
   AliveStatus,
   BatchSnapshotJobState,
@@ -42,6 +44,14 @@ export interface ImportNativeResponse {
   detectedUsername?: string;
   summary: string;
   errors: string[];
+  cleanup?: NativeCleanupSummary;
+}
+
+export interface NativeCleanupSummary {
+  cancelled: number;
+  retained: number;
+  pending: number;
+  stopped?: boolean;
 }
 
 export interface BackfillSnapshotsResponse {
@@ -147,6 +157,16 @@ export interface ProtocolMap {
     username: string | null;
     error?: string;
   };
+  setNativeCleanup(data: { enabled: boolean; origin?: string; username?: string }): void;
+  readNativeCleanupBaseline(data: { session: string; origin: string; username: string }): number;
+  processNativeCleanupCandidate(data: {
+    session: string;
+    origin: string;
+    username: string;
+    target: NativeCleanupTarget;
+    dispatch: string;
+  }): NativeCleanupForumResult;
+  authorizeNativeCleanupDispatch(data: { dispatch: string }): boolean;
   backfillMissingSnapshots(data?: {
     baseOrigin?: string;
     maxCount?: number;

@@ -141,6 +141,7 @@ export async function snapshotReader(
   }
   const page = pages.find((p) => p?.active) ?? pages[0];
   return {
+    page: page?.documentSession ? { tabId: page.tabId, session: page.documentSession } : undefined,
     fetchImpl: page?.documentSession
       ? pageFetcher(page.tabId, page.documentSession, origin, page.username)
       : undefined,

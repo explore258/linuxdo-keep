@@ -80,7 +80,7 @@ afterEach(async () => {
 });
 
 describe('v1.6.0 阶段 3 冷存储结构化、旧库兼容、备份隔离与性能基线 (A09–A11)', () => {
-  it('A09：v1.5.0（Dexie v4）旧库平滑升级到 v5，不改写旧记录、不丢快照且损坏结构自动降级回退 Markdown', async () => {
+  it('A09：v1.5.0（Dexie v4）旧库平滑升级到 v6，不改写旧记录、不丢快照且损坏结构自动降级回退 Markdown', async () => {
     const dbName = nextDbName('dokeep_v4_legacy');
     const legacyMd = '# 旧版正文\n\n这是 v1.5.0 遗留的纯 Markdown 快照，检索关键词：遗留稳态。';
     const legacyCompressed = await compressText(legacyMd);
@@ -210,11 +210,13 @@ describe('v1.6.0 阶段 3 冷存储结构化、旧库兼容、备份隔离与性
     ]);
     v4.close();
 
-    // 2. 用 v5 打开旧库，核对旧数据完整且未发起网络请求、未改写分类或快照
+    // 2. 用 v6 打开旧库，核对旧数据完整且无隐式清理授权
     const db = createVaultDb(dbName);
     openDbs.push(db);
     await db.open();
-    expect(db.verno).toBe(5);
+    expect(db.verno).toBe(6);
+    expect(await db.nativeCleanupGrant.count()).toBe(0);
+    expect(await db.nativeCleanupQueue.count()).toBe(0);
     expect(await db.snapshotHistory.count()).toBe(0);
 
     const b1 = await db.bookmarks.get('101:1');

@@ -1,5 +1,6 @@
 import Dexie, { type EntityTable } from 'dexie';
 import type { NativeDiscourseBookmark } from '@/core/discourse/api';
+import type { NativeCleanupCandidate, NativeCleanupGrant } from '@/core/sync/native-cleanup-state';
 import { withTagNames } from '@/core/tags/normalize';
 import {
   type AiQueueRecord,
@@ -30,6 +31,9 @@ export interface NativeTask {
   estimated?: number;
   error?: string;
   finishedAt?: number;
+  cleanupBatch?: { grantId: string; id: string };
+  migrationTail?: boolean;
+  historyAudit?: boolean;
 }
 
 // 老版原生书签把摘录写进 summary。本地规则同样可标为 done，不能仅凭状态认定是 AI。
@@ -60,6 +64,8 @@ export class VaultDatabase extends Dexie {
   nativeTasks!: EntityTable<NativeTask, 'key'>;
   nativePages!: EntityTable<{ id: string; task: string; items: NativeDiscourseBookmark[] }, 'id'>;
   nativeIgnored!: EntityTable<{ id: string }, 'id'>;
+  nativeCleanupGrant!: EntityTable<NativeCleanupGrant, 'key'>;
+  nativeCleanupQueue!: EntityTable<NativeCleanupCandidate, 'key'>;
   tombstones!: EntityTable<TombstoneRecord, 'id'>;
   mergeConflicts!: EntityTable<MergeConflictRecord, 'id'>;
   snapshotHistory!: EntityTable<SnapshotHistoryRecord, 'bookmarkId'>;
@@ -103,6 +109,10 @@ export class VaultDatabase extends Dexie {
     // v5：仅新增本机上一版历史冷表（不升级/不重写既有收藏、分类或旧快照，升级不联网）
     this.version(5).stores({
       snapshotHistory: 'bookmarkId, archivedAt',
+    });
+    this.version(6).stores({
+      nativeCleanupGrant: 'key',
+      nativeCleanupQueue: 'key, batchId, state',
     });
     // 读取历史记录时兼容对象标签，不升级库版本、不批量改写用户收藏。
     this.bookmarks.hook('reading', (record) =>

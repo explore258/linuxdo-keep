@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { resetNativeCleanup } from '@/core/sync/native-cleanup-state';
 import {
   type AppSettings,
   type AppTheme,
@@ -282,6 +283,7 @@ export async function getSettings(): Promise<AppSettings> {
 export async function saveSettings(next: AppSettings): Promise<AppSettings> {
   return enqueueSettingsWrite(async () => {
     const merged = mergeSettings(next);
+    await resetNativeCleanup();
     await browser.storage.local.set({ [SETTINGS_KEY]: merged });
     return merged;
   });
@@ -299,6 +301,13 @@ export async function patchSettings(patch: SettingsPatch): Promise<AppSettings> 
       nativeSync: { ...current.nativeSync, ...(patch.nativeSync ?? {}) },
       reader: { ...current.reader, ...(patch.reader ?? {}) },
     });
+    if (
+      current.nativeSync.baseOrigin !== next.nativeSync.baseOrigin ||
+      current.nativeSync.username.trim().toLowerCase() !==
+        next.nativeSync.username.trim().toLowerCase()
+    ) {
+      await resetNativeCleanup();
+    }
     await browser.storage.local.set({ [SETTINGS_KEY]: next });
     return next;
   });
@@ -312,7 +321,6 @@ export async function appendIgnoredNativeBookmarkIds(ids: string[]): Promise<voi
   if (merged.length === current.nativeSync.ignoredBookmarkIds.length) return;
   await patchSettings({
     nativeSync: {
-      ...current.nativeSync,
       ignoredBookmarkIds: merged,
     },
   });

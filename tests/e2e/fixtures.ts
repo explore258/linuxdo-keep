@@ -25,6 +25,11 @@ const LLM_FIXTURES = JSON.parse(
 ) as { valid: unknown; newFolderLowConfidence: unknown };
 
 export interface MockMobileBookmark {
+  updated_at?: string;
+  reminder_at?: string | null;
+  hidden?: boolean;
+  deleted?: boolean;
+  archetype?: string;
   id: number;
   topic_id?: number;
   bookmarkable_type?: string;
@@ -32,7 +37,7 @@ export interface MockMobileBookmark {
   linked_post_number?: number;
   title?: string;
   slug?: string;
-  name?: string;
+  name?: string | null;
   category_id?: number;
   tags?: unknown[];
   excerpt?: string;
@@ -42,6 +47,7 @@ export interface MockMobileBookmark {
 }
 
 export interface MockServerHandle {
+  cancellationRequests: number[];
   origin: string;
   llmRequests: Array<{ body: string; auth: string | undefined }>;
   account: { status: number; challenge: boolean; requests: number };
@@ -51,6 +57,8 @@ export interface MockServerHandle {
 }
 
 async function startMockServer(): Promise<MockServerHandle> {
+  const cancellationRequests: number[] = [];
+  let mobileAccount = false;
   const llmRequests: Array<{ body: string; auth: string | undefined }> = [];
   const account = { status: 200, challenge: false, requests: 0 };
   const pagination = { pageSize: 100 };
@@ -123,6 +131,33 @@ async function startMockServer(): Promise<MockServerHandle> {
       return;
     }
 
+    if (reqUrl.pathname === '/t/mobile/123') {
+      mobileAccount = true;
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(
+        '<html><head><meta name="current-username" content="mobile_user"></head><body>Forum</body></html>',
+      );
+      return;
+    }
+    if (reqUrl.pathname === '/session/csrf' && mobileAccount) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ csrf: 'mock-only-0123456789' }));
+      return;
+    }
+    if (req.method === 'DELETE') {
+      const id = Number(reqUrl.pathname.match(/^\/bookmarks\/(\d+)\.json$/)?.[1]);
+      cancellationRequests.push(id);
+      const index = mobileBookmarks.findIndex((item) => item.id === id);
+      if (!mobileAccount || index < 0 || req.headers['x-csrf-token'] !== 'mock-only-0123456789') {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      mobileBookmarks.splice(index, 1);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: 'OK' }));
+      return;
+    }
     if (reqUrl.pathname === '/session/current.json') {
       account.requests++;
       if (account.status !== 200) {
@@ -134,7 +169,9 @@ async function startMockServer(): Promise<MockServerHandle> {
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ current_user: { username: 'tester' } }));
+      res.end(
+        JSON.stringify({ current_user: { username: mobileAccount ? 'mobile_user' : 'tester' } }),
+      );
       return;
     }
 
@@ -266,6 +303,7 @@ async function startMockServer(): Promise<MockServerHandle> {
     account,
     mobileBookmarks,
     pagination,
+    cancellationRequests,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections();

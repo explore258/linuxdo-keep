@@ -1144,8 +1144,12 @@ export async function mergeBackupPayload(
       db.mergeConflicts,
       db.nativeIgnored,
       db.aiQueue,
+      db.nativeCleanupGrant,
+      db.nativeCleanupQueue,
     ],
     async () => {
+      await db.nativeCleanupGrant.clear();
+      await db.nativeCleanupQueue.clear();
       // 默认分类初始化纳入同一事务，确保空库导入失败时零残留
       await ensureDefaultFolders(db);
 

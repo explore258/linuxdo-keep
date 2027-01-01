@@ -23,6 +23,7 @@ import {
 import type { AliveStatus, AppSettings } from '@/types';
 import { defaultAiWorker } from './ai-worker';
 import { defaultBatchSnapshotManager } from './batch-snapshot';
+import { authorizeNativeCleanupDispatch, setNativeCleanup } from './native-cleanup';
 import {
   getActiveNativeSyncProgress,
   handleDetectDiscourseUser,
@@ -247,6 +248,23 @@ export function registerBackgroundHandlers(): void {
   onMessage('detectDiscourseUser', async ({ data }) => {
     return handleDetectDiscourseUser(data.baseOrigin);
   });
+
+  onMessage('setNativeCleanup', ({ data, sender }) => {
+    const page = sender.url && new URL(sender.url);
+    const extension = new URL(browser.runtime.getURL('/'));
+    if (
+      !page ||
+      page.protocol !== extension.protocol ||
+      page.host !== extension.host ||
+      !['/vault.html', '/options.html'].includes(page.pathname)
+    )
+      throw new Error('请在设置中心修改原站清理开关');
+    return setNativeCleanup(data);
+  });
+
+  onMessage('authorizeNativeCleanupDispatch', ({ data, sender }) =>
+    authorizeNativeCleanupDispatch(data.dispatch, sender),
+  );
 
   onMessage('backfillMissingSnapshots', async ({ data }) => {
     return runSnapshotBackfillJob(data);

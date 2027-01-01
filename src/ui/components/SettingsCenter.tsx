@@ -687,6 +687,11 @@ export function SettingsCenter({
   const ignored = useLiveQuery(() => vaultDb.nativeIgnored.toCollection().primaryKeys(), []) ?? [];
   const ignoredCount = new Set([...ignored, ...settings.nativeSync.ignoredBookmarkIds]).size;
   const nativeBusy = importing || backfilling || !!nativeProgress?.running;
+  const cleanupGrant = useLiveQuery(() => vaultDb.nativeCleanupGrant.get('current'), []);
+  const [cleanupConfirm, setCleanupConfirm] = useState<{ origin: string; username: string } | null>(
+    null,
+  );
+  const [cleanupSaving, setCleanupSaving] = useState(false);
   const pendingScan = !!scan && scan.phase !== 'done';
   const [batchSize, setBatchSize] = useState(10);
   const [scope, setScope] = useState('snapshots');
@@ -939,6 +944,22 @@ export function SettingsCenter({
 
   const handlePatchNativeSync = async (patch: Partial<NativeBookmarkSyncConfig>) => {
     await applyImmediatePatch({ nativeSync: patch });
+  };
+
+  const handleSetNativeCleanup = async (confirmation?: { origin: string; username: string }) => {
+    setCleanupSaving(true);
+    try {
+      await sendMessage('setNativeCleanup', {
+        enabled: Boolean(confirmation),
+        ...confirmation,
+      });
+      setCleanupConfirm(null);
+      flash(confirmation ? '已开启增量同步后的原站书签清理' : '已关闭原站书签清理');
+    } catch (err) {
+      flash((err as Error).message || '无法更新原站书签清理设置');
+    } finally {
+      setCleanupSaving(false);
+    }
   };
 
   const handleDetectNativeUser = async () => {
@@ -2677,7 +2698,7 @@ export function SettingsCenter({
                           </button>
                         </p>
                       </div>
-                      <Badge tone="teal">单向只读 · 零风控写操作</Badge>
+                      <Badge tone="teal">历史导入只读</Badge>
                     </div>
 
                     <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_1fr_auto]">
@@ -3036,7 +3057,7 @@ export function SettingsCenter({
 
                   {/* 手机端单向顺风车自动同步 */}
                   <SettingsCard
-                    title="手机端单向「顺风车自动同步」"
+                    title="日常增量同步"
                     description="访问论坛且冷却到期时检查新增，每次最多 3 页，未完时保留断点。每隔 7 天借同步机会分批核对历史书签。"
                   >
                     <div className="space-y-2.5 text-xs">
@@ -3066,6 +3087,81 @@ export function SettingsCenter({
                           void handlePatchNativeSync({ autoSyncEnabled: checked })
                         }
                       />
+                      <SettingsToggleRow
+                        testId="native-cleanup-toggle"
+                        title="完整保存后取消原站书签"
+                        description={
+                          cleanupGrant
+                            ? `${cleanupGrant.origin} · @${cleanupGrant.username}。关闭后停止后续取消，已经发出的请求无法撤回。`
+                            : '默认关闭。适用于开启后由增量同步新建并保存完整离线正文的书签。'
+                        }
+                        checked={Boolean(cleanupGrant)}
+                        disabled={cleanupSaving || Boolean(cleanupConfirm)}
+                        onChange={(checked) => {
+                          if (!checked) {
+                            void handleSetNativeCleanup();
+                            return;
+                          }
+                          if (
+                            !settings.nativeSync.username.trim() ||
+                            importUsername.trim().toLowerCase() !==
+                              settings.nativeSync.username.trim().toLowerCase() ||
+                            importOrigin.trim().replace(/\/+$/, '') !==
+                              settings.nativeSync.baseOrigin
+                          ) {
+                            flash('请先点击「自动识别账号」并核对站点与用户名');
+                            return;
+                          }
+                          setCleanupConfirm({
+                            origin: settings.nativeSync.baseOrigin,
+                            username: settings.nativeSync.username.trim(),
+                          });
+                        }}
+                      />
+                      {cleanupConfirm && (
+                        <div
+                          data-testid="native-cleanup-confirmation"
+                          className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 leading-relaxed"
+                        >
+                          <p className="font-medium text-[var(--text-primary)]">
+                            为 {cleanupConfirm.origin} 的 @{cleanupConfirm.username}{' '}
+                            开启原站书签清理？
+                          </p>
+                          <p>
+                            取消会同步到该账号的所有设备，其他电脑可能尚未保存。卸载扩展或清库后，无法从原站书签找回，建议先导出含快照的备份。
+                          </p>
+                          <p>
+                            仅处理开启后新建、已保存完整离线正文的普通书签。历史、重复、置顶、有名称或备注、有提醒、私信和无法核实的书签会保留。
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={cleanupSaving}
+                              onClick={() => void handleExportJson(true)}
+                            >
+                              导出含快照的备份
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              data-testid="native-cleanup-dismiss"
+                              disabled={cleanupSaving}
+                              onClick={() => setCleanupConfirm(null)}
+                            >
+                              取消
+                            </Button>
+                            <Button
+                              size="xs"
+                              data-testid="native-cleanup-confirm"
+                              disabled={cleanupSaving}
+                              onClick={() => void handleSetNativeCleanup(cleanupConfirm)}
+                            >
+                              确认开启
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-4 text-xs sm:grid-cols-2">

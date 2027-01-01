@@ -2,6 +2,7 @@ import { vaultDb as db, ensureDefaultFolders, type NativeTask } from '@/core/db'
 import { importNativeBookmarkRecord } from '@/core/db/repository';
 import { fetchNativeBookmarksPaged, type NativeDiscourseBookmark } from '@/core/discourse/api';
 import { AbortOperationError } from '@/core/discourse/rate-limiter';
+import { matchesCleanupAccount, type NativeCleanupGrant } from './native-cleanup-state';
 
 export function nativeKey(origin: string, user: string) {
   return `${origin.trim().replace(/\/+$/, '')}/u/${encodeURIComponent(user.trim().toLowerCase())}`;
@@ -14,6 +15,8 @@ type Options = PageOptions & {
   read: boolean;
   onProgress: (task: NativeTask) => Promise<void>;
   onAdded: (item: NativeDiscourseBookmark) => void;
+  cleanupGrant?: NativeCleanupGrant;
+  migrationTail?: boolean;
 };
 function create(key: string, phase: NativeTask['phase']): NativeTask {
   return {
@@ -44,7 +47,29 @@ async function writePage(opts: Options, task: NativeTask, items: NativeDiscourse
       source: task.phase === 'delta' ? 'native-sync' : 'native-import',
       aiStatus: 'skipped',
     });
-    if (res.status === 'imported') opts.onAdded(item);
+    if (res.status === 'imported') {
+      opts.onAdded(item);
+      const target = item.cleanupTarget;
+      const grant = opts.cleanupGrant;
+      if (
+        task.cleanupBatch &&
+        grant?.id === task.cleanupBatch.grantId &&
+        res.bookmark?.importedAt !== undefined &&
+        target &&
+        target.createdAt > grant.after &&
+        (await db.nativeCleanupGrant.get('current'))?.id === grant.id
+      ) {
+        await db.nativeCleanupQueue.add({
+          ...target,
+          key: `${grant.id}:${target.nativeId}`,
+          grantId: grant.id,
+          batchId: task.cleanupBatch.id,
+          importedAt: res.bookmark.importedAt,
+          state: 'staged',
+          attempts: 0,
+        });
+      }
+    }
     task[res.status]++;
   }
   task.written++;
@@ -91,7 +116,15 @@ async function collect(task: NativeTask, opts: Options) {
       task.scanned += items.length + meta.skippedNonPostInPage;
       await db.transaction(
         'rw',
-        [db.nativePages, db.nativeTasks, db.bookmarks, db.nativeIgnored, db.folders],
+        [
+          db.nativePages,
+          db.nativeTasks,
+          db.bookmarks,
+          db.nativeIgnored,
+          db.folders,
+          db.nativeCleanupGrant,
+          db.nativeCleanupQueue,
+        ],
         async () => {
           if (staging) {
             await db.nativePages.put({
@@ -106,6 +139,11 @@ async function collect(task: NativeTask, opts: Options) {
               task.phase = 'done';
               if (!task.anchor) task.lastAudit = Date.now();
               task.finishedAt = Date.now();
+              if (task.cleanupBatch)
+                await db.nativeCleanupQueue
+                  .where('batchId')
+                  .equals(task.cleanupBatch.id)
+                  .modify({ state: 'ready' });
             }
           }
           await db.nativeTasks.put(task);
@@ -180,8 +218,17 @@ export async function migrate(opts: Options): Promise<NativeTask> {
     else {
       task = create(`${key}:delta`, 'delta');
       task.lastAudit = prev?.lastAudit;
+      task.migrationTail = opts.migrationTail;
+      task.historyAudit = Boolean(task.lastAudit && Date.now() - task.lastAudit >= 7 * 86400000);
       // 每七天利用既有访问机会进行一次限速全量核对，补齐历史缺口。
       if (task.lastAudit && Date.now() - task.lastAudit < 7 * 86400000) task.anchor = prev?.head;
+      if (
+        !opts.migrationTail &&
+        !task.historyAudit &&
+        matchesCleanupAccount(opts.cleanupGrant, opts.baseOrigin, opts.username)
+      ) {
+        task.cleanupBatch = { grantId: opts.cleanupGrant.id, id: crypto.randomUUID() };
+      }
     }
   }
   if (!task) throw new Error('未找到迁移任务');

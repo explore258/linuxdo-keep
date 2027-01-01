@@ -26,10 +26,12 @@ import {
 } from '@/core/discourse/rate-limiter';
 import type { BackfillSnapshotsResponse, ImportNativeResponse } from '@/core/messaging/protocol';
 import { getSettings, patchSettings } from '@/core/settings/store';
+import { matchesCleanupAccount, resetNativeCleanup } from '@/core/sync/native-cleanup-state';
 import { migrate, nativeKey } from '@/core/sync/native-migration';
 import type { NativeImportProgress } from '@/types';
 import { defaultAiWorker } from './ai-worker';
 import { forumOrigin, resolveForumAccount, snapshotReader } from './forum-account';
+import { confirmNativeCleanupAccount, finishNativeCleanup } from './native-cleanup';
 
 export const NATIVE_IMPORT_PROGRESS_KEY = 'dokeep_native_import_progress_v1';
 
@@ -291,7 +293,6 @@ export async function handleDetectDiscourseUser(baseOrigin: string): Promise<{
       const settings = await getSettings();
       await patchSettings({
         nativeSync: {
-          ...settings.nativeSync,
           baseOrigin,
           username: res.username,
           ...(settings.nativeSync.username.toLowerCase() !== res.username.toLowerCase() ||
@@ -412,6 +413,13 @@ export async function runNativeBookmarkImport(
     res.detectedUsername = username;
     progress.batchUsername = username;
     const full = mode === 'full';
+    const grant = await vaultDb.nativeCleanupGrant.get('current');
+    const matchingGrant = matchesCleanupAccount(grant, baseOrigin, username) ? grant : undefined;
+    if (grant && !matchingGrant) await resetNativeCleanup(vaultDb, grant.id);
+    const cleanupGrant =
+      !full && matchingGrant && (await confirmNativeCleanupAccount(matchingGrant))
+        ? matchingGrant
+        : undefined;
     const added: NativeDiscourseBookmark[] = [];
     const onProgress = async (task: NativeTask) => {
       progress.phase = 'listing';
@@ -436,6 +444,7 @@ export async function runNativeBookmarkImport(
       action: params.action,
       read: params.importAsRead ?? cfg.importAsRead,
       ignored: new Set(cfg.ignoredBookmarkIds),
+      cleanupGrant,
       onProgress,
       onAdded: (item: NativeDiscourseBookmark) => {
         if (!full) added.push(item);
@@ -449,7 +458,6 @@ export async function runNativeBookmarkImport(
     ) {
       await patchSettings({
         nativeSync: {
-          ...cfg,
           username,
           baseOrigin,
           lastSyncedAt: undefined,
@@ -488,6 +496,7 @@ export async function runNativeBookmarkImport(
       const delta = await migrate({
         ...opts,
         mode: 'incremental',
+        migrationTail: true,
         action: undefined,
         categoryMap: await fetchCategoryMap({ baseOrigin, signal, limiter: listLimiter }),
         maxPages: 10,
@@ -511,15 +520,15 @@ export async function runNativeBookmarkImport(
     } else {
       res.summary = `${full ? '全量导入核对' : '增量同步'}完成，新增 ${res.imported} 篇`;
       const latest = (await getSettings()).nativeSync;
-      await patchSettings({
-        nativeSync: {
-          ...latest,
-          username,
-          baseOrigin,
-          lastSyncedAt: Date.now(),
-          lastSyncSummary: res.summary,
-        },
-      });
+      if (latest.baseOrigin === cfg.baseOrigin && latest.username === cfg.username)
+        await patchSettings({
+          nativeSync: {
+            username,
+            baseOrigin,
+            lastSyncedAt: Date.now(),
+            lastSyncSummary: res.summary,
+          },
+        });
     }
     if (!full) {
       const targets = added.slice(
@@ -593,6 +602,29 @@ export async function runNativeBookmarkImport(
         }
         if (progress.snapshotDone) res.summary += `，补抓完整快照 ${progress.snapshotDone} 份`;
       }
+      if (matchingGrant && !cleanupGrant && task.phase === 'done') {
+        res.summary += '；未能核实论坛账号，本轮未清理原站书签';
+      }
+      if (
+        cleanupGrant &&
+        task.phase === 'done' &&
+        !task.migrationTail &&
+        !task.historyAudit &&
+        !signal.aborted
+      ) {
+        await publish('正在复核可取消的原站书签…');
+        const cleanup = await finishNativeCleanup(cleanupGrant, signal);
+        res.cleanup = cleanup;
+        res.summary += `；清理队列中已取消 ${cleanup.cancelled} 条，跳过 ${cleanup.retained} 条，待核实 ${cleanup.pending} 条`;
+        if (cleanup.stopped) res.summary += '，本轮清理已停止';
+        const latest = (await getSettings()).nativeSync;
+        if (
+          latest.baseOrigin === baseOrigin &&
+          latest.username.toLowerCase() === username.toLowerCase()
+        )
+          await patchSettings({ nativeSync: { lastSyncSummary: res.summary } });
+      }
+      if (signal.aborted) throw new AbortOperationError();
       if (params.triggerAi && isLlmConfigured(settings.llm) && added.length) {
         progress.queuedAiCount = await defaultAiWorker.enqueue(
           added
@@ -623,6 +655,27 @@ export async function runNativeBookmarkImport(
         : mode === 'full' && params.action === 'confirm'
           ? '导入或新增核对中断，请按进度继续'
           : '书签检查中断，请重试';
+    if (
+      isCancelled &&
+      mode === 'incremental' &&
+      progress.batchBaseOrigin &&
+      progress.batchUsername
+    ) {
+      const taskKey = `${nativeKey(progress.batchBaseOrigin, progress.batchUsername)}:delta`;
+      await vaultDb.transaction(
+        'rw',
+        [vaultDb.nativeTasks, vaultDb.nativeCleanupQueue],
+        async () => {
+          const task = await vaultDb.nativeTasks.get(taskKey);
+          if (!task?.cleanupBatch) return;
+          await vaultDb.nativeCleanupQueue.where('batchId').equals(task.cleanupBatch.id).delete();
+          await vaultDb.nativeTasks.update(taskKey, { cleanupBatch: undefined });
+        },
+      );
+    }
+    if (res.cleanup) {
+      res.summary += `；原站书签已取消 ${res.cleanup.cancelled} 条，保留 ${res.cleanup.retained} 条，待核实 ${res.cleanup.pending} 条`;
+    }
     return res;
   } finally {
     try {

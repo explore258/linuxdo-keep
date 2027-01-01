@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { nativeCleanupForum } from '@/core/discourse/native-cleanup';
 import { onMessage, sendMessage } from '@/core/messaging/protocol';
 import { isPiggybackDue, PIGGYBACK_LOCK } from '@/core/sync/piggyback';
 import type { NativeBookmarkSyncConfig } from '@/types';
@@ -41,6 +42,22 @@ export function schedulePiggybackSync(): void {
       ? { ...readForumAccount(document), documentSession }
       : { state: 'unknown' },
   );
+  onMessage('readNativeCleanupBaseline', ({ data }) => {
+    if (data.origin !== location.origin || !sameAccount(data.session, data.username))
+      throw new Error('论坛页面或账号已变化');
+    return nativeCleanupForum(location.origin, data.username).baseline();
+  });
+  onMessage('processNativeCleanupCandidate', ({ data }) => {
+    if (data.origin !== location.origin || !sameAccount(data.session, data.username))
+      throw new Error('论坛页面或账号已变化');
+    return nativeCleanupForum(location.origin, data.username).remove(data.target, async () => {
+      if (!sameAccount(data.session, data.username)) return false;
+      const allowed = await sendMessage('authorizeNativeCleanupDispatch', {
+        dispatch: data.dispatch,
+      });
+      return allowed && sameAccount(data.session, data.username);
+    });
+  });
   // 用户手动打开原帖后，仅从已渲染的目标楼层读取，绝不自动导航或发送请求。
   onMessage('readOpenFloor', ({ data }) => {
     if (

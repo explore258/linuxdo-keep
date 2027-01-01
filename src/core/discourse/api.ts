@@ -1,3 +1,4 @@
+import type { NativeCleanupTarget } from '@/core/sync/native-cleanup-state';
 import { readTagNames } from '@/core/tags/normalize';
 import type { AliveStatus } from '@/types';
 import {
@@ -28,9 +29,10 @@ export interface NativeDiscourseBookmark {
   isPrivateMessage?: boolean;
   postCreatedAt?: number;
   createdAt: number;
+  cleanupTarget?: NativeCleanupTarget;
 }
 
-interface RawBookmarkItem {
+export interface RawBookmarkItem {
   id?: number;
   topic_id?: number;
   bookmarkable_id?: number;
@@ -47,8 +49,63 @@ interface RawBookmarkItem {
   archetype?: string;
   user?: { username?: string };
   created_at?: string;
+  reminder_at?: unknown;
+  notes?: unknown;
+  note?: unknown;
+  updated_at?: unknown;
+  deleted?: unknown;
+  hidden?: unknown;
+  reminder_at_ics_start?: unknown;
+  reminder_at_ics_end?: unknown;
   post_created_at?: string;
   topic_created_at?: string;
+}
+
+export function readNativeCleanupTarget(item: RawBookmarkItem): NativeCleanupTarget | undefined {
+  const { id, topic_id, bookmarkable_id, bookmarkable_type, linked_post_number, created_at } = item;
+  if (
+    !positiveId(id) ||
+    !positiveId(topic_id) ||
+    !positiveId(bookmarkable_id) ||
+    (bookmarkable_type !== 'Post' && bookmarkable_type !== 'Topic') ||
+    !positiveId(linked_post_number) ||
+    (bookmarkable_type === 'Topic' && (bookmarkable_id !== topic_id || linked_post_number !== 1)) ||
+    item.pinned !== false ||
+    item.deleted !== false ||
+    item.hidden !== false ||
+    item.archetype !== 'regular' ||
+    (item.name !== null && item.name !== '') ||
+    item.reminder_at !== null ||
+    (item.reminder_at_ics_start !== undefined && item.reminder_at_ics_start !== null) ||
+    (item.reminder_at_ics_end !== undefined && item.reminder_at_ics_end !== null) ||
+    (item.notes !== undefined && item.notes !== null && item.notes !== '') ||
+    (item.note !== undefined && item.note !== null && item.note !== '')
+  )
+    return undefined;
+  const createdAt = readBookmarkTimestamp(created_at);
+  const updatedAt = readBookmarkTimestamp(item.updated_at);
+  if (createdAt === undefined || updatedAt === undefined || updatedAt < createdAt) return undefined;
+  return {
+    nativeId: id,
+    topicId: topic_id,
+    postNumber: linked_post_number,
+    type: bookmarkable_type,
+    targetId: bookmarkable_id,
+    createdAt,
+    updatedAt,
+  };
+}
+
+function readBookmarkTimestamp(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  const iso = value.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/);
+  const stamp = parseIsoTimestamp(value);
+  if (!iso || stamp === undefined) return undefined;
+  if (new Date(stamp).toISOString() === `${iso[1]}.${(iso[2] ?? '').padEnd(3, '0')}Z`) return stamp;
+}
+
+function positiveId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 interface RawBookmarksResponse {
@@ -387,6 +444,7 @@ export async function fetchNativeBookmarksPaged(params: {
         isPrivateMessage: item.archetype === 'private_message',
         postCreatedAt: parseIsoTimestamp(item.post_created_at ?? item.topic_created_at),
         createdAt: parseIsoTimestamp(item.created_at) ?? Date.now(),
+        cleanupTarget: readNativeCleanupTarget(item),
       };
 
       collected.push(parsed);
