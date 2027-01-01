@@ -16,6 +16,7 @@ import type {
   TableCellBlock,
 } from '@/core/discourse/content-model';
 import { sendMessage } from '@/core/messaging/protocol';
+import { READER_LONG_PARAGRAPH_MIN } from '@/types';
 import { cn } from '@/ui/lib/utils';
 
 export interface MarkdownHeading {
@@ -73,6 +74,18 @@ function stripInlineMarkdown(text: string): string {
     .replace(/\[((?:[^[\]\n]|\[[^[\]\n]*\])+)\]\([^)]+\)/g, '$1')
     .replace(/[`*_~]/g, '')
     .trim();
+}
+
+function getParagraphIndentKind(text: string): 'short' | 'long' | undefined {
+  const firstLine = (text.split(/\r?\n/, 1)[0] ?? text).trim();
+  // Preserve existing indentation and skip image-led paragraphs and standalone links.
+  if (/^(?:[ \t\u3000]|\[?!\[)/.test(text)) return undefined;
+  if (/^(?:\[(?:[^[\]\n]|\[[^[\]\n]*\])+\]\([^\s)]+\)|(?:https?:\/\/|www\.)\S+)$/i.test(firstLine))
+    return undefined;
+
+  const visible = stripInlineMarkdown(firstLine).replace(/\s/g, '');
+  if (!/[\p{L}\p{N}]/u.test(visible)) return undefined;
+  return Array.from(visible).length >= READER_LONG_PARAGRAPH_MIN ? 'long' : 'short';
 }
 
 export function buildHeadingId(index: number, idPrefix?: string): string {
@@ -1011,6 +1024,7 @@ function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): React
         key={key}
         id={paraAnchorId}
         data-md-anchor={paraAnchorId ? 'paragraph' : undefined}
+        data-md-indent={paraAnchorId ? getParagraphIndentKind(block.text) : undefined}
         className="whitespace-pre-wrap break-words"
       >
         {renderInline(block.text, inlineOpts)}
@@ -1193,6 +1207,7 @@ function renderStructuredBlocks(blocks: StructuredBlock[], opts: RenderBlocksOpt
             key={key}
             id={paraAnchorId}
             data-md-anchor={paraAnchorId ? 'paragraph' : undefined}
+            data-md-indent={paraAnchorId ? getParagraphIndentKind(block.text) : undefined}
             className="whitespace-pre-wrap break-words"
           >
             {renderInline(block.text, inlineOpts)}

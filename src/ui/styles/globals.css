@@ -253,6 +253,11 @@ body {
 }
 
 /* 阅读器正文排版（由 Aa 偏好 CSS 变量实时驱动，不下载外链字体） */
+[data-reader-indent="all"] .dokeep-prose > p[data-md-indent],
+[data-reader-indent="long"] .dokeep-prose > p[data-md-indent="long"] {
+  text-indent: 2em;
+}
+
 .dokeep-prose-full {
   font-family: var(--reader-font-family, inherit);
   font-size: var(--reader-font-size, 17px);

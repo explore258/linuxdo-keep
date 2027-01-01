@@ -93,6 +93,7 @@ import {
   READER_SIZE_OPTIONS,
   READER_THEME_OPTIONS,
   READER_WIDTH_OPTIONS,
+  ReaderParagraphIndentControl,
   resolveReaderFontFamily,
 } from '@/ui/components/ReaderTypographyMenu';
 import { SnapshotRecovery } from '@/ui/components/SnapshotRecovery';
@@ -1168,6 +1169,7 @@ export function SettingsCenter({
     settings.reader.fontSize === DEFAULT_READER_PREFS.fontSize &&
     settings.reader.lineHeight === DEFAULT_READER_PREFS.lineHeight &&
     settings.reader.paragraphGap === DEFAULT_READER_PREFS.paragraphGap &&
+    settings.reader.paragraphIndent === DEFAULT_READER_PREFS.paragraphIndent &&
     settings.reader.contentWidth === DEFAULT_READER_PREFS.contentWidth &&
     settings.reader.readingTheme === DEFAULT_READER_PREFS.readingTheme &&
     settings.reader.expandAiSummary === DEFAULT_READER_PREFS.expandAiSummary &&
@@ -2012,10 +2014,17 @@ export function SettingsCenter({
                             ))}
                           </div>
                         </div>
+                        <ReaderParagraphIndentControl
+                          value={settings.reader.paragraphIndent}
+                          onChange={(paragraphIndent) =>
+                            handleUpdateReaderPref({ paragraphIndent })
+                          }
+                        />
                       </div>
 
                       {/* 实时排版预览 */}
                       <div
+                        data-reader-indent={settings.reader.paragraphIndent}
                         className={cn(
                           'flex flex-col justify-between rounded-xl border p-3.5 transition-colors',
                           readerPreviewSurfaceClass,
@@ -2024,7 +2033,7 @@ export function SettingsCenter({
                           fontFamily: resolveReaderFontFamily(settings.reader.fontFamily),
                         }}
                       >
-                        <div>
+                        <div className="dokeep-prose">
                           <div className="text-[11px] font-semibold opacity-65">实时排版预览</div>
                           <div
                             className="mt-2 font-semibold"
@@ -2033,15 +2042,17 @@ export function SettingsCenter({
                             离线快照精读样例
                           </div>
                           <p
+                            data-md-indent="long"
                             style={{
                               fontSize: `${settings.reader.fontSize}px`,
                               lineHeight: settings.reader.lineHeight,
                               marginTop: `${settings.reader.paragraphGap}px`,
                             }}
                           >
-                            调整字号、行距与暖纸底色后，收藏库正文区域会同步生效。
+                            阅读长篇快照时，首行缩进可以帮你看清每一段从哪里开始。你可以搭配合适的字号、行距和正文宽度，让多行的说明读起来更从容。这里的排版会随设置即时更新。
                           </p>
                           <p
+                            data-md-indent="short"
                             style={{
                               fontSize: `${settings.reader.fontSize}px`,
                               lineHeight: settings.reader.lineHeight,

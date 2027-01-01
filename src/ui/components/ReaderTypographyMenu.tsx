@@ -2,10 +2,12 @@ import { RotateCcw, X } from 'lucide-react';
 import type { RefObject } from 'react';
 import {
   DEFAULT_READER_PREFS,
+  READER_LONG_PARAGRAPH_MIN,
   type ReaderFontFamily,
   type ReaderFontSize,
   type ReaderLineHeight,
   type ReaderParagraphGap,
+  type ReaderParagraphIndent,
   type ReaderPrefs,
   type ReaderTheme,
   type ReaderWidth,
@@ -13,6 +15,47 @@ import {
 } from '@/types';
 import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
 import { cn } from '@/ui/lib/utils';
+
+const INDENT_OPTIONS: Array<{ value: ReaderParagraphIndent; label: string }> = [
+  { value: 'off', label: '不缩进' },
+  { value: 'long', label: '仅长段' },
+  { value: 'all', label: '所有正文段落' },
+];
+
+export function ReaderParagraphIndentControl({
+  value,
+  onChange,
+}: {
+  value: ReaderParagraphIndent;
+  onChange: (value: ReaderParagraphIndent) => void;
+}) {
+  return (
+    <fieldset>
+      <legend className="mb-1 text-[11px] font-medium text-[var(--text-muted)]">首行缩进</legend>
+      <div className="grid grid-cols-[1fr_1fr_1.5fr] gap-1 rounded-lg bg-[var(--bg-control)] p-1">
+        {INDENT_OPTIONS.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={value === option.value}
+            onClick={() => onChange(option.value)}
+            className={cn(
+              'cursor-pointer rounded-md px-1 py-1.5 text-[12px] font-medium transition-colors',
+              value === option.value
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)]',
+            )}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+        缩进约两个汉字。仅长段适用于原文第一行至少 {READER_LONG_PARAGRAPH_MIN} 个非空白字符的段落。
+      </p>
+    </fieldset>
+  );
+}
 
 export function resolveReaderFontFamily(fontFamily: ReaderFontFamily): string {
   switch (fontFamily) {
@@ -95,6 +138,7 @@ export function ReaderTypographyMenu({
     prefs.fontSize === DEFAULT_READER_PREFS.fontSize &&
     prefs.lineHeight === DEFAULT_READER_PREFS.lineHeight &&
     prefs.paragraphGap === DEFAULT_READER_PREFS.paragraphGap &&
+    prefs.paragraphIndent === DEFAULT_READER_PREFS.paragraphIndent &&
     prefs.contentWidth === DEFAULT_READER_PREFS.contentWidth &&
     prefs.readingTheme === DEFAULT_READER_PREFS.readingTheme;
 
@@ -134,6 +178,7 @@ export function ReaderTypographyMenu({
                   fontSize: DEFAULT_READER_PREFS.fontSize,
                   lineHeight: DEFAULT_READER_PREFS.lineHeight,
                   paragraphGap: DEFAULT_READER_PREFS.paragraphGap,
+                  paragraphIndent: DEFAULT_READER_PREFS.paragraphIndent,
                   contentWidth: DEFAULT_READER_PREFS.contentWidth,
                   readingTheme: DEFAULT_READER_PREFS.readingTheme,
                 })
@@ -243,6 +288,11 @@ export function ReaderTypographyMenu({
             ))}
           </div>
         </div>
+
+        <ReaderParagraphIndentControl
+          value={prefs.paragraphIndent}
+          onChange={(paragraphIndent) => onChange({ paragraphIndent })}
+        />
 
         {/* 正文净宽 */}
         <div>

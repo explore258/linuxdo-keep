@@ -18,6 +18,55 @@ async function setTheme(page: Page, target: 'dark' | 'light') {
   }
 }
 
+test('首行缩进即时切换、跨阅读器保留并可重置', async ({ context, extensionId }) => {
+  const origin = `chrome-extension://${extensionId}`;
+  const page = await context.newPage();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.goto(`${origin}/vault.html`);
+  await expect(page.getByTestId('vault-fullpage')).toBeVisible();
+  await seedStage2SyntheticLibrary(page);
+  await page.reload();
+
+  const long = page.locator('p[data-md-indent="long"]').first();
+  const short = page.getByText('主楼先完成基础环境检查与目录初始化。', { exact: true });
+  await expect(long).toHaveCSS('text-indent', '0px');
+  await page.getByTestId('reader-typography-btn').click();
+  await page.getByRole('button', { name: '仅长段' }).press('Enter');
+  const indent = await long.evaluate(
+    (p) => `${String(2 * parseFloat(getComputedStyle(p).fontSize))}px`,
+  );
+  await expect(long).toHaveCSS('text-indent', indent);
+  await expect(short).toHaveCSS('text-indent', '0px');
+
+  await page.reload();
+  await expect(long).toHaveCSS('text-indent', indent);
+  const side = await context.newPage();
+  await side.setViewportSize({ width: 380, height: 720 });
+  await side.goto(`${origin}/sidepanel.html`);
+  await side.getByTestId('bookmark-card').filter({ hasText: '多楼连读长文' }).first().click();
+  const floors = side.getByTestId('snapshot-viewer-floor-section');
+  await expect(floors).toHaveCount(2);
+  await expect(floors.first().locator('p[data-md-indent="long"]').first()).toHaveCSS(
+    'text-indent',
+    indent,
+  );
+  await expect(floors.last().locator('p[data-md-indent="long"]').first()).toHaveCSS(
+    'text-indent',
+    indent,
+  );
+
+  await page.getByTestId('reader-typography-btn').click();
+  await expect(page.getByRole('button', { name: '仅长段' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.getByRole('button', { name: '所有正文段落' }).click();
+  await expect(short).toHaveCSS('text-indent', indent);
+  await page.getByTestId('reader-typo-reset-btn').click();
+  await expect(long).toHaveCSS('text-indent', '0px');
+  await expect(short).toHaveCSS('text-indent', '0px');
+});
+
 async function seedStage2SyntheticLibrary(page: Page) {
   const filler = (label: string, count: number) =>
     Array.from(

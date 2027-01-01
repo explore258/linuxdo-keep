@@ -423,6 +423,8 @@ export type ReaderFontFamily = 'sans' | 'serif' | 'mono';
 export type ReaderFontSize = 15 | 17 | 19 | 21;
 export type ReaderLineHeight = 1.5 | 1.65 | 1.78 | 2;
 export type ReaderParagraphGap = 6 | 12 | 15 | 19;
+export type ReaderParagraphIndent = 'off' | 'long' | 'all';
+export const READER_LONG_PARAGRAPH_MIN = 60;
 export type ReaderWidth = 580 | 720 | 820 | 860 | 'full';
 export type DayAppTheme = 'light' | 'paper';
 export type NightAppTheme = 'charcoal' | 'classic-dark' | 'warm-night';
@@ -436,6 +438,7 @@ export interface ReaderPrefs {
   fontSize: ReaderFontSize;
   lineHeight: ReaderLineHeight;
   paragraphGap: ReaderParagraphGap;
+  paragraphIndent: ReaderParagraphIndent;
   contentWidth: ReaderWidth;
   readingTheme: ReaderTheme;
   expandAiSummary: boolean;
@@ -558,6 +561,7 @@ export const DEFAULT_READER_PREFS: ReaderPrefs = {
   fontSize: 17,
   lineHeight: 1.65,
   paragraphGap: 15,
+  paragraphIndent: 'off',
   contentWidth: 820,
   readingTheme: 'follow',
   expandAiSummary: true,

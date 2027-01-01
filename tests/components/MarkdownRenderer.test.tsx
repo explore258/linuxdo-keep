@@ -7,6 +7,33 @@ vi.mock('@/core/messaging/protocol', () => ({
   sendMessage: vi.fn().mockResolvedValue({ ok: false, error: 'HTTP 404' }),
 }));
 
+it.each(['markdown', 'structured'])('区分 %s 正文长段、短段和独立链接', (format) => {
+  const long = '段'.repeat(60);
+  const shortLines = ['短行'.repeat(12), '续行'.repeat(24)].join('\n');
+  const standalone = '[独立链接](https://example.com)';
+  const mixed = `[文档](https://example.com)以及${'说明'.repeat(28)}`;
+  const { container } = render(
+    <MarkdownRenderer
+      markdown={[long, shortLines, standalone, mixed, `> ${long}`].join('\n\n')}
+      structuredBlocks={
+        format === 'structured'
+          ? [
+              { type: 'paragraph', text: long },
+              { type: 'paragraph', text: shortLines },
+              { type: 'paragraph', text: standalone },
+              { type: 'paragraph', text: mixed },
+              { type: 'quote', blocks: [{ type: 'paragraph', text: long }] },
+            ]
+          : undefined
+      }
+    />,
+  );
+
+  expect(
+    Array.from(container.querySelectorAll('p'), (p) => p.getAttribute('data-md-indent')),
+  ).toEqual(['long', 'short', null, 'long', null]);
+});
+
 describe('MarkdownRenderer 图片增强渲染与灯箱组件', () => {
   it('正确渲染独立图片与兼容旧版 Lightbox 嵌套图片，支持点击打开与 Esc 关闭灯箱', async () => {
     const user = userEvent.setup();

@@ -96,6 +96,7 @@ describe('SnapshotViewer 侧边栏快照阅读器', () => {
           fontSize: 21,
           lineHeight: 2,
           paragraphGap: 19,
+          paragraphIndent: 'long',
           contentWidth: 820,
           readingTheme: 'paper',
           expandAiSummary: true,

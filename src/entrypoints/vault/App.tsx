@@ -5702,6 +5702,7 @@ export function VaultFullPageApp() {
                 >
                   <article
                     data-testid="reader-article"
+                    data-reader-indent={settings.reader.paragraphIndent}
                     data-reader-width={String(settings.reader.contentWidth)}
                     style={articleStyle}
                     className="mx-auto w-full px-4 py-6 sm:px-8 sm:py-7"

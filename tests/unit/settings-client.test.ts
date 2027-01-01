@@ -92,6 +92,7 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
         fontSize: 19,
         lineHeight: 2,
         paragraphGap: 19,
+        paragraphIndent: 'long',
         contentWidth: 860,
         readingTheme: 'paper',
       },
@@ -102,6 +103,7 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
       fontSize: 19,
       lineHeight: 2,
       paragraphGap: 19,
+      paragraphIndent: 'long',
       contentWidth: 860,
       readingTheme: 'paper',
     });
@@ -109,6 +111,7 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
     const reloaded = await getSettings();
     expect(reloaded.reader.fontSize).toBe(19);
     expect(reloaded.reader.readingTheme).toBe('paper');
+    expect(reloaded.reader.paragraphIndent).toBe('long');
     expect(reloaded.theme).toBe('classic-dark'); // 旧明确 'dark' 保留为经典深色，且与阅读主题独立
     expect(reloaded.llm.apiKey).toBe('sk-legacy-keep');
     expect(reloaded.llm.maxInputChars).toBe(2200);
@@ -119,9 +122,11 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
     const corrupted = mergeSettings({
       reader: {
         fontSize: 999 as unknown as 17,
+        paragraphIndent: 'invalid',
         readingTheme: 'neon' as unknown as 'charcoal',
       } as unknown as typeof DEFAULT_READER_PREFS,
     });
+    expect(corrupted.reader.paragraphIndent).toBe('off');
     expect(corrupted.reader.fontSize).toBe(DEFAULT_READER_PREFS.fontSize);
     expect(corrupted.reader.readingTheme).toBe(DEFAULT_READER_PREFS.readingTheme);
 
@@ -138,7 +143,7 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
         expandAiSummary: false,
         autoShowOutline: false,
         rememberReadingPosition: true,
-      },
+      } as typeof DEFAULT_READER_PREFS,
     });
     expect(legacyDark.reader).toEqual({
       fontFamily: 'serif',
@@ -147,6 +152,7 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
       paragraphGap: 12,
       contentWidth: 720,
       readingTheme: 'classic-dark',
+      paragraphIndent: 'off',
       expandAiSummary: false,
       autoShowOutline: false,
       rememberReadingPosition: true,

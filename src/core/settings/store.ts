@@ -164,6 +164,10 @@ export function normalizeReaderPrefs(partial?: Partial<ReaderPrefs> | null): Rea
     lineHeight: VALID_LINE_HEIGHTS.includes(partial.lineHeight as ReaderLineHeight)
       ? (partial.lineHeight as ReaderLineHeight)
       : DEFAULT_READER_PREFS.lineHeight,
+    paragraphIndent:
+      partial.paragraphIndent === 'long' || partial.paragraphIndent === 'all'
+        ? partial.paragraphIndent
+        : DEFAULT_READER_PREFS.paragraphIndent,
     paragraphGap: VALID_PARA_GAPS.includes(partial.paragraphGap as ReaderParagraphGap)
       ? (partial.paragraphGap as ReaderParagraphGap)
       : DEFAULT_READER_PREFS.paragraphGap,

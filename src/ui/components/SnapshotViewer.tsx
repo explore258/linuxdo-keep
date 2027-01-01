@@ -204,6 +204,7 @@ export function SnapshotViewer({
       data-testid="snapshot-viewer"
       data-reader-theme={resolvedTheme}
       data-reader-theme-pref={readerPrefs?.readingTheme}
+      data-reader-indent={readerPrefs?.paragraphIndent}
       className={cn(
         'dokeep-snapshot-drawer fixed inset-0 z-50 flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]',
         readerThemeClass,

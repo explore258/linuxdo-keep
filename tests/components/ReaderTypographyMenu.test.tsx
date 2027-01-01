@@ -24,6 +24,7 @@ describe('ReaderTypographyMenu', () => {
       ...DEFAULT_READER_PREFS,
       fontSize: 19,
       readingTheme: 'paper',
+      paragraphIndent: 'long',
     };
 
     render(
@@ -54,6 +55,10 @@ describe('ReaderTypographyMenu', () => {
 
     fireEvent.click(screen.getByTestId('reader-gap-19'));
     expect(onChange).toHaveBeenLastCalledWith({ paragraphGap: 19 });
+
+    expect(screen.getByRole('button', { name: '仅长段' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '所有正文段落' }));
+    expect(onChange).toHaveBeenLastCalledWith({ paragraphIndent: 'all' });
 
     fireEvent.click(screen.getByTestId('reader-width-860'));
     expect(onChange).toHaveBeenLastCalledWith({ contentWidth: 860 });
@@ -86,6 +91,7 @@ describe('ReaderTypographyMenu', () => {
       fontSize: DEFAULT_READER_PREFS.fontSize,
       lineHeight: DEFAULT_READER_PREFS.lineHeight,
       paragraphGap: DEFAULT_READER_PREFS.paragraphGap,
+      paragraphIndent: DEFAULT_READER_PREFS.paragraphIndent,
       contentWidth: DEFAULT_READER_PREFS.contentWidth,
       readingTheme: DEFAULT_READER_PREFS.readingTheme,
     });
