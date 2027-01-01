@@ -7,17 +7,20 @@ const TOAST_ID = 'dokeep-toast';
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
+// Discourse applies its own foreground and focus styles to buttons in the post action bar.
 const SAVE_BUTTON_CSS =
   'button.dokeep-save-btn[data-dokeep-save-btn]{' +
   'color-scheme:var(--scheme-type,light dark);' +
-  '--dokeep-save-bg:light-dark(#f2f4f0,#313633);' +
-  '--dokeep-save-hover:light-dark(#e6ece5,#3c4740);' +
-  '--dokeep-save-active:light-dark(#dce6dc,#44544a);' +
+  '--dokeep-save-bg:light-dark(#eaf0e9,#363e38);' +
+  '--dokeep-save-hover:light-dark(#dfe9df,#445247);' +
+  '--dokeep-save-active:light-dark(#d3e2d5,#4c5c51);' +
+  '--dokeep-save-fg:light-dark(#253d32,#ecf6ef);--dokeep-save-edge:light-dark(#ccd8cd,#566458);' +
+  '--d-post-control-background--hover:var(--dokeep-save-hover);' +
   '--dokeep-save-focus:light-dark(#197653,#9bd9b1);' +
   'display:inline-flex;align-items:center;justify-content:center;gap:7px;flex:none;' +
   'box-sizing:border-box;width:86px;height:36px;padding:0 10px;margin-inline-start:6px;' +
-  'border:0;border-radius:7px;box-shadow:none;background:var(--dokeep-save-bg);' +
-  'color:light-dark(#35463c,#dce9df);font-family:inherit;font-size:13px;font-weight:650;' +
+  'border:0;border-radius:7px;box-shadow:inset 0 0 0 1px var(--dokeep-save-edge);background:var(--dokeep-save-bg);' +
+  'color:var(--dokeep-save-fg)!important;font-family:inherit;font-size:13px;font-weight:650;' +
   'line-height:1;cursor:pointer;white-space:nowrap;vertical-align:middle;transition:background-color 130ms ease-out}' +
   ':is(html.dark-theme,body.dark-theme,:root[data-color-scheme="dark"]) button.dokeep-save-btn[data-dokeep-save-btn]{color-scheme:dark}' +
   ':root[data-color-scheme="light"] button.dokeep-save-btn[data-dokeep-save-btn]{color-scheme:light}' +
@@ -26,13 +29,14 @@ const SAVE_BUTTON_CSS =
   'clip-path:polygon(evenodd,0 0,100% 0,100% 100%,50% 74%,0 100%,0 0,12% 10%,12% 80%,50% 62%,88% 80%,88% 10%,12% 10%)}' +
   'button.dokeep-save-btn[data-dokeep-save-btn][data-saved="true"]{' +
   '--dokeep-save-bg:light-dark(#e4f2e9,#263e32);--dokeep-save-hover:light-dark(#d4eadc,#304e3e);' +
-  '--dokeep-save-active:light-dark(#c9e3d2,#375743);color:light-dark(#19583e,#a5dfbd)}' +
+  '--dokeep-save-active:light-dark(#c9e3d2,#375743);' +
+  '--dokeep-save-fg:light-dark(#144d36,#b6e9cb);--dokeep-save-edge:light-dark(#bed9c9,#426451)}' +
   'button.dokeep-save-btn[data-dokeep-save-btn][data-saved="true"]::before{clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%)}' +
   'button.dokeep-save-btn[data-dokeep-save-btn]:hover:enabled{background:var(--dokeep-save-hover)}' +
-  'button.dokeep-save-btn[data-dokeep-save-btn]:active:enabled{background:var(--dokeep-save-active)}' +
-  'button.dokeep-save-btn[data-dokeep-save-btn]:focus-visible{outline:2px solid var(--dokeep-save-focus);outline-offset:3px}' +
+  'button.dokeep-save-btn[data-dokeep-save-btn]:active:enabled{--d-post-control-background--hover:var(--dokeep-save-active);background:var(--dokeep-save-active)}' +
+  'button.dokeep-save-btn[data-dokeep-save-btn]:focus-visible{outline:2px solid var(--dokeep-save-focus)!important;outline-offset:3px}' +
   'button.dokeep-save-btn[data-dokeep-save-btn]:disabled{opacity:.55;cursor:wait}' +
-  '@media(forced-colors:active){button.dokeep-save-btn[data-dokeep-save-btn]{border:1px solid ButtonText}' +
+  '@media(forced-colors:active){button.dokeep-save-btn[data-dokeep-save-btn]{--dokeep-save-fg:ButtonText;border:1px solid ButtonText}' +
   'button.dokeep-save-btn[data-dokeep-save-btn]::before{background:ButtonText;forced-color-adjust:none}}';
 
 const INJECTED_CSS =

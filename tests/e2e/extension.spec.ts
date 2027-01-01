@@ -31,19 +31,36 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(post2Btn).toHaveAccessibleName('收藏第 2 楼到 DoKeep');
     await expect(post2Btn).toHaveAttribute('aria-pressed', 'false');
 
+    // Match Discourse's action-button cascade, including its desktop focus styles.
+    await topicPage.addStyleTag({
+      content: [
+        ':root { --d-post-control-text-color: #b7b7b7; }',
+        'nav.post-controls .actions button { color: var(--d-post-control-text-color); }',
+        '.discourse-no-touch nav.post-controls .actions button:focus-visible { outline: none; }',
+      ].join(' '),
+    });
+    await topicPage.locator('html').evaluate((root) => root.classList.add('discourse-no-touch'));
     await topicPage.emulateMedia({ colorScheme: 'dark' });
     await topicPage
       .locator('html')
       .evaluate((root) => root.style.setProperty('--scheme-type', 'light'));
-    await expect(post1Btn).toHaveCSS('background-color', 'rgb(242, 244, 240)');
+    await expect(post1Btn).toHaveCSS('color', 'rgb(37, 61, 50)');
+    await expect(post1Btn).toHaveCSS('background-color', 'rgb(234, 240, 233)');
     await expect(post1Btn).toHaveCSS('width', '86px');
     await expect(post1Btn).toHaveCSS('height', '36px');
     await topicPage.emulateMedia({ colorScheme: 'light' });
     await topicPage
       .locator('html')
       .evaluate((root) => root.style.setProperty('--scheme-type', 'dark'));
-    await expect(post1Btn).toHaveCSS('background-color', 'rgb(49, 54, 51)');
-    await expect(post1Btn).toHaveCSS('color', 'rgb(220, 233, 223)');
+    await expect(post1Btn).toHaveCSS('background-color', 'rgb(54, 62, 56)');
+    await expect(post1Btn).toHaveCSS('color', 'rgb(236, 246, 239)');
+    await expect
+      .poll(() =>
+        post1Btn.evaluate((button) => getComputedStyle(button, '::before').backgroundColor),
+      )
+      .toBe('rgb(236, 246, 239)');
+    await post1Btn.focus();
+    await expect(post1Btn).toHaveCSS('outline-width', '2px');
 
     // 确认按钮幂等不重复注入
     await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveCount(1);
@@ -67,7 +84,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(post2Btn).toHaveAttribute('aria-pressed', 'true');
     await expect(post2Btn).toHaveText('已收藏');
     await expect(post2Btn).toHaveCSS('width', '86px');
-    await expect(post2Btn).toHaveCSS('color', 'rgb(165, 223, 189)');
+    await expect(post2Btn).toHaveCSS('color', 'rgb(182, 233, 203)');
 
     // 模拟无限滚动动态追加 #3 楼
     await topicPage.evaluate(() => {
