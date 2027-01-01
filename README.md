@@ -1,99 +1,117 @@
-<p align="center"><img src="./docs/cover.svg" width="100%" alt="DoKeep · Linux.do 收藏与精读"></p>
+# DoKeep
+
+**面向 [LINUX DO](https://linux.do/) 的本地优先收藏与离线阅读扩展。**
+
+DoKeep 可单独收藏主楼或回复，将正文保存为本地 Markdown 快照。同一主题下的收藏可合并阅读，也可逐楼批注和更新。即使原帖后来无法访问，已保存的正文仍可离线查阅。
+
+**手机上用论坛书签收藏，电脑上用 DoKeep 接着读。** 首次批量导入历史书签后，可通过[原站书签增量同步](#原站书签增量同步)手动或自动获取新增内容，无需在电脑上逐条重新收藏。
+
+[下载最新正式版](https://github.com/explore258/linuxdo-keep/releases/latest) · [安装与升级](#安装与升级) · [使用手册](./USER_GUIDE.md) · [更新日志](./CHANGELOG.md) · [反馈问题](https://github.com/explore258/linuxdo-keep/issues)
 
 <p align="center">
   <a href="https://github.com/explore258/linuxdo-keep/releases/latest"><img src="https://img.shields.io/github/v/release/explore258/linuxdo-keep?label=Release&color=0d9488&style=flat-square" alt="最新版本"></a>
   <a href="https://github.com/explore258/linuxdo-keep/actions/workflows/ci.yml"><img src="https://github.com/explore258/linuxdo-keep/actions/workflows/ci.yml/badge.svg" alt="持续集成"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="MIT 许可"></a>
 </p>
-<p align="center">
-  <strong><a href="https://github.com/explore258/linuxdo-keep/releases/latest">下载扩展</a></strong>
-  &nbsp; · &nbsp; <a href="#安装与升级">安装与升级</a>
-  &nbsp; · &nbsp; <a href="./USER_GUIDE.md">使用手册</a>
-  &nbsp; · &nbsp; <a href="./CHANGELOG.md">更新日志</a>
-  &nbsp; · &nbsp; <a href="https://github.com/explore258/linuxdo-keep/issues">反馈问题</a>
-</p>
 
-**DoKeep 是为 Linux.do 设计的本地收藏与阅读扩展。** 教程在主楼，修正命令在第 14 楼，实测结果在第 32 楼？分别收藏这三楼，就能在同一篇里连读。正文快照保存在浏览器里，断网也能查到当时的答案。
+![DoKeep 收藏库，左侧为分类与标签，中间为按主题合并的收藏列表，右侧为正文和楼层目录](./docs/screenshots/reader-v17.png)
 
-![DoKeep 独立阅读库，左侧按分类筛选，中间检索收藏，右侧阅读正文并通过大纲跳转](./docs/screenshots/reader-v15.png)
+*DoKeep 1.7 收藏库，使用示例数据。主楼、第 14 楼和第 32 楼分别保存，通过楼层目录直接跳转。*
 
-<p align="center"><sub>独立阅读库 · 示例数据 · 宽屏可固定文章大纲，按 F 进入专注阅读</sub></p>
+## 核心功能
 
-## 一条回复，也能单独收藏
+### 原站书签增量同步
 
-| 保存与查找 | 阅读与整理 |
-| :--- | :--- |
-| **按楼保存** · 在主楼或回复下点「☆ 收藏」，把这一楼存为 Markdown 快照。 | **同帖连读** · 切换楼层、逐楼星标和批注，按需复制 Markdown。 |
-| **全文查找** · 记得作者、标签或批注就能搜。只记得一句命令时，开启「全文」检索快照。 | **自定义排版** · 调整字体、字号、行距和正文宽度，在夜间、暖纸与浅色主题间切换。 |
-| **带回原站书签** · 先核对导入数量，再分批补抓正文。手机上新加的书签也能单向同步到电脑。 | **可选 AI 整理** · 生成摘要、分类和标签。按置信度筛选，逐篇修改或批量采纳。 |
+原站同步从 LINUX DO **单向读取**书签，不会将本地操作写回论坛。手机端只需使用论坛自带的书签功能，无需安装 DoKeep。
 
-**无需配置模型即可收藏、搜索和离线阅读。** 想先迁移原站书签？直接看[首次迁移](./USER_GUIDE.md#首次迁移)。换设备前请看[数据与隐私](#数据与隐私)。
-
-## 安装与升级
-
-从 [GitHub Releases](https://github.com/explore258/linuxdo-keep/releases/latest) 的 **Assets** 下载浏览器对应的压缩包，跳过自动生成的 Source code。
-
-| 浏览器 | 下载文件 | 加载方法 |
-| --- | --- | --- |
-| Chrome / Edge | `linuxdo-keep-*-chrome.zip` | 解压到固定目录。在 `chrome://extensions/` 或 `edge://extensions/` 开启开发者模式，选择「加载已解压的扩展程序」，选中含 `manifest.json` 的目录。 |
-| Firefox | `linuxdo-keep-*-firefox.zip` | 解压后打开 `about:debugging#/runtime/this-firefox`，点击「临时载入附加组件」，选择 `manifest.json`。此方式仅供临时体验。 |
-
-**升级前建议备份。** 在「数据与备份」（旧版为「同步与空间」）中选择「导出 JSON（含压缩快照）」。Chrome / Edge 用户可将新版覆盖到原目录，再到扩展管理页点击刷新。请保留原扩展，避免卸载时丢失本地数据。
-
-## 从收藏到精读
-
-<table>
-<tr>
-<td width="63%" valign="top">
-<h3>01　收藏有用的那一楼</h3>
-<p>在帖子操作栏点「☆ 收藏」。主楼和回复各自保存，之后可以只保留需要的几楼。</p>
-<img src="./docs/screenshots/inpage.png" width="100%" alt="Linux.do 帖子操作栏中的收藏入口">
-<h3>02　在侧边栏快速找回</h3>
-<p>按 <kbd>Alt</kbd> + <kbd>K</kbd>，输入标题、作者或标签。点「快照」就能查看已保存的正文，无需离开当前网页。</p>
-<h3>03　打开独立阅读库</h3>
-<p>按 <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd>，按帖合并收藏。在大纲中跳到某一节，或点楼层号直达一条回复。</p>
-</td>
-<td width="37%" valign="top"><img src="./docs/screenshots/quick-find.png" width="100%" alt="侧边栏搜索和按帖合并"></td>
-</tr>
-</table>
-
-## AI 建议，逐篇看清再采纳
-
-打开收藏库的 **AI 待审核**，左边看队列，右边对照当前分类、标签、摘要和正文。可以直接改建议，点 **采纳并下一条** 继续审核。预览不会将帖子标为已读。
-
-![AI 待审核界面，置信度筛选位于列表上方，采纳并下一条紧邻列表](./docs/screenshots/review-v15.png)
-
-- **先看拿不准的**　点「<80%」集中检查低分建议。没有置信度的旧建议可在「全部」中找到。
-- **批量整理高分项**　点「≥90%」后核对命中数量，或多选其中几条。只想沿用原目录时，选择「仅采纳已有分类」。
-- **接着读**　从阅读中进入审核后，点「返回上次阅读」回到原来的段落。
+1. **首次导入**　在电脑上登录同一论坛账号，点击收藏库左下角的「首次导入」。扫描后先核对数量，再确认写入。历史书签默认标为已读。
+2. **日常同步**　点击「同步」即可检查新增书签。也可在「管理与设置 → 原站同步」开启自动同步，间隔到期后，下次访问论坛时触发。新增书签标为未读，方便集中查阅。
+3. **补抓与整理**　可分别设置是否为新增书签补抓正文、是否提交 AI 审核，并限制每轮处理数量。导入后可按来源区分插件收藏、历史导入与增量同步，也可按导入时间排序。
 
 <details>
-<summary><strong>阅读快捷键与排版预览</strong></summary>
+<summary>同步频率、断点与重复收藏的处理方式</summary>
 
-| 按键 | 操作 |
-| --- | --- |
-| <kbd>J</kbd> / <kbd>K</kbd> | 下一篇 / 上一篇 |
-| <kbd>F</kbd> / <kbd>Esc</kbd> | 进入 / 退出专注阅读 |
-| <kbd>S</kbd> / <kbd>R</kbd> | 星标 / 已读状态 |
-| <kbd>O</kbd> | 打开原帖 |
+- 自动同步默认关闭。开启后默认间隔为 24 小时，也可选 6 或 12 小时。手动同步每轮最多检查 10 页，自动同步最多 3 页。
+- 未完成的检查会保留进度。距上次历史核对满 7 天后，下一次同步会分批复查历史书签，补齐遗漏。
+- 同一主题的同一楼层只保留一条记录。重复同步保留本地分类、标签、星标和已读状态，论坛备注只填入空白批注。
+- 在论坛取消书签不会删除本地副本。已在本地永久删除的原站导入记录默认跳过，可重置忽略名单后重新扫描。
 
-![阅读与收藏设置，可实时预览暖纸主题与排版](./docs/screenshots/typography-v15.png)
+详见[首次迁移](./USER_GUIDE.md#首次迁移)与[日常同步与核对](./USER_GUIDE.md#日常同步与核对)。
 
 </details>
 
+### 按楼收藏与离线阅读
+
+一篇教程的安装步骤可能在主楼，修正命令在第 14 楼，兼容性说明在第 32 楼。分别点击这三处的「收藏」，就能在收藏库中按楼层顺序连续阅读。也可以只收藏其中一条回复。
+
+- **侧边栏**　浏览网页时即可搜索收藏、展开快照、查看批注，无需切换页面。
+- **独立阅读器**　通过文章大纲定位章节，通过楼层目录定位回复。支持专注阅读、代码复制和 Markdown 复制。同一次使用中切换文章后，可回到上次阅读的位置。
+- **阅读偏好**　白天与夜间可分别设置主题。字体、字号、行距、正文宽度和首行缩进可调，侧边栏与独立阅读器共用排版偏好。
+
+### 检索与整理
+
+- **本地搜索**　可按标题、作者、摘要、标签和个人批注查找。开启全文检索后，还可用一条命令或一段原文查找已保存的快照。
+- **分类与标签**　可为分类设置图标、调整顺序或合并分类。支持将论坛标签转为个人标签、合并重复标签和清理低频标签。
+- **批量操作**　多选收藏后可移动分类、增删标签、调整星标和已读状态、导出或打开原帖。误删后可撤销，也可从回收站恢复。回收站支持按周期自动清理。
+
+### 本地规则与 AI 辅助整理
+
+- **本地规则**　按论坛板块或标题正则表达式匹配，自动归类并添加标签。规则命中后可跳过模型调用。
+- **AI 建议**　配置模型后，可生成摘要、提取外链并推荐分类和标签。在「待审核」中对照正文修改建议，按置信度筛选，逐条或批量采纳。
+
+### 快照更新与维护
+
+原帖修改后，可对指定楼层执行「更新快照」，先查看新旧正文差异，再决定是否采用。采用后可在本机恢复上一版。原帖已删除、访问权限不足或请求失败时，保留已有快照。
+
+对于大量历史收藏，可分批补抓缺失正文，也可通过失效巡检检查原帖的访问状态。批量快照维护支持暂停和断点续作。可在「数据与备份」查看存储占用，按需清空离线快照并保留收藏记录。
+
+## 安装与升级
+
+从 [GitHub Releases](https://github.com/explore258/linuxdo-keep/releases/latest) 的 **Assets** 下载对应的扩展包。页面中的 Source code 为项目源码。
+
+| 浏览器 | 扩展包 | 安装方式 |
+| --- | --- | --- |
+| Chrome / Edge | `linuxdo-keep-*-chrome.zip` | 解压到固定目录。打开 `chrome://extensions/` 或 `edge://extensions/`，开启开发者模式，选择「加载已解压的扩展程序」，选中含 `manifest.json` 的目录。 |
+| Firefox | `linuxdo-keep-*-firefox.zip` | 解压后打开 `about:debugging#/runtime/this-firefox`，选择「临时载入附加组件」并打开 `manifest.json`。此方式仅供临时体验。 |
+
+**升级前请先备份。** 在「管理与设置 → 数据与备份」中选择「导出 JSON（含压缩快照）」。Chrome / Edge 用户将新版解压到原目录并覆盖旧文件，然后在扩展管理页刷新。请保留原扩展，卸载可能导致本地数据丢失。
+
+### 首次使用
+
+1. 打开 LINUX DO 主题，在主楼或回复下方点击带书签图标的「收藏」。
+2. 按 **Alt + K** 打开侧边栏，找到刚保存的楼层，打开快照确认正文已保存。
+3. 按 **Alt + Shift + V** 打开独立收藏库，选择「按帖」合并阅读。已有论坛书签的用户可点击左下角的「首次导入」，核对数量后再导入。
+
+<details>
+<summary>阅读快捷键</summary>
+
+| 按键 | 操作 |
+| --- | --- |
+| `J` / `K` | 下一篇 / 上一篇 |
+| `F` / `Esc` | 进入 / 退出专注阅读 |
+| `S` / `R` | 切换星标 / 已读状态 |
+| `O` | 打开原帖 |
+
+</details>
+
+## 同步与备份
+
+**换设备时，如需保留离线正文，请导出含压缩快照的 JSON。**
+
+| 用途 | 方式 | 数据范围 |
+| --- | --- | --- |
+| 同步论坛书签 | [原站增量同步](#原站书签增量同步) | 从论坛单向导入书签，可按需补抓正文。 |
+| 多端整理收藏 | WebDAV / GitHub Gist | 支持双向合并、仅推送或仅拉取。双向同步按字段合并分类、标签、批注和阅读状态等信息，保留冲突记录，不上传正文快照。 |
+| 备份与恢复 | JSON | 轻量版保存元数据，含压缩快照版同时保存已有正文。可在另一台设备上导入并合并。 |
+| 在其他工具中使用 | Markdown / CSV | 导出适用于 Obsidian 的 Markdown，或用电子表格处理 CSV 收藏清单。 |
+
 ## 数据与隐私
 
-在「设置中心 → 数据与备份」导出含压缩快照的 JSON，可把正文一起带到新设备。也可导出 Obsidian Markdown 或 CSV。
+收藏和快照默认存储在当前浏览器配置文件的 IndexedDB 中。DoKeep 没有自建云服务。**收藏、检索和离线阅读无需配置 AI 模型或第三方存储。**
 
-**收藏默认保存在当前浏览器的 IndexedDB 中。** DoKeep 没有自建云服务。你可以分别决定是否启用模型、论坛书签同步和第三方存储。
-
-| 功能 | 数据去向与范围 |
-| --- | --- |
-| 离线快照 | 已成功保存的 Markdown 正文可离线阅读。图片仍需联网，原图失效后可能无法显示。 |
-| 论坛书签 | 从 Linux.do 单向读取。原站摘录用于预览和搜索。收藏库左栏「同步与任务」可手动同步、补抓正文和分批提交 AI 整理。 |
-| AI 整理 | 配置后，请求发送到所选模型。普通模式可能包含正文、分类说明和标签。隐私板块、已识别的私信和未知板块默认仅发送标题与论坛原标签，也可选择完全跳过或改走本地模型。 |
-| WebDAV / GitHub Gist | 同步收藏元数据，包括分类、摘要和个人批注。**云同步不上传正文快照**，迁移正文请用含快照的 JSON。 |
-| JSON 备份 | 清空模型 API Key、WebDAV 密码和 Gist Token。文件仍可能包含个人批注、私信标题及所选正文，请妥善保管。 |
+- **离线范围**　导入论坛书签后，需成功补抓正文才能离线阅读全文。图片通常需要联网加载，原图失效后可能无法显示。
+- **模型请求**　启用 AI 整理后，所选模型可能收到正文、分类说明和标签。对命中隐私保护规则的内容，默认仅发送标题与论坛原标签，也可选择跳过或仅使用本机 Ollama。
+- **备份文件**　导出 JSON 时会清空模型 API Key、WebDAV 密码和 Gist Token。文件仍可能包含私信标题、个人批注和正文，请妥善保管。
 
 <details>
 <summary><strong>扩展为什么需要这些权限？</strong></summary>
@@ -110,7 +128,7 @@
 
 ## 从源码构建
 
-使用 Node.js 24 和项目指定的 pnpm 版本。以下命令适用于 PowerShell。
+使用 Node.js 24 和 `package.json` 指定的 pnpm 版本。以下命令适用于 PowerShell。
 
 ```powershell
 git clone https://github.com/explore258/linuxdo-keep.git
@@ -137,12 +155,12 @@ pnpm zip                  # Chrome / Edge 压缩包
 pnpm zip:firefox          # Firefox 压缩包
 ```
 
-更多复测方法见 [多楼层、AI 队列与收藏库性能验收](./docs/acceptance.md)。
-
-接手开发可先读[项目交接](./docs/handoff.md)，再按任务选择[修复、功能、界面或发布工作流](./docs/workflows/README.md)。
+更多测试说明见[专项验收](./docs/acceptance.md)。
 
 </details>
 
----
+## 许可与反馈
 
-DoKeep 由社区独立开发，与 LINUX DO 官方无隶属或授权关系。请遵守社区规则，合理使用导入与巡检功能。项目采用 [MIT 许可](./LICENSE)，欢迎提交 [Issue](https://github.com/explore258/linuxdo-keep/issues) 或 Pull Request。
+DoKeep 是独立开发的社区项目，与 LINUX DO 官方无隶属关系。请遵守社区规则，仅保存有权访问的内容。
+
+项目采用 [MIT 许可](./LICENSE)。欢迎通过 [Issues](https://github.com/explore258/linuxdo-keep/issues) 报告问题或提出建议。提交截图或日志前，请移除个人信息和访问凭据。
