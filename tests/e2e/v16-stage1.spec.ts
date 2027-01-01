@@ -180,18 +180,19 @@ test.describe('v1.6.0 阶段 1 验收（A01–A03 及复核修复项）', () => 
       );
       const readCard = allCards.find((el) => el.dataset.readStatus === 'read')!;
       const unreadCard = allCards.find((el) => el.dataset.readStatus === 'unread')!;
-      const readTitle = readCard.querySelector('a')!;
-      const unreadTitle = unreadCard.querySelector('a')!;
+      const readTitle = readCard.querySelector('.dokeep-card-title')!;
+      const unreadTitle = unreadCard.querySelector('.dokeep-card-title')!;
       const readSummary = readCard.querySelector('p')!;
       const readBtn = readCard.querySelector<HTMLElement>('[data-testid="card-read-toggle-btn"]')!;
       const strip = document.querySelector<HTMLElement>('[data-testid="sidepanel-folder-strip"]')!;
       return {
         readOpacity: getComputedStyle(readCard).opacity,
         readBg: getComputedStyle(readCard).backgroundColor,
+        canvasBg: getComputedStyle(readCard.closest('main')!.parentElement!).backgroundColor,
         readTitleColor: getComputedStyle(readTitle).color,
         unreadTitleColor: getComputedStyle(unreadTitle).color,
         readSummaryColor: getComputedStyle(readSummary).color,
-        readBtnOpacity: getComputedStyle(readBtn).opacity,
+        readActionsOpacity: getComputedStyle(readBtn.parentElement!).opacity,
         stripScrollable: strip.scrollWidth > strip.clientWidth,
         docOverflow: document.documentElement.scrollWidth - window.innerWidth,
         hasUnreadDot: Boolean(unreadCard.querySelector('[data-testid="card-unread-dot"]')),
@@ -199,18 +200,18 @@ test.describe('v1.6.0 阶段 1 验收（A01–A03 及复核修复项）', () => 
     });
 
     expect(visual.readOpacity).toBe('1');
-    expect(visual.readBg).toBe('rgb(34, 37, 39)'); // #222527
+    expect(visual.readBg).toBe('rgba(0, 0, 0, 0)');
     expect(visual.readTitleColor).toBe(visual.unreadTitleColor);
     expect(visual.readTitleColor).toBe('rgb(238, 240, 238)'); // #eef0ee
-    expect(visual.readBtnOpacity).toBe('1');
+    expect(visual.readActionsOpacity).toBe('0');
     expect(visual.hasUnreadDot).toBe(true);
     expect(visual.stripScrollable).toBe(true);
     expect(visual.docOverflow).toBeLessThanOrEqual(1);
-    expect(contrastRatio(visual.readTitleColor, visual.readBg)).toBeGreaterThanOrEqual(7);
-    expect(contrastRatio(visual.readSummaryColor, visual.readBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(visual.readTitleColor, visual.canvasBg)).toBeGreaterThanOrEqual(7);
+    expect(contrastRatio(visual.readSummaryColor, visual.canvasBg)).toBeGreaterThanOrEqual(4.5);
 
     // 验证侧栏 SnapshotViewer 实际消费共享阅读偏好（等待异步快照正文渲染完成，不用固定 sleep）
-    await cards.first().getByLabel('查看离线快照').click();
+    await cards.first().getByTitle('查看离线快照').click();
     const viewer = page.getByTestId('snapshot-viewer');
     await expect(viewer).toBeVisible();
     await expect(viewer).toHaveAttribute('data-reader-theme', 'paper');

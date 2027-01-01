@@ -161,7 +161,7 @@ test('体验升级：五套全局主题协调、1920/2560 铺满、直达更新 
       const cs = getComputedStyle(el);
       return { fontSize: cs.fontSize, fontWeight: cs.fontWeight, fontFamily: cs.fontFamily };
     });
-    expect(titleStyle.fontSize).toBe('17px');
+    expect(titleStyle.fontSize).toBe('11px');
     expect(titleStyle.fontWeight).toBe('600');
     expect(titleStyle.fontFamily.toLowerCase()).not.toContain('mono');
 

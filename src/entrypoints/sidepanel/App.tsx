@@ -1,7 +1,6 @@
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
-  Command as CommandIcon,
   FileSearch,
   FolderPlus,
   Layers,
@@ -37,7 +36,7 @@ import {
 import type { BookmarkRecord, BookmarkSortBy } from '@/types';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
-import { Badge, Button, FolderIcon, Input } from '@/ui/components/ui/primitives';
+import { Button, FolderIcon, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { VirtualBookmarkList } from '@/ui/components/VirtualBookmarkList';
 import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
@@ -286,6 +285,12 @@ export function SidePanelApp() {
     setSelectedFolderId(created.id);
   };
 
+  const setStatusFilter = (status: 'all' | 'unread' | 'starred' | 'review') => {
+    setReadFilter(status === 'unread' ? 'unread' : 'all');
+    setStarredOnly(status === 'starred');
+    setAiFilter(status === 'review' ? 'review' : 'all');
+  };
+
   const handleBatchClassifyInbox = async () => {
     const targets = await vaultDb.bookmarks
       .filter(
@@ -311,70 +316,17 @@ export function SidePanelApp() {
 
   return (
     <div className="flex h-screen flex-col overflow-x-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* 顶栏 */}
-      <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <VaultLogo className="h-6 w-6 shrink-0" />
-          <span className="truncate text-sm font-semibold tracking-tight">DoKeep</span>
-          <Badge tone="neutral">{stats.bookmarkCount}</Badge>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            variant="outline"
-            size="xs"
-            aria-label="在独立大屏页面打开"
-            title="在独立标签页大屏精读 (Alt+Shift+V)"
-            onClick={() =>
-              void sendMessage('openFullPage', starredOnly ? { view: 'starred' } : undefined)
-            }
-          >
-            <Maximize2 className="h-3 w-3" />
-            大屏
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
+      <header className="space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-2">
+        <div className="flex items-center gap-1" data-testid="sidepanel-search-row">
+          <button
+            type="button"
             aria-label="全局命令搜索"
-            title="全局命令搜索 (Alt+K)"
+            className="shrink-0 rounded-md hover:bg-[var(--bg-control-hover)]"
+            title={`DoKeep · ${bookmarks.length} 条收藏`}
             onClick={() => setCommandOpen(true)}
           >
-            <CommandIcon className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            aria-label={themeToggleInfo.label}
-            title={themeToggleInfo.label}
-            onClick={() => void toggleTheme()}
-          >
-            {themeToggleInfo.isDark ? (
-              <Sun className="h-3.5 w-3.5" />
-            ) : (
-              <Moon className="h-3.5 w-3.5" />
-            )}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="打开设置与审核台"
-            title="在独立页面弹窗打开设置、批量审核与同步"
-            className="relative h-7 w-7"
-            onClick={openFullPageSettings}
-          >
-            <Settings className="h-3.5 w-3.5" />
-            {stats.reviewAiCount > 0 && (
-              <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-amber-500" />
-            )}
-          </Button>
-        </div>
-      </header>
-
-      {/* 搜索与快捷筛选区 */}
-      <div className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2.5">
-        <div className="flex items-center gap-1.5">
+            <VaultLogo className="h-7 w-7" />
+          </button>
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
             <Input
@@ -388,30 +340,75 @@ export function SidePanelApp() {
                   e.currentTarget.blur();
                 }
               }}
-              placeholder="搜标题、AI 摘要、标签、作者…"
-              className="pl-8 pr-7"
+              placeholder="搜索收藏"
+              className="h-8 pl-8 pr-12"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label="清空搜索"
                 onClick={() => setSearchQuery('')}
-                className="absolute top-2 right-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="absolute top-2 right-8 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             )}
+            <button
+              type="button"
+              aria-label="全文检索"
+              aria-pressed={fullTextSearch}
+              title="开启后按需解压离线快照参与全文检索"
+              onClick={() => setFullTextSearch(!fullTextSearch)}
+              className={cn(
+                'absolute top-1 right-1 grid size-6 place-items-center rounded hover:bg-[var(--bg-control-hover)]',
+                fullTextSearch ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)]',
+              )}
+            >
+              <FileSearch className="size-3.5" />
+            </button>
           </div>
-          <Button
-            variant={fullTextSearch ? 'primary' : 'outline'}
-            size="sm"
-            aria-pressed={fullTextSearch}
-            title="开启后按需解压离线快照参与全文检索"
-            onClick={() => setFullTextSearch(!fullTextSearch)}
-          >
-            <FileSearch className="h-3.5 w-3.5" />
-            全文
-          </Button>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              variant="outline"
+              size="xs"
+              className="whitespace-nowrap"
+              aria-label="在独立大屏页面打开"
+              title="在独立标签页大屏精读 (Alt+Shift+V)"
+              onClick={() =>
+                void sendMessage('openFullPage', starredOnly ? { view: 'starred' } : undefined)
+              }
+            >
+              <Maximize2 className="h-3 w-3" />
+              大屏
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7"
+              aria-label={themeToggleInfo.label}
+              title={themeToggleInfo.label}
+              onClick={() => void toggleTheme()}
+            >
+              {themeToggleInfo.isDark ? (
+                <Sun className="h-3.5 w-3.5" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" />
+              )}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="打开设置与审核台"
+              title="在独立页面弹窗打开设置、批量审核与同步"
+              className="relative h-7 w-7"
+              onClick={openFullPageSettings}
+            >
+              <Settings className="h-3.5 w-3.5" />
+              {stats.reviewAiCount > 0 && (
+                <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-amber-500" />
+              )}
+            </Button>
+          </div>
         </div>
 
         {/* 文件夹胶囊横向滚动（隐藏丑滚动条 + 右端渐隐遮罩 + 滚轮横滚） */}
@@ -435,7 +432,7 @@ export function SidePanelApp() {
                   : 'bg-[var(--bg-control)] text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
               )}
             >
-              全部 ({bookmarks.length})
+              全部 {bookmarks.length}
             </button>
 
             {folders.map((folder) => {
@@ -506,30 +503,37 @@ export function SidePanelApp() {
         )}
 
         {/* 二级状态筛选与当前标签 */}
-        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1">
-            {(['all', 'unread', 'read'] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={readFilter === mode}
-                onClick={() => setReadFilter(mode)}
-                className={cn(
-                  'shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-medium transition-colors cursor-pointer',
-                  readFilter === mode
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
-                )}
-              >
-                {mode === 'all' ? '全部状态' : mode === 'unread' ? '未读' : '已读'}
-              </button>
-            ))}
+        <div
+          className="flex items-center justify-between gap-1 text-[11px]"
+          data-testid="sidepanel-filter-row"
+        >
+          <div className="dokeep-no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto">
+            {(['all', 'unread'] as const).map((mode) => {
+              const active = readFilter === mode && !starredOnly && aiFilter === 'all';
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setStatusFilter(mode)}
+                  className={cn(
+                    'shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-medium transition-colors cursor-pointer',
+                    active
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
+                  )}
+                >
+                  {mode === 'all' ? '全部' : '未读'}
+                </button>
+              );
+            })}
 
             <button
               type="button"
               data-testid="sidepanel-starred-filter"
+              aria-label={`星标 ${stats.starredCount}`}
               aria-pressed={starredOnly}
-              onClick={() => setStarredOnly(!starredOnly)}
+              onClick={() => setStatusFilter(starredOnly ? 'all' : 'starred')}
               className={cn(
                 'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-medium transition-colors cursor-pointer',
                 starredOnly
@@ -545,13 +549,14 @@ export function SidePanelApp() {
                     : 'text-[var(--warning-text)]',
                 )}
               />
-              星标 ({stats.starredCount})
+              {stats.starredCount}
             </button>
 
             {stats.reviewAiCount > 0 && (
               <button
                 type="button"
-                onClick={() => setAiFilter(aiFilter === 'review' ? 'all' : 'review')}
+                aria-pressed={aiFilter === 'review'}
+                onClick={() => setStatusFilter(aiFilter === 'review' ? 'all' : 'review')}
                 className={cn(
                   'shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-medium transition-colors cursor-pointer',
                   aiFilter === 'review'
@@ -567,12 +572,13 @@ export function SidePanelApp() {
               <button
                 type="button"
                 data-testid="sidepanel-trash-link"
+                aria-label={`回收站 ${stats.trashCount}`}
                 onClick={() => void sendMessage('openFullPage', { view: 'trash' })}
                 title="前往大屏回收站恢复或清理"
                 className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[var(--bg-control)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] cursor-pointer"
               >
                 <Trash2 className="h-3 w-3" />
-                回收站 ({stats.trashCount})
+                {stats.trashCount}
               </button>
             )}
           </div>
@@ -586,9 +592,11 @@ export function SidePanelApp() {
               <button
                 type="button"
                 onClick={resetFilters}
-                className="mr-1 whitespace-nowrap text-[var(--accent-text)] hover:underline cursor-pointer"
+                title={selectedTag ? `清除 #${selectedTag}` : '重置筛选'}
+                aria-label={selectedTag ? `清除 #${selectedTag}` : '重置筛选'}
+                className="grid size-5 place-items-center rounded text-[var(--accent-text)] hover:bg-[var(--bg-control-hover)]"
               >
-                {selectedTag ? `清除 #${selectedTag}` : '重置'}
+                <X className="size-3" />
               </button>
             )}
             <button
@@ -664,7 +672,7 @@ export function SidePanelApp() {
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* 临时状态条 */}
       {statusBanner && (
@@ -746,8 +754,8 @@ export function SidePanelApp() {
           }
         }}
         onSelectFolder={(folderId) => setSelectedFolderId(folderId)}
-        onOpenStarredView={() => setStarredOnly(true)}
-        onOpenUnreadView={() => setReadFilter('unread')}
+        onOpenStarredView={() => setStatusFilter('starred')}
+        onOpenUnreadView={() => setStatusFilter('unread')}
         onOpenTrashView={() => void sendMessage('openFullPage', { view: 'trash' })}
         onOpenFolderManager={() => void sendMessage('openFullPage', { settingsTab: 'folders' })}
         onOpenTagManager={() => void sendMessage('openFullPage', { settingsTab: 'tags' })}

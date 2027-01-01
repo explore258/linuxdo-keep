@@ -86,8 +86,7 @@ test('473 条书签中混有对象标签，确认导入、重开收藏库和侧�
   await expect(sidebar.getByTestId('bookmark-card').first()).toContainText('old-slug');
   await expect(page.getByTestId('reader-excerpt')).toContainText('旧版正文预览');
   await expect(page.getByTestId('reader-star-btn')).toHaveAttribute('data-starred', 'true');
-  await expect(page.getByTestId('reader-meta-toggle')).toContainText('保留批注');
-  await page.getByTestId('reader-meta-toggle').click();
+  await expect(page.getByTestId('reader-note-toggle')).toHaveAttribute('data-has-note', 'true');
   await expect(page.getByTestId('reader-note-preview')).toContainText('保留批注');
   await sidebar
     .getByTestId('bookmark-card')

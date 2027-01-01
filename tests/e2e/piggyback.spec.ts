@@ -73,11 +73,16 @@ test('同源页面离开后不借用新页面发起后续请求', async ({ conte
     if (req.url().includes('.json')) paths.push(new URL(req.url()).pathname);
   });
   await page.route('**/site.json', async (route) => {
-    await page.goto(`${mockServer.origin}/t/glimmer-real-topic/556677`);
+    await page.goto(`${mockServer.origin}/t/glimmer-real-topic/556677`, {
+      waitUntil: 'domcontentloaded',
+    });
     await route.abort().catch(() => undefined);
   });
   await page.goto(`${mockServer.origin}/t/topic/123456`);
-  await page.waitForURL('**/t/glimmer-real-topic/556677', { timeout: 5000 });
+  await page.waitForURL('**/t/glimmer-real-topic/556677', {
+    waitUntil: 'domcontentloaded',
+    timeout: 5000,
+  });
   await page.waitForTimeout(750);
   expect(paths).toEqual(['/site.json']);
 });

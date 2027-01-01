@@ -1,12 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import {
-  AlertCircle,
-  ChevronRight,
-  Download,
-  RefreshCw,
-  SlidersHorizontal,
-  Sparkles,
-} from 'lucide-react';
+import { AlertCircle, ChevronRight, Download, RefreshCw, Sparkles } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { isLlmConfigured } from '@/core/ai/client';
 import { vaultDb } from '@/core/db';
@@ -146,36 +139,50 @@ export function NativeTaskPanel({
   const blocked = busy || !!pendingScan || !tasks;
   const countClass =
     'flex items-center gap-1.5 text-[11px] tabular-nums text-[var(--text-secondary)]';
+  const expanded = Boolean(
+    busy ||
+      status ||
+      pendingScan ||
+      delta?.phase === 'delta' ||
+      missingSnapshotCount ||
+      eligible.length ||
+      reviewCount ||
+      failures.length,
+  );
   return (
     <section
       aria-label="同步与任务"
       data-testid="vault-native-tasks"
-      className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-[11px]"
+      data-expanded={expanded}
+      className={cn(
+        'rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[11px]',
+        expanded && 'max-h-48 space-y-1.5 overflow-y-auto p-1.5',
+      )}
     >
-      <div className="flex items-center justify-between">
-        <span className="font-semibold text-[var(--text-primary)]">同步与任务</span>
-        <Button
-          size="xs"
-          variant="ghost"
-          className="-mr-1.5 px-1.5"
+      <div className="flex h-8 items-center justify-between gap-1 px-1">
+        <button
+          type="button"
           aria-label="打开原站同步"
-          title="原站同步"
           onClick={manage}
+          title={cfg.lastSyncSummary || '原站同步管理'}
+          className="flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-[var(--text-secondary)] hover:text-[var(--accent-text)]"
         >
-          <SlidersHorizontal className="h-3 w-3" />
-          管理
-        </Button>
-      </div>
-      <div className="flex items-center justify-between gap-1">
-        <div className="min-w-0 text-[var(--text-muted)]" title={cfg.lastSyncSummary}>
-          <div className="truncate">{cfg.username ? `@${cfg.username}` : 'Linux.do'}</div>
-          {lastSync ? (
+          <span
+            aria-hidden="true"
+            className={cn(
+              'size-1.5 shrink-0 rounded-full bg-current',
+              cfg.username && 'text-[var(--accent-text)]',
+            )}
+          />
+          <span className="truncate">{cfg.username ? `@${cfg.username}` : '原站同步管理'}</span>
+          {lastSync && (
             <time
-              className="block whitespace-nowrap tabular-nums"
+              className="shrink-0 whitespace-nowrap tabular-nums"
               dateTime={lastSync.toISOString()}
               title={lastSync.toLocaleString('zh-CN')}
             >
               <span className="sr-only">最近同步</span>
+              {' · '}
               {lastSync.toLocaleString('zh-CN', {
                 month: 'numeric',
                 day: 'numeric',
@@ -184,14 +191,12 @@ export function NativeTaskPanel({
                 hour12: false,
               })}
             </time>
-          ) : (
-            '尚未同步'
           )}
-        </div>
+        </button>
         <Button
           size="xs"
-          variant="primary"
-          className="shrink-0"
+          variant="ghost"
+          className="shrink-0 bg-[var(--accent-soft)] px-1.5 text-[var(--accent-text)]"
           data-testid="vault-quick-native-sync-btn"
           disabled={busy || !tasks}
           onClick={() => (pendingScan || firstImport ? manage() : void run('sync'))}
@@ -209,7 +214,7 @@ export function NativeTaskPanel({
               ? '首次导入'
               : delta?.phase === 'delta'
                 ? '继续同步'
-                : '同步原站'}
+                : '同步'}
         </Button>
       </div>
       {status && progress && (
@@ -230,130 +235,131 @@ export function NativeTaskPanel({
           />
         </div>
       )}
-      {(missingSnapshotCount > 0 ||
-        eligible.length > 0 ||
-        reviewCount > 0 ||
-        failures.length > 0 ||
-        Boolean(cfg.lastSyncSummary)) && (
-        <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
-          {missingSnapshotCount > 0 && (
-            <div className="flex items-center justify-between">
-              <span className={countClass}>
-                <Download className="h-3 w-3" />
-                待补抓 {missingSnapshotCount}
-              </span>
-              <Button
-                size="xs"
-                variant="outline"
-                data-testid="vault-task-backfill"
-                disabled={blocked}
-                title="按当前站点分批补抓，连续补抓可在管理中开启"
-                onClick={() => void run('backfill')}
-              >
-                补抓 {Math.min(missingSnapshotCount, cfg.maxSnapshotsPerRun)} 篇
-              </Button>
-            </div>
-          )}
-          {eligible.length > 0 && (
-            <div className="flex items-center justify-between">
-              <span className={countClass} title="有快照、尚未整理或整理失败的原生书签">
-                <Sparkles className="h-3 w-3" />
-                待整理 {eligible.length}
-              </span>
-              <Button
-                size="xs"
-                variant="outline"
-                data-testid="vault-task-ai"
-                disabled={blocked}
-                onClick={() =>
-                  configured ? setConfirmBatch(showConfirm ? '' : batchKey) : openSettings('llm')
-                }
-              >
-                {!configured ? '配置 AI' : showConfirm ? '取消' : 'AI 整理'}
-              </Button>
-            </div>
-          )}
-          {showConfirm && (
-            <div className="space-y-1.5 rounded-md bg-[var(--bg-canvas)] p-2 text-[var(--text-secondary)]">
-              <p className="break-words leading-relaxed">
-                仅整理有正文的原生书签。按隐私设置处理，模型调用可能计费。
-                {batch.some((b) => b.aiStatus === 'failed') && '含失败重试。'}
-              </p>
-              <Button
-                size="xs"
-                variant="primary"
-                disabled={blocked}
-                data-testid="vault-task-ai-confirm"
-                onClick={() => void run('ai')}
-              >
-                提交 {batch.length} 篇待审核
-              </Button>
-            </div>
-          )}
-          {reviewCount > 0 && onOpenReview && (
-            <button
-              type="button"
-              data-testid="vault-task-open-review"
-              className="flex w-full cursor-pointer items-center gap-1.5 text-[var(--accent-text)] hover:underline"
-              onClick={onOpenReview}
-            >
-              <Sparkles className="h-3 w-3" />
-              待审核 {reviewCount}
-              <ChevronRight className="ml-auto h-3 w-3" />
-            </button>
-          )}
-          {failures.length > 0 && (
-            <div className="flex w-full items-center justify-between gap-1">
+      {expanded &&
+        (missingSnapshotCount > 0 ||
+          eligible.length > 0 ||
+          reviewCount > 0 ||
+          failures.length > 0 ||
+          Boolean(cfg.lastSyncSummary)) && (
+          <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+            {missingSnapshotCount > 0 && (
+              <div className="flex items-center justify-between">
+                <span className={countClass}>
+                  <Download className="h-3 w-3" />
+                  待补抓 {missingSnapshotCount}
+                </span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-testid="vault-task-backfill"
+                  disabled={blocked}
+                  title="按当前站点分批补抓，连续补抓可在管理中开启"
+                  onClick={() => void run('backfill')}
+                >
+                  补抓 {Math.min(missingSnapshotCount, cfg.maxSnapshotsPerRun)} 篇
+                </Button>
+              </div>
+            )}
+            {eligible.length > 0 && (
+              <div className="flex items-center justify-between">
+                <span className={countClass} title="有快照、尚未整理或整理失败的原生书签">
+                  <Sparkles className="h-3 w-3" />
+                  待整理 {eligible.length}
+                </span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  data-testid="vault-task-ai"
+                  disabled={blocked}
+                  onClick={() =>
+                    configured ? setConfirmBatch(showConfirm ? '' : batchKey) : openSettings('llm')
+                  }
+                >
+                  {!configured ? '配置 AI' : showConfirm ? '取消' : 'AI 整理'}
+                </Button>
+              </div>
+            )}
+            {showConfirm && (
+              <div className="space-y-1.5 rounded-md bg-[var(--bg-canvas)] p-2 text-[var(--text-secondary)]">
+                <p className="break-words leading-relaxed">
+                  仅整理有正文的原生书签。按隐私设置处理，模型调用可能计费。
+                  {batch.some((b) => b.aiStatus === 'failed') && '含失败重试。'}
+                </p>
+                <Button
+                  size="xs"
+                  variant="primary"
+                  disabled={blocked}
+                  data-testid="vault-task-ai-confirm"
+                  onClick={() => void run('ai')}
+                >
+                  提交 {batch.length} 篇待审核
+                </Button>
+              </div>
+            )}
+            {reviewCount > 0 && onOpenReview && (
               <button
                 type="button"
-                data-testid="vault-task-open-broken-manage"
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-amber-700 hover:underline dark:text-amber-400"
-                onClick={manage}
+                data-testid="vault-task-open-review"
+                className="flex w-full cursor-pointer items-center gap-1.5 text-[var(--accent-text)] hover:underline"
+                onClick={onOpenReview}
               >
-                <AlertCircle className="h-3 w-3 shrink-0" />
-                <span className="truncate">失效或无权限 {failures.length}</span>
+                <Sparkles className="h-3 w-3" />
+                待审核 {reviewCount}
+                <ChevronRight className="ml-auto h-3 w-3" />
               </button>
-              {onOpenBroken && (
+            )}
+            {failures.length > 0 && (
+              <div className="flex w-full items-center justify-between gap-1">
                 <button
                   type="button"
-                  data-testid="vault-task-open-broken"
-                  aria-label="在列表查看失效或无权限"
-                  title="在收藏库列表中筛选失效或无权限"
-                  onClick={onOpenBroken}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                  data-testid="vault-task-open-broken-manage"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-amber-700 hover:underline dark:text-amber-400"
+                  onClick={manage}
                 >
-                  查看
-                  <ChevronRight className="h-3 w-3" />
+                  <AlertCircle className="h-3 w-3 shrink-0" />
+                  <span className="truncate">失效或无权限 {failures.length}</span>
                 </button>
-              )}
-            </div>
-          )}
-          {cfg.lastSyncSummary && (
-            <div className="pt-0.5">
-              <button
-                type="button"
-                data-testid="vault-task-details-toggle"
-                aria-expanded={detailsExpanded}
-                onClick={() => setDetailsExpanded((v) => !v)}
-                className="flex w-full cursor-pointer items-center justify-between text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                <span>{detailsExpanded ? '收起上次结果' : '展开上次结果'}</span>
-                <ChevronRight
-                  className={cn('h-3 w-3 transition-transform', detailsExpanded && 'rotate-90')}
-                />
-              </button>
-              {detailsExpanded && (
-                <p
-                  data-testid="vault-task-details"
-                  className="mt-1 break-words rounded-md bg-[var(--bg-canvas)] px-2 py-1 text-[10px] leading-relaxed text-[var(--text-secondary)]"
+                {onOpenBroken && (
+                  <button
+                    type="button"
+                    data-testid="vault-task-open-broken"
+                    aria-label="在列表查看失效或无权限"
+                    title="在收藏库列表中筛选失效或无权限"
+                    onClick={onOpenBroken}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    查看
+                    <ChevronRight className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            )}
+            {cfg.lastSyncSummary && (
+              <div className="pt-0.5">
+                <button
+                  type="button"
+                  data-testid="vault-task-details-toggle"
+                  aria-expanded={detailsExpanded}
+                  onClick={() => setDetailsExpanded((v) => !v)}
+                  className="flex w-full cursor-pointer items-center justify-between text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
-                  {cfg.lastSyncSummary}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+                  <span>{detailsExpanded ? '收起上次结果' : '展开上次结果'}</span>
+                  <ChevronRight
+                    className={cn('h-3 w-3 transition-transform', detailsExpanded && 'rotate-90')}
+                  />
+                </button>
+                {detailsExpanded && (
+                  <p
+                    data-testid="vault-task-details"
+                    className="mt-1 break-words rounded-md bg-[var(--bg-canvas)] px-2 py-1 text-[10px] leading-relaxed text-[var(--text-secondary)]"
+                  >
+                    {cfg.lastSyncSummary}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
     </section>
   );
 }

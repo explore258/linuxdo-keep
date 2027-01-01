@@ -2,13 +2,13 @@ import { gzipSync } from 'node:zlib';
 import type { Page } from '@playwright/test';
 import { expect, launchExtension, test } from './fixtures';
 
-async function seed(page: Page, count: number, floors = 0) {
+async function seed(page: Page, count: number, floors = 0, baseOrigin = 'https://linux.do') {
   const text =
     '## 本地环境配置\n\n先检查服务端口，再根据日志排查启动失败的原因。\n\n' +
     '这是用于连续阅读测试的代码部署记录。'.repeat(90);
   const compressed = Array.from(gzipSync(text));
   await page.evaluate(
-    async ({ count, floors, compressed, length }) => {
+    async ({ count, floors, compressed, length, baseOrigin }) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const req = indexedDB.open('dokeep_db');
         req.onsuccess = () => resolve(req.result);
@@ -42,7 +42,7 @@ async function seed(page: Page, count: number, floors = 0) {
               : floors && i === floors
                 ? 'isolatedarchive'
                 : '',
-          url: `https://linux.do/t/topic/${topicId}/${postNumber}`,
+          url: `${baseOrigin}/t/topic/${topicId}/${postNumber}`,
           contentType: 'guide',
           timeliness: 'evergreen',
           extractedLinks: [],
@@ -69,7 +69,7 @@ async function seed(page: Page, count: number, floors = 0) {
       });
       db.close();
     },
-    { count, floors, compressed, length: text.length },
+    { count, floors, compressed, length: text.length, baseOrigin },
   );
 }
 test('无主楼的 50 楼连读、缺失快照、锚点、搜索、复制及跨页同步', async ({
@@ -196,6 +196,7 @@ test('全文索引覆盖第二批快照，开关与回收站不串结果', async
   await expect(cards).toHaveCount(0);
   await search.clear();
   await expect(cards).toHaveCount(3);
+  await page.locator('[data-topic-id="71040"]').hover();
   await page.locator('[data-topic-id="71040"]').getByTestId('vault-item-delete-btn').click();
   await expect(page.getByTestId('nav-trash')).toContainText('1', { timeout: 8000 });
   await page.getByTestId('nav-trash').click();
@@ -264,3 +265,132 @@ if (process.env.DOKEEP_BENCH === '1') {
     });
   }
 }
+
+test('精简布局在笔记本与 380px 侧栏完整显示，并保持阅读标题齐平', async ({
+  context,
+  extensionId,
+  mockServer,
+}, info) => {
+  const origin = `chrome-extension://${extensionId}`;
+  const vault = await context.newPage();
+  await vault.setViewportSize({ width: 1280, height: 720 });
+  await vault.goto(`${origin}/vault.html`);
+  await expect(vault.getByTestId('nav-all')).toBeVisible();
+  await seed(vault, 10, 2, mockServer.origin);
+  for (const name of ['生活日常', '数字基建与出海']) {
+    await vault.getByRole('button', { name: '新建分类' }).click();
+    const folderName = vault.getByPlaceholder('新分类名…');
+    await folderName.fill(name);
+    await folderName.press('Enter');
+    await expect(folderName).toHaveCount(0);
+  }
+  await vault.reload();
+
+  const folders = vault.getByTestId(/^sidebar-folder-row-/);
+  await expect(folders).toHaveCount(8);
+  for (const folder of await folders.all()) await expect(folder).toBeInViewport({ ratio: 1 });
+
+  const title = vault.getByTestId('reader-article').getByRole('heading', { level: 1 });
+  await expect(title).toContainText('Linux 服务部署');
+  const noteButton = await vault.getByTestId('reader-note-toggle').boundingBox();
+  const updateButton = await vault.getByTestId('reader-update-snapshot-btn').boundingBox();
+  expect(noteButton!.x + noteButton!.width).toBeLessThan(updateButton!.x);
+  const multiY = (await title.boundingBox())!.y;
+  await vault.screenshot({ path: info.outputPath('vault-laptop.png'), animations: 'disabled' });
+  await vault.getByTestId('vault-list-item').nth(1).getByRole('button').first().click();
+  await expect(title).toContainText('开源工具使用笔记');
+  expect((await title.boundingBox())!.y).toBe(multiY);
+
+  const side = await context.newPage();
+  await side.setViewportSize({ width: 380, height: 720 });
+  await side.goto(`${origin}/sidepanel.html`);
+  const rows = [
+    side.getByTestId('sidepanel-search-row'),
+    side.getByTestId('sidepanel-folder-strip'),
+    side.getByTestId('sidepanel-filter-row'),
+  ];
+  let bottom = 0;
+  for (const row of rows) {
+    await expect(row).toBeInViewport({ ratio: 1 });
+    const bounds = (await row.boundingBox())!;
+    expect(bounds.y).toBeGreaterThanOrEqual(bottom);
+    bottom = bounds.y + bounds.height;
+  }
+  expect(bottom).toBeLessThanOrEqual(105);
+  const cards = side.getByTestId('bookmark-card');
+  await expect(cards.nth(4)).toBeInViewport({ ratio: 1 });
+  const visibleCards = await cards.evaluateAll((items) =>
+    items.slice(0, 5).map((item) => {
+      const rect = item.getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom };
+    }),
+  );
+  for (const [i, rect] of visibleCards.entries()) {
+    if (i > 0) expect(rect.top).toBeGreaterThanOrEqual(visibleCards[i - 1]!.bottom);
+  }
+  await side.screenshot({ path: info.outputPath('sidepanel-380.png'), animations: 'disabled' });
+  const card = cards.first();
+  const tagList = card.getByTestId('card-tag-list');
+  await expect(tagList.getByText('#Docker', { exact: true })).toBeVisible();
+  await expect(tagList.getByText('#Linux', { exact: true })).toBeVisible();
+  await expect(tagList.getByText('+1', { exact: true })).toBeVisible();
+
+  for (const [page, surfaceCards, timeId, actionId, floorId] of [
+    [
+      vault,
+      vault.getByTestId('vault-list-item'),
+      'vault-item-time',
+      'vault-item-star-btn',
+      'vault-group-floor-badge',
+    ],
+    [side, cards, 'card-time', 'card-star-btn', 'card-group-floor-badge'],
+  ] as const) {
+    const grouped = surfaceCards.first();
+    const title = grouped.locator(
+      '.dokeep-card-title.line-clamp-2, .dokeep-card-title .line-clamp-2',
+    );
+    const singleTitle = surfaceCards
+      .nth(1)
+      .locator('.dokeep-card-title.line-clamp-2, .dokeep-card-title .line-clamp-2');
+    const time = grouped.getByTestId(timeId).locator('..');
+    const actions = grouped.getByTestId(actionId).locator('..');
+    const floor = grouped.getByTestId(floorId);
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect(time).toHaveCSS('opacity', '1');
+    await expect(actions).toHaveCSS('opacity', '0');
+    const titleBox = (await title.boundingBox())!;
+    const singleTitleBox = (await singleTitle.boundingBox())!;
+    const cardBox = (await grouped.boundingBox())!;
+    const tagBox = await grouped.getByTestId('card-tag-list').boundingBox();
+    expect(titleBox.x).toBe(singleTitleBox.x);
+    expect(titleBox.width).toBe(singleTitleBox.width);
+    expect((await floor.boundingBox())!.y).toBeGreaterThan(titleBox.y + titleBox.height);
+    await grouped.hover();
+    await expect(time).toHaveCSS('opacity', '0');
+    await expect(actions).toHaveCSS('opacity', '1');
+    expect(await title.boundingBox()).toEqual(titleBox);
+    expect(await grouped.boundingBox()).toEqual(cardBox);
+    expect(await grouped.getByTestId('card-tag-list').boundingBox()).toEqual(tagBox);
+    await page.mouse.move(0, 0);
+    await expect(time).toHaveCSS('opacity', '1');
+    await grouped.getByRole('button').first().focus();
+    await expect(actions).toHaveCSS('opacity', '1');
+    expect(await title.boundingBox()).toEqual(titleBox);
+  }
+  await card.click({ position: { x: 12, y: 42 } });
+  const floors = side.getByTestId('snapshot-viewer-floor-section');
+  await expect(floors).toHaveCount(2);
+  await expect(side.getByTestId('snapshot-viewer-saved-at')).toHaveText(/^收藏于 /);
+  await expect(floors.first().getByRole('link', { name: /打开原楼/ })).toHaveAttribute(
+    'href',
+    /71000\/2$/,
+  );
+  await floors
+    .first()
+    .getByRole('button', { name: /更新.*快照/ })
+    .click();
+  await expect(side.getByTestId('snapshot-update-dialog')).toBeVisible();
+  await side.keyboard.press('Escape');
+  await expect(side.getByTestId('snapshot-update-dialog')).toHaveCount(0);
+});

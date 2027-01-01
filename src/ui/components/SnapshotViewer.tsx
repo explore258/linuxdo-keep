@@ -1,5 +1,16 @@
-import { Check, Copy, ExternalLink, FileText, Layers, Maximize2, Trash2, X } from 'lucide-react';
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  FileText,
+  Layers,
+  Maximize2,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getSnapshotContent } from '@/core/db/repository';
 import type { StructuredBlock } from '@/core/discourse/content-model';
 import { sendMessage } from '@/core/messaging/protocol';
@@ -8,6 +19,7 @@ import type { BookmarkRecord, ReaderPrefs, ResolvedReaderTheme } from '@/types';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { resolveReaderFontFamily } from '@/ui/components/ReaderTypographyMenu';
 import { ReadingFallback } from '@/ui/components/ReadingFallback';
+import { SnapshotUpdateModal } from '@/ui/components/SnapshotUpdateModal';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
 import { buildCombinedTopicMarkdown, buildFloorLabel } from '@/ui/lib/topic-grouping';
 import {
@@ -46,6 +58,13 @@ export function SnapshotViewer({
   const [degradedById, setDegradedById] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [updateFloorId, setUpdateFloorId] = useState<string | null>(null);
+  const updateFocusRef = useRef<HTMLElement | null>(null);
+  const closeUpdate = useCallback(() => setUpdateFloorId(null), []);
+  const openUpdate = (floorId: string, trigger: HTMLElement) => {
+    updateFocusRef.current = trigger;
+    setUpdateFloorId(floorId);
+  };
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const items = useMemo(() => {
@@ -57,6 +76,8 @@ export function SnapshotViewer({
   }, [bookmark, groupItems]);
 
   const isMultiPost = items.length > 1;
+  const updateFloor = items.find((item) => item.id === updateFloorId);
+  const updateFloors = useMemo(() => (updateFloor ? [updateFloor] : []), [updateFloor]);
   const snapIdsSig = items
     .filter((i) => i.hasSnapshot)
     .map((i) => `${i.id}\u0001${i.updatedAt}`)
@@ -184,7 +205,7 @@ export function SnapshotViewer({
       data-reader-theme={resolvedTheme}
       data-reader-theme-pref={readerPrefs?.readingTheme}
       className={cn(
-        'fixed inset-0 z-50 flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]',
+        'dokeep-snapshot-drawer fixed inset-0 z-50 flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)]',
         readerThemeClass,
       )}
     >
@@ -228,6 +249,13 @@ export function SnapshotViewer({
               )}
             </Badge>
             <span data-testid="snapshot-viewer-source">{sourceLabel}</span>
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <time
+              dateTime={new Date(bookmark.createdAt).toISOString()}
+              data-testid="snapshot-viewer-saved-at"
+            >
+              收藏于 {new Date(bookmark.createdAt).toLocaleString('zh-CN')}
+            </time>
             {latestImportedAt !== undefined ? (
               <>
                 <span className="text-slate-300 dark:text-slate-700">·</span>
@@ -256,7 +284,7 @@ export function SnapshotViewer({
 
           <div className="flex shrink-0 items-center gap-1">
             <Button
-              variant="primary"
+              variant="outline"
               size="xs"
               onClick={() => void sendMessage('openFullPage', { bookmarkId: bookmark.id })}
               title="在独立宽屏标签页打开精读"
@@ -317,7 +345,7 @@ export function SnapshotViewer({
         )}
       </header>
 
-      <div ref={scrollRef} style={bodyStyle} className="flex-1 overflow-y-auto px-4 py-3">
+      <div ref={scrollRef} style={bodyStyle} className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
         {loading ? (
           <SnapshotSkeleton compact />
         ) : isMultiPost ? (
@@ -329,28 +357,50 @@ export function SnapshotViewer({
                   key={item.id}
                   id={`dokeep-sp-floor-${item.id}`}
                   data-testid="snapshot-viewer-floor-section"
-                  className={idx > 0 ? 'border-t border-[var(--border-subtle)] pt-4' : undefined}
+                  className={cn('dokeep-floor-section', idx > 0 && 'pt-2')}
                 >
-                  <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                    <div className="flex items-center gap-1.5">
-                      <Badge tone={item.postNumber <= 1 ? 'teal' : 'indigo'}>
-                        {item.postNumber <= 1 ? '主楼' : `#${item.postNumber}楼`}
-                      </Badge>
-                      <span className="font-medium text-[var(--text-secondary)]">
-                        @{item.author}
-                      </span>
+                  <div
+                    className={cn(
+                      'dokeep-floor-bar dokeep-floor-bar-compact mb-2',
+                      item.postNumber > 1 && 'is-reply',
+                    )}
+                  >
+                    <span className="dokeep-floor-badge">{buildFloorLabel(item.postNumber)}</span>
+                    <span className="min-w-0 truncate">@{item.author}</span>
+                    <span className="shrink-0 text-[var(--text-muted)]">
+                      · {formatShortDate(item.postCreatedAt ?? item.createdAt).slice(5)}
+                    </span>
+                    <span className="dokeep-floor-hairline" aria-hidden="true" />
+                    <div className="dokeep-floor-controls">
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`打开原楼 ${buildFloorLabel(item.postNumber)}`}
+                        onClick={() => onOpenExternal?.(item)}
+                        className="dokeep-floor-action"
+                      >
+                        <ExternalLink className="size-3" />
+                      </a>
+                      <button
+                        type="button"
+                        aria-label={`更新 ${buildFloorLabel(item.postNumber)} 快照`}
+                        onClick={(event) => openUpdate(item.id, event.currentTarget)}
+                        className="dokeep-floor-action"
+                      >
+                        <RefreshCw className="size-3" />
+                      </button>
                     </div>
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => onOpenExternal?.(item)}
-                      className="inline-flex items-center gap-0.5 hover:text-[var(--accent-text)]"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      原楼
-                    </a>
                   </div>
+                  {item.summary && (
+                    <div className="dokeep-summary-quote mb-2 flex items-start gap-2">
+                      <Sparkles
+                        aria-label="AI 摘要"
+                        className="mt-0.5 size-3.5 shrink-0 text-[var(--accent-text)]"
+                      />
+                      <p>{item.summary}</p>
+                    </div>
+                  )}
                   {degradedById[item.id] && (
                     <div
                       data-testid="snapshot-structure-degraded"
@@ -373,10 +423,17 @@ export function SnapshotViewer({
               );
             })}
           </div>
-        ) : !snapshotsById[bookmark.id] ? (
-          <ReadingFallback bookmark={bookmark} />
         ) : (
           <>
+            {bookmark.summary && (
+              <div className="dokeep-summary-quote mb-2 flex items-start gap-2">
+                <Sparkles
+                  aria-label="AI 摘要"
+                  className="mt-0.5 size-3.5 shrink-0 text-[var(--accent-text)]"
+                />
+                <p>{bookmark.summary}</p>
+              </div>
+            )}
             {degradedById[bookmark.id] && (
               <div
                 data-testid="snapshot-structure-degraded"
@@ -385,15 +442,28 @@ export function SnapshotViewer({
                 {degradedById[bookmark.id]}
               </div>
             )}
-            <MarkdownRenderer
-              markdown={combinedMarkdown}
-              structuredBlocks={structuresById[bookmark.id]}
-              compact
-              hideImages={hideImages}
-            />
+            {snapshotsById[bookmark.id] ? (
+              <MarkdownRenderer
+                markdown={combinedMarkdown}
+                structuredBlocks={structuresById[bookmark.id]}
+                compact
+                hideImages={hideImages}
+              />
+            ) : (
+              <ReadingFallback bookmark={bookmark} />
+            )}
           </>
         )}
       </div>
+      <SnapshotUpdateModal
+        open={Boolean(updateFloor)}
+        floors={updateFloors}
+        initialFloorId={updateFloor?.id ?? ''}
+        hideImages={hideImages}
+        returnFocusRef={updateFocusRef}
+        onClose={closeUpdate}
+        onApplied={closeUpdate}
+      />
     </div>
   );
 }

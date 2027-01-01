@@ -37,7 +37,7 @@ const sampleBookmark: BookmarkRecord = {
 };
 
 describe('BookmarkCard 组件渲染与交互', () => {
-  it('正确渲染标题、摘要、楼层、限时、404 徽标并触发所有回调', async () => {
+  it('渲染紧凑卡片、保留 404 状态并触发快捷操作', async () => {
     const user = userEvent.setup();
     const onOpenSnapshot = vi.fn();
     const onToggleRead = vi.fn();
@@ -61,12 +61,12 @@ describe('BookmarkCard 组件渲染与交互', () => {
 
     expect(screen.getByText('年末免费 GPU 额度汇总')).toBeInTheDocument();
     expect(screen.getByText('#14楼')).toBeInTheDocument();
-    expect(screen.getByText('限时')).toBeInTheDocument();
+    expect(screen.queryByText('限时')).not.toBeInTheDocument();
     expect(screen.getByText('404 已删')).toBeInTheDocument();
     expect(screen.getByText('羊毛福利')).toBeInTheDocument();
-    expect(screen.getByText('官方活动页')).toBeInTheDocument();
+    expect(screen.queryByText('官方活动页')).not.toBeInTheDocument();
 
-    await user.click(screen.getByLabelText('查看离线快照'));
+    await user.click(screen.getByTitle('查看离线快照'));
     expect(onOpenSnapshot).toHaveBeenCalledWith('200102:14');
 
     await user.click(screen.getByLabelText('加星标'));
@@ -85,7 +85,7 @@ describe('BookmarkCard 组件渲染与交互', () => {
     expect(onDelete).toHaveBeenCalledWith('200102:14');
   });
 
-  it('无个人标签时兜底显示虚线原帖标签，点击外链触发 onOpenExternal', async () => {
+  it('无个人标签时兜底显示原帖标签，点击外链触发 onOpenExternal', async () => {
     const user = userEvent.setup();
     const onTagClick = vi.fn();
     const onOpenExternal = vi.fn();
@@ -114,7 +114,7 @@ describe('BookmarkCard 组件渲染与交互', () => {
     expect(onOpenExternal).toHaveBeenCalledTimes(1);
   });
 
-  it('传入多楼层聚合 group 时展示楼层数徽标、楼层概览、合并标签与连读按钮', () => {
+  it('传入多楼层聚合 group 时在徽标提示中展示楼层概览并保留合并标签', () => {
     const op: BookmarkRecord = {
       ...sampleBookmark,
       id: '200102:1',
@@ -139,10 +139,13 @@ describe('BookmarkCard 组件渲染与交互', () => {
     );
 
     expect(screen.getByTestId('card-group-floor-badge')).toHaveTextContent('2楼');
-    expect(screen.getByTestId('card-group-floors-brief')).toHaveTextContent('主楼 · #14');
+    expect(screen.getByTestId('card-group-floor-badge')).toHaveAttribute(
+      'title',
+      expect.stringContaining('主楼 · #14'),
+    );
+    expect(screen.queryByTestId('card-group-floors-brief')).not.toBeInTheDocument();
     expect(screen.getByText('#主楼标')).toBeInTheDocument();
     expect(screen.getByText('#GPU')).toBeInTheDocument();
-    expect(screen.getByLabelText('查看离线快照')).toHaveTextContent('连读');
   });
 
   it('正确展示来源与导入时间排序文案，兼容未知来源与最近修改文案', () => {
@@ -159,7 +162,7 @@ describe('BookmarkCard 组件渲染与交互', () => {
       />,
     );
 
-    expect(screen.getByTestId('card-source')).toHaveTextContent('原站历史导入');
+    expect(screen.queryByTestId('card-source')).not.toBeInTheDocument();
     expect(screen.getByTestId('card-time')).toHaveTextContent('导于');
 
     rerender(
@@ -173,7 +176,6 @@ describe('BookmarkCard 组件渲染与交互', () => {
         onDelete={vi.fn()}
       />,
     );
-    expect(screen.getByTestId('card-source')).toHaveTextContent('未知');
     expect(screen.getByTestId('card-time')).toHaveTextContent('无导入时间');
 
     rerender(
@@ -187,7 +189,6 @@ describe('BookmarkCard 组件渲染与交互', () => {
         onDelete={vi.fn()}
       />,
     );
-    expect(screen.getByTestId('card-source')).toHaveTextContent('原站增量同步');
     expect(screen.getByTestId('card-time')).toHaveTextContent('改于');
 
     // 聚合卡片导入时间按排序依据取组内最新或最早，而非只取主楼；非法导入时间按未知展示
@@ -286,8 +287,8 @@ describe('BookmarkCard 组件渲染与交互', () => {
     expect(card.className).not.toContain('opacity-75');
     expect(card).toHaveAttribute('data-read-status', 'read');
     expect(card).toHaveAttribute('data-selected', 'true');
-    const titleLink = screen.getByText('年末免费 GPU 额度汇总');
-    expect(titleLink.className).toContain('text-[var(--text-primary)]');
+    expect(screen.getByTitle('查看离线快照')).toHaveClass('dokeep-card-title');
+    expect(screen.queryByTestId('card-unread-dot')).not.toBeInTheDocument();
     expect(screen.getByTestId('card-read-toggle-btn')).toHaveAttribute('data-read-status', 'read');
   });
 });

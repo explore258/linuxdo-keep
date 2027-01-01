@@ -48,7 +48,6 @@ import {
   Star,
   StickyNote,
   Sun,
-  Tag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -105,6 +104,7 @@ import { exportBookmarksToObsidianMarkdown } from '@/core/sync/exporter';
 import { computeTagStats, getPromotableDiscourseTags } from '@/core/tags/normalize';
 import type { BookmarkRecord, BookmarkSortBy, ReaderPrefs, ReadStatus, SortOrder } from '@/types';
 import { BulkActionBar } from '@/ui/components/BulkActionBar';
+import { CardTags } from '@/ui/components/CardTags';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { extractMarkdownHeadings, MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { FloorTocMenu, MultiFloorReader } from '@/ui/components/MultiFloorReader';
@@ -132,7 +132,6 @@ import {
   Button,
   EmptyState,
   FloatingToast,
-  FolderChip,
   FolderIcon,
   Input,
   SnapshotSkeleton,
@@ -270,19 +269,6 @@ function readInitialSettingsTab(): SettingsTabKey | null {
   return null;
 }
 
-function getExtensionVersion(): string {
-  try {
-    const manifest = (
-      globalThis as unknown as {
-        chrome?: { runtime?: { getManifest?: () => { version?: string } } };
-      }
-    ).chrome?.runtime?.getManifest?.();
-    return manifest?.version ?? '1.5.0';
-  } catch {
-    return '1.5.0';
-  }
-}
-
 const WIDE_LAYOUT_MIN_WIDTH = 1040;
 const MEDIUM_LAYOUT_MIN_WIDTH = 820;
 
@@ -314,6 +300,7 @@ export function VaultFullPageApp() {
   const themeToggleInfo = getDayNightToggleTarget(settings, systemPrefersDark);
 
   const vaultRootRef = useRef<HTMLDivElement>(null);
+  const [showAllSidebarTags, setShowAllSidebarTags] = useState(false);
   const [containerWidth, setContainerWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1366,
   );
@@ -352,7 +339,6 @@ export function VaultFullPageApp() {
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>(
     () => readInitialSettingsTab() ?? 'general',
   );
-  const appVersion = useMemo(() => getExtensionVersion(), []);
 
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -397,7 +383,6 @@ export function VaultFullPageApp() {
   const [readerMoreOpen, setReaderMoreOpen] = useState(false);
   const [moreCategoryExpanded, setMoreCategoryExpanded] = useState(false);
   const [summaryExpanded, setSummaryExpanded] = useState(true);
-  const [timeDetailsExpanded, setTimeDetailsExpanded] = useState(false);
   const [savedReturnView, setSavedReturnView] = useState<SavedReadingView | null>(null);
   const [readerPaneWidth, setReaderPaneWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? Math.max(0, window.innerWidth - 572) : 794,
@@ -591,10 +576,7 @@ export function VaultFullPageApp() {
   }, [bookmarks]);
 
   const topTags = useMemo(
-    () =>
-      computeTagStats(bookmarks)
-        .slice(0, 20)
-        .map((item) => [item.tag, item.count] as const),
+    () => computeTagStats(bookmarks).map((item) => [item.tag, item.count] as const),
     [bookmarks],
   );
 
@@ -1203,8 +1185,7 @@ export function VaultFullPageApp() {
     (index: number) => {
       const group = displayGroups[index];
       if (group && !isTrashView && pendingDeleteKeys.has(group.key)) return 76;
-      if (group?.isMultiPost) return 154;
-      return isTrashView ? 142 : 134;
+      return 105;
     },
     [displayGroups, isTrashView, pendingDeleteKeys],
   );
@@ -2453,7 +2434,6 @@ export function VaultFullPageApp() {
     prevGroupKeyRef.current = activeGroupKey;
 
     setMetaDetailsExpanded(false);
-    setTimeDetailsExpanded(false);
     summaryManualToggleRef.current = false;
     setSummaryExpanded(settings.reader.expandAiSummary);
     setReadProgress(0);
@@ -2963,6 +2943,12 @@ export function VaultFullPageApp() {
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     container.scrollTo({ top: Math.max(0, nextTop), behavior: reduced ? 'auto' : 'smooth' });
+    const bar = target.querySelector('.dokeep-floor-bar');
+    for (const animation of bar?.getAnimations() ?? []) animation.cancel();
+    bar?.animate([{ backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent' }], {
+      duration: reduced ? 1 : 1000,
+      easing: 'ease-out',
+    });
   }, []);
 
   // 快照就绪后同步初始大纲高亮，并恢复同会话位置或「返回上次阅读」的列表与段落锚点
@@ -3247,33 +3233,75 @@ export function VaultFullPageApp() {
     [settings.reader],
   );
 
+  const switchSmartView = (view: SmartView, isDrawer: boolean) => {
+    const switchNav = () => {
+      if (selectedFolderId !== null || smartView !== view) {
+        captureReturnViewBeforeSwitch();
+      }
+      setSelectedFolderId(null);
+      setSmartView(view);
+      setSessionReadIds(new Set());
+      setConfirmEmptyTrash(false);
+      setPendingBatchAction(null);
+      if (view !== 'review') {
+        setPendingDirtyAction(null);
+        setReviewConfidenceFilter('all');
+        if (sortBy === 'confidence') setSortBy('createdAt');
+      }
+      exitBulkMode();
+      if (isNarrowLayout) {
+        savedListScrollTopRef.current = 0;
+        setNarrowPane('list');
+      }
+      if (isDrawer) closeDrawerSidebar('nav');
+    };
+    if (isReviewView && view !== 'review') {
+      runWithReviewDraftGuard('是否先保存草稿再离开审核台', switchNav);
+    } else {
+      switchNav();
+    }
+  };
+
   const renderSidebarContent = (isDrawer: boolean) => (
     <>
-      <div className="flex h-[58px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5">
+      <div className="flex h-[46px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <VaultLogo className="h-7 w-7 shrink-0" />
           <div className="min-w-0">
             <div className="truncate text-[15px] font-bold leading-tight tracking-tight text-[var(--text-primary)]">
               DoKeep
             </div>
-            <div className="truncate text-[11px] text-[var(--text-muted)]">
-              独立阅读库 · v{appVersion}
-            </div>
           </div>
         </div>
-        <Button
-          ref={!isDrawer ? inlineSidebarCollapseRef : undefined}
-          variant="ghost"
-          size="icon"
-          aria-label={isDrawer ? '关闭左侧导航' : '收起左侧栏'}
-          title={isDrawer ? '关闭导航 (Esc)' : '收起导航'}
-          onClick={handleCloseSidebar}
-        >
-          <PanelLeftClose className="h-4 w-4" />
-        </Button>
+        <div className="flex items-center">
+          <Button
+            data-testid="vault-open-help-btn"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-7 shrink-0"
+            aria-label="使用帮助与快捷键"
+            title="使用帮助与快捷键"
+            onClick={() => {
+              if (isDrawer) closeDrawerSidebar('modal');
+              openSettingsModal('help');
+            }}
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            ref={!isDrawer ? inlineSidebarCollapseRef : undefined}
+            variant="ghost"
+            size="icon"
+            aria-label={isDrawer ? '关闭左侧导航' : '收起左侧栏'}
+            title={isDrawer ? '关闭导航 (Esc)' : '收起导航'}
+            onClick={handleCloseSidebar}
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </Button>
+        </div>
       </div>
 
-      <div className="flex-1 space-y-5 overflow-y-auto px-2.5 py-3 text-[13px]">
+      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2.5 py-2 text-[13px]">
         {/* 智能视图 */}
         <div className="space-y-0.5">
           <div className="flex items-center justify-between px-2 pb-1">
@@ -3281,153 +3309,88 @@ export function VaultFullPageApp() {
               我的收藏
             </span>
           </div>
-          {[
-            { key: 'all' as const, label: '全部收藏', count: bookmarks.length, icon: Inbox },
-            {
-              key: 'starred' as const,
-              label: '星标精选',
-              count: stats.starredCount,
-              icon: Star,
-            },
-            { key: 'unread' as const, label: '未读待看', count: unreadCount, icon: Circle },
-            {
-              key: 'review' as const,
-              label: 'AI 待审核',
-              count: stats.reviewAiCount,
-              icon: Sparkles,
-            },
-            {
-              key: 'broken' as const,
-              label: '失效 / 无权限',
-              count: brokenCount,
-              icon: AlertTriangle,
-            },
-            {
-              key: 'trash' as const,
-              label: '回收站',
-              count: trashBookmarks.length,
-              icon: Trash2,
-            },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = !selectedFolderId && smartView === item.key;
-            const isStarNav = item.key === 'starred';
-            const isHighlightCount =
-              item.count > 0 && (item.key === 'unread' || item.key === 'review');
-            const countTone =
-              item.count === 0
-                ? 'text-[var(--text-muted)] opacity-45'
-                : active
-                  ? isStarNav
-                    ? 'text-[var(--warning-text)]'
-                    : 'text-[var(--accent-text)]'
-                  : isStarNav
-                    ? 'text-[var(--warning-text)]'
-                    : isHighlightCount
-                      ? 'text-[var(--accent-text)]'
-                      : 'text-[var(--text-muted)]';
-            return (
-              <button
-                key={item.key}
-                type="button"
-                data-testid={`nav-${item.key}`}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => {
-                  const switchNav = () => {
-                    if (selectedFolderId !== null || smartView !== item.key) {
-                      captureReturnViewBeforeSwitch();
-                    }
-                    setSelectedFolderId(null);
-                    setSmartView(item.key);
-                    setSessionReadIds(new Set());
-                    setConfirmEmptyTrash(false);
-                    setPendingBatchAction(null);
-                    if (item.key !== 'review') {
-                      setPendingDirtyAction(null);
-                      setReviewConfidenceFilter('all');
-                      if (sortBy === 'confidence') setSortBy('createdAt');
-                    }
-                    exitBulkMode();
-                    if (isNarrowLayout) {
-                      savedListScrollTopRef.current = 0;
-                      setNarrowPane('list');
-                    }
-                    if (isDrawer) closeDrawerSidebar('nav');
-                  };
-                  if (isReviewView && item.key !== 'review') {
-                    runWithReviewDraftGuard('是否先保存草稿再离开审核台', switchNav);
-                  } else {
-                    switchNav();
-                  }
-                }}
-                className={cn(
-                  'flex min-h-8 w-full items-center justify-between rounded-[var(--radius-control)] px-2.5 py-1.5 font-medium transition-colors duration-120 ease-out cursor-pointer',
-                  active
+          <div className="grid grid-cols-2 gap-0.5">
+            {[
+              { key: 'all' as const, label: '全部收藏', count: bookmarks.length, icon: Inbox },
+              {
+                key: 'starred' as const,
+                label: '星标',
+                count: stats.starredCount,
+                icon: Star,
+              },
+              { key: 'unread' as const, label: '未读', count: unreadCount, icon: Circle },
+              {
+                key: 'review' as const,
+                label: '待审核',
+                count: stats.reviewAiCount,
+                icon: Sparkles,
+              },
+              {
+                key: 'broken' as const,
+                label: '失效',
+                count: brokenCount,
+                icon: AlertTriangle,
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = !selectedFolderId && smartView === item.key;
+              const isStarNav = item.key === 'starred';
+              const isHighlightCount =
+                item.count > 0 && (item.key === 'unread' || item.key === 'review');
+              const countTone =
+                item.count === 0
+                  ? 'text-[var(--text-muted)] opacity-45'
+                  : active
                     ? isStarNav
-                      ? 'bg-[var(--warning-soft)] text-[var(--warning-text)]'
-                      : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Icon
-                    className={cn(
-                      'h-4 w-4 shrink-0',
-                      isStarNav && (active || item.count > 0)
-                        ? 'fill-amber-400 text-amber-500'
-                        : active
-                          ? 'text-[var(--accent-text)]'
-                          : 'text-[var(--text-muted)]',
-                    )}
-                  />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                <span
-                  className={cn('ml-2 shrink-0 text-[12px] font-medium tabular-nums', countTone)}
+                      ? 'text-[var(--warning-text)]'
+                      : 'text-[var(--accent-text)]'
+                    : isStarNav
+                      ? 'text-[var(--warning-text)]'
+                      : isHighlightCount
+                        ? 'text-[var(--accent-text)]'
+                        : 'text-[var(--text-muted)]';
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  data-testid={`nav-${item.key}`}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => switchSmartView(item.key, isDrawer)}
+                  className={cn(
+                    'flex min-w-0 items-center justify-between rounded-md px-2 text-[12px] font-medium transition-colors cursor-pointer',
+                    item.key === 'all' ? 'col-span-2 h-8' : 'h-7 px-1.5',
+                    active
+                      ? isStarNav
+                        ? 'bg-[var(--warning-soft)] text-[var(--warning-text)]'
+                        : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
+                  )}
                 >
-                  {item.count}
-                </span>
-              </button>
-            );
-          })}
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <Icon
+                      className={cn(
+                        'size-3.5 shrink-0',
+                        isStarNav && (active || item.count > 0)
+                          ? 'fill-amber-400 text-amber-500'
+                          : active
+                            ? 'text-[var(--accent-text)]'
+                            : 'text-[var(--text-muted)]',
+                      )}
+                    />
+                    <span className="truncate" title={item.label}>
+                      {item.label}
+                    </span>
+                  </span>
+                  <span
+                    className={cn('ml-1 shrink-0 text-[11px] font-medium tabular-nums', countTone)}
+                  >
+                    {item.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-
-        {settingsLoaded && (
-          <NativeTaskPanel
-            settings={settings}
-            bookmarks={bookmarks}
-            reviewCount={stats.reviewAiCount}
-            onOpenReview={() => {
-              if (!isReviewView) captureReturnViewBeforeSwitch();
-              setSelectedFolderId(null);
-              setSmartView('review');
-              setSessionReadIds(new Set());
-              exitBulkMode();
-              if (isNarrowLayout) {
-                savedListScrollTopRef.current = 0;
-                setNarrowPane('list');
-              }
-              if (isDrawer) closeDrawerSidebar('nav');
-            }}
-            onOpenBroken={() => {
-              captureReturnViewBeforeSwitch();
-              setSelectedFolderId(null);
-              setSmartView('broken');
-              setSessionReadIds(new Set());
-              exitBulkMode();
-              if (isNarrowLayout) {
-                savedListScrollTopRef.current = 0;
-                setNarrowPane('list');
-              }
-              if (isDrawer) closeDrawerSidebar('nav');
-            }}
-            openSettings={(tab) => {
-              if (isDrawer) closeDrawerSidebar('modal');
-              openSettingsModal(tab);
-            }}
-            flash={flash}
-          />
-        )}
 
         {/* 自定义分类目录（语义专属极简图标 + 空目录柔和降噪） */}
         <div className="space-y-0.5">
@@ -3491,7 +3454,7 @@ export function VaultFullPageApp() {
                 key={folder.id}
                 data-testid={`sidebar-folder-row-${folder.id}`}
                 className={cn(
-                  'group flex min-h-8 items-center justify-between rounded-[var(--radius-control)] px-2.5 py-1.5 font-medium transition-colors duration-120 ease-out',
+                  'group flex min-h-[30px] items-center justify-between rounded-[var(--radius-control)] px-2.5 py-0.5 font-medium transition-colors duration-120 ease-out',
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                     : cn(
@@ -3622,7 +3585,7 @@ export function VaultFullPageApp() {
                               role="menuitem"
                               data-testid={`sidebar-folder-rename-${folder.id}`}
                               onClick={() => handleStartRenameFolder(folder.id, folder.name)}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-0.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
                             >
                               <Pencil className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                               重命名
@@ -3633,7 +3596,7 @@ export function VaultFullPageApp() {
                               disabled={!canMoveUp}
                               data-testid={`sidebar-folder-up-${folder.id}`}
                               onClick={() => void handleMoveFolderOrder(folder.id, 'up')}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] disabled:opacity-40 cursor-pointer"
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-0.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] disabled:opacity-40 cursor-pointer"
                             >
                               <ArrowUp className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                               上移
@@ -3644,7 +3607,7 @@ export function VaultFullPageApp() {
                               disabled={!canMoveDown}
                               data-testid={`sidebar-folder-down-${folder.id}`}
                               onClick={() => void handleMoveFolderOrder(folder.id, 'down')}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] disabled:opacity-40 cursor-pointer"
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-0.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] disabled:opacity-40 cursor-pointer"
                             >
                               <ArrowDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                               下移
@@ -3659,7 +3622,7 @@ export function VaultFullPageApp() {
                             if (isDrawer) closeDrawerSidebar('modal');
                             openSettingsModal('folders');
                           }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-0.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
                         >
                           <FolderCog className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                           {folder.isSystem ? '编辑图标与说明' : '合并 / 管理分类'}
@@ -3674,7 +3637,7 @@ export function VaultFullPageApp() {
                                 setFolderMenuId(null);
                                 void handleDeleteFolder(folder.id, folder.name);
                               }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--danger-text)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-0.5 text-left text-xs text-[var(--danger-text)] hover:bg-[var(--danger-soft)] cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                               移回待整理并删除
@@ -3707,6 +3670,16 @@ export function VaultFullPageApp() {
                     清除
                   </button>
                 )}
+                {topTags.length > 8 && (
+                  <button
+                    type="button"
+                    aria-expanded={showAllSidebarTags}
+                    onClick={() => setShowAllSidebarTags((open) => !open)}
+                    className="text-[11px] hover:text-[var(--accent-text)]"
+                  >
+                    {showAllSidebarTags ? '收起' : '更多'}
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="sidebar-manage-tags-btn"
@@ -3721,7 +3694,7 @@ export function VaultFullPageApp() {
               </div>
             </div>
             <div className="flex flex-wrap gap-1.5 px-1.5">
-              {topTags.map(([tag, count]) => (
+              {(showAllSidebarTags ? topTags : topTags.slice(0, 8)).map(([tag, count]) => (
                 <button
                   key={tag}
                   type="button"
@@ -3736,14 +3709,14 @@ export function VaultFullPageApp() {
                     if (isDrawer) closeDrawerSidebar('nav');
                   }}
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-[var(--radius-chip)] px-2 py-0.5 text-[12px] transition-colors duration-120 cursor-pointer',
+                    'inline-flex items-center gap-1 rounded-[var(--radius-chip)] max-w-[7.5rem] px-1.5 py-0.5 text-[11px] transition-colors duration-120 cursor-pointer',
                     selectedTag === tag
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                       : 'bg-[var(--bg-muted)] text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
                   )}
                 >
-                  <span>#{tag}</span>
-                  <span className="opacity-65 tabular-nums">{count}</span>
+                  <span className="truncate">{tag}</span>
+                  <span className="text-[10px] opacity-65 tabular-nums">{count}</span>
                 </button>
               ))}
             </div>
@@ -3752,36 +3725,74 @@ export function VaultFullPageApp() {
       </div>
 
       <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)] px-2.5 py-2.5 text-[12px] text-[var(--text-muted)]">
-        <div className="truncate px-0.5 tabular-nums">
-          快照 {stats.snapshotCount} 份 · {formatBytes(stats.snapshotCompressedBytes)}
-        </div>
+        {settingsLoaded && (
+          <NativeTaskPanel
+            settings={settings}
+            bookmarks={bookmarks}
+            reviewCount={stats.reviewAiCount}
+            onOpenReview={() => {
+              if (!isReviewView) captureReturnViewBeforeSwitch();
+              setSelectedFolderId(null);
+              setSmartView('review');
+              setSessionReadIds(new Set());
+              exitBulkMode();
+              if (isNarrowLayout) {
+                savedListScrollTopRef.current = 0;
+                setNarrowPane('list');
+              }
+              if (isDrawer) closeDrawerSidebar('nav');
+            }}
+            onOpenBroken={() => {
+              captureReturnViewBeforeSwitch();
+              setSelectedFolderId(null);
+              setSmartView('broken');
+              setSessionReadIds(new Set());
+              exitBulkMode();
+              if (isNarrowLayout) {
+                savedListScrollTopRef.current = 0;
+                setNarrowPane('list');
+              }
+              if (isDrawer) closeDrawerSidebar('nav');
+            }}
+            openSettings={(tab) => {
+              if (isDrawer) closeDrawerSidebar('modal');
+              openSettingsModal(tab);
+            }}
+            flash={flash}
+          />
+        )}
+
         <div className="flex items-center gap-1">
           <Button
             data-testid="vault-open-settings-btn"
             variant="outline"
             size="md"
-            className="min-w-0 flex-1 justify-start gap-1.5 px-2 whitespace-nowrap"
+            className="h-[30px] min-w-0 flex-1 justify-start gap-1.5 px-2 whitespace-nowrap"
+            title={`快照 ${stats.snapshotCount} 份 · ${formatBytes(stats.snapshotCompressedBytes)}`}
             onClick={() => {
               if (isDrawer) closeDrawerSidebar('modal');
-              openSettingsModal('review');
+              openSettingsModal('general');
             }}
           >
             <Settings className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">管理与设置</span>
           </Button>
           <Button
-            data-testid="vault-open-help-btn"
             variant="outline"
             size="icon"
-            className="h-8 w-7 shrink-0"
-            aria-label="使用帮助与快捷键"
-            title="使用帮助与快捷键"
-            onClick={() => {
-              if (isDrawer) closeDrawerSidebar('modal');
-              openSettingsModal('help');
-            }}
+            data-testid="nav-trash"
+            aria-label="回收站"
+            aria-current={!selectedFolderId && smartView === 'trash' ? 'page' : undefined}
+            title={`回收站 · ${trashBookmarks.length}`}
+            onClick={() => switchSmartView('trash', isDrawer)}
+            className="relative h-[30px] min-w-8 shrink-0 gap-0.5 px-1"
           >
-            <HelpCircle className="h-3.5 w-3.5" />
+            <Trash2 className="size-3.5" />
+            {trashBookmarks.length > 0 && (
+              <span className="absolute -top-1.5 -right-1 min-w-3.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-0.5 text-[9px] leading-3 text-[var(--text-secondary)] tabular-nums">
+                {trashBookmarks.length}
+              </span>
+            )}
           </Button>
           <Button
             variant="outline"
@@ -3815,7 +3826,7 @@ export function VaultFullPageApp() {
       {showInlineSidebar && (
         <aside
           aria-label="主导航"
-          className="flex w-[clamp(188px,13.3%,242px)] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-base)]"
+          className="flex w-[clamp(210px,16.4%,242px)] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-base)]"
         >
           {renderSidebarContent(false)}
         </aside>
@@ -3852,7 +3863,7 @@ export function VaultFullPageApp() {
           aria-hidden={isDrawerActive || undefined}
           className={cn(
             'dokeep-list-pane flex min-w-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]',
-            isNarrowLayout ? 'w-full border-r-0' : 'w-[clamp(298px,22%,410px)] shrink-0',
+            isNarrowLayout ? 'w-full border-r-0' : 'w-[clamp(300px,24.3%,410px)] shrink-0',
           )}
         >
           {!showReaderPane && savedReturnView && (
@@ -4562,17 +4573,14 @@ export function VaultFullPageApp() {
                   const isBulkChecked =
                     bulkMode && group.items.every((b) => bulkSelectedIds.has(b.id));
                   const folder = foldersMap.get(item.folderId);
-                  const visibleItemTags = group.mergedTags.slice(0, 3);
-                  const extraItemTagCount = Math.max(
-                    0,
-                    group.mergedTags.length - visibleItemTags.length,
-                  );
                   const isPendingDelete = !isTrashView && pendingDeleteKeys.has(group.key);
                   const floorsBrief = group.isMultiPost ? formatGroupFloorsBrief(group.items) : '';
-                  const matchedFloors =
-                    group.isMultiPost && searchMatchedIds
-                      ? group.items.filter((b) => searchMatchedIds.has(b.id))
-                      : [];
+                  const matchedFloorLabels = searchQuery.trim()
+                    ? group.items
+                        .filter((floor) => searchMatchedIds?.has(floor.id))
+                        .map((floor) => buildFloorLabel(floor.postNumber))
+                    : [];
+
                   const isGroupRead = !group.hasUnread;
 
                   return (
@@ -4605,36 +4613,18 @@ export function VaultFullPageApp() {
                           data-bulk-checked={isBulkChecked ? 'true' : 'false'}
                           data-selected={isSelected ? 'true' : 'false'}
                           className={cn(
-                            'group relative overflow-hidden border-b border-[var(--border-subtle)] transition-colors duration-120 ease-out',
-                            bulkMode
-                              ? isBulkChecked
-                                ? isTrashView
-                                  ? 'bg-[var(--danger-soft)]'
-                                  : 'bg-[var(--accent-soft)]'
-                                : 'bg-transparent hover:bg-[var(--bg-surface-hover)]'
-                              : isSelected
-                                ? 'bg-[var(--bg-selected)] shadow-[inset_0_0_0_1px_var(--bg-selected-border)]'
-                                : 'bg-transparent hover:bg-[var(--bg-surface-hover)]',
+                            'dokeep-list-card group mx-2',
+                            bulkMode &&
+                              isBulkChecked &&
+                              (isTrashView ? 'bg-[var(--danger-soft)]' : 'bg-[var(--accent-soft)]'),
                           )}
                         >
-                          {/* 选中态 / 多选勾选态左侧 3px 竖条，不单靠颜色区分 */}
-                          {((!bulkMode && isSelected) || (bulkMode && isBulkChecked)) && (
-                            <span
-                              aria-hidden="true"
-                              className={cn(
-                                'absolute top-0 bottom-0 left-0 w-[3px]',
-                                isTrashView ? 'bg-rose-500' : 'bg-[var(--accent-text)]',
-                              )}
-                            />
-                          )}
-
                           <button
                             type="button"
                             aria-current={!bulkMode && isSelected ? 'true' : undefined}
                             onClick={(e) => handleCardSelectClick(e, group)}
                             className={cn(
-                              'flex w-full items-start gap-2.5 px-4 py-3.5 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] cursor-pointer',
-                              !bulkMode && 'pr-14',
+                              'dokeep-card-open flex w-full items-start gap-2 px-3 pt-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] cursor-pointer',
                             )}
                           >
                             {bulkMode && (
@@ -4659,319 +4649,259 @@ export function VaultFullPageApp() {
                             )}
 
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-start justify-between gap-2">
-                                <span
-                                  className={cn(
-                                    'line-clamp-2 text-[15px] font-semibold leading-[1.45] transition-colors duration-120',
-                                    !bulkMode && isSelected
-                                      ? isTrashView
-                                        ? 'text-[var(--danger-text)]'
-                                        : 'text-[var(--text-primary)]'
-                                      : 'text-[var(--text-primary)]',
-                                  )}
-                                >
-                                  {!isTrashView && !isGroupRead && (
-                                    <>
-                                      <span
-                                        aria-hidden="true"
-                                        className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-text)] align-middle"
-                                      />
-                                      <span className="sr-only">未读：</span>
-                                    </>
-                                  )}
+                              <div className="dokeep-card-title-wrap dokeep-card-gutter relative">
+                                {!isTrashView && !isGroupRead && (
+                                  <>
+                                    <span aria-hidden="true" className="dokeep-card-unread" />
+                                    <span className="sr-only">未读：</span>
+                                  </>
+                                )}
+                                <span className="dokeep-card-title line-clamp-2 wrap-anywhere text-[15px] font-semibold leading-snug">
                                   {item.title}
                                 </span>
-                                {group.isMultiPost ? (
-                                  <span
-                                    data-testid="vault-group-floor-badge"
-                                    title={`已合并同帖 ${group.items.length} 个楼层：${floorsBrief}`}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-text)]"
-                                  >
-                                    <Layers className="h-3 w-3" />
-                                    {group.items.length}楼
-                                  </span>
-                                ) : (
-                                  item.postNumber > 1 && (
-                                    <Badge tone="indigo">#{item.postNumber}</Badge>
-                                  )
-                                )}
                               </div>
 
-                              {group.isMultiPost && (
-                                <div
-                                  data-testid="vault-group-floors-brief"
-                                  className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--accent-text)] opacity-90"
-                                >
-                                  <span className="truncate">{floorsBrief}</span>
-                                  {matchedFloors.length > 0 &&
-                                    matchedFloors.length < group.items.length && (
-                                      <span className="rounded bg-[var(--accent-soft)] px-1 py-0.2 text-[11px]">
-                                        命中{' '}
-                                        {matchedFloors
-                                          .slice(0, 2)
-                                          .map((b) => buildFloorLabel(b.postNumber))
-                                          .join('·')}
-                                      </span>
-                                    )}
-                                </div>
-                              )}
-
                               {(item.summary || item.excerpt || item.legacySummary) && (
-                                <p className="mt-1.5 line-clamp-2 text-[13px] leading-[1.6] text-[var(--text-secondary)]">
+                                <p className="dokeep-card-gutter mt-1.5 line-clamp-2 text-[13px] leading-[1.6] text-[var(--text-secondary)]">
                                   {item.summary || item.excerpt || item.legacySummary}
                                 </p>
                               )}
-
-                              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 text-[12px] text-[var(--text-muted)]">
-                                <div className="flex flex-wrap items-center gap-1">
-                                  <FolderChip
-                                    folderId={folder?.id ?? item.folderId}
-                                    icon={folder?.icon}
-                                    name={folder?.name ?? '待整理'}
-                                  />
-                                  <span
-                                    data-testid="vault-item-source"
-                                    className="rounded-[var(--radius-chip)] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]"
-                                  >
-                                    {formatBookmarkSourcesSummary(group.items)}
-                                  </span>
-                                  {isTrashView && item.deletedAt && (
-                                    <Badge tone="rose">
-                                      {formatTrashRemaining(
-                                        item.deletedAt,
-                                        settings.trashRetentionDays,
-                                      )}
-                                    </Badge>
-                                  )}
-                                  {!isTrashView && isReviewView && item.aiSuggestion ? (
-                                    <>
-                                      {typeof item.aiSuggestion.confidence === 'number' &&
-                                      Number.isFinite(item.aiSuggestion.confidence) ? (
-                                        <Badge
-                                          data-testid="review-card-confidence"
-                                          tone={
-                                            item.aiSuggestion.confidence >= 0.9
-                                              ? 'emerald'
-                                              : item.aiSuggestion.confidence < 0.8
-                                                ? 'amber'
-                                                : 'neutral'
-                                          }
-                                        >
-                                          {Math.round(item.aiSuggestion.confidence * 100)}%
-                                        </Badge>
-                                      ) : (
-                                        <Badge data-testid="review-card-confidence" tone="neutral">
-                                          未知
-                                        </Badge>
-                                      )}
-                                      {item.aiSuggestion.folderName.trim() && (
-                                        <Badge
-                                          tone={
-                                            folders.some(
-                                              (f) =>
-                                                f.name.trim().toLowerCase() ===
-                                                item.aiSuggestion!.folderName.trim().toLowerCase(),
-                                            )
-                                              ? 'teal'
-                                              : 'amber'
-                                          }
-                                        >
-                                          {folders.some(
-                                            (f) =>
-                                              f.name.trim().toLowerCase() ===
-                                              item.aiSuggestion!.folderName.trim().toLowerCase(),
-                                          )
-                                            ? `建议→${item.aiSuggestion.folderName.trim()}`
-                                            : `新建→${item.aiSuggestion.folderName.trim()}`}
-                                        </Badge>
-                                      )}
-                                    </>
-                                  ) : (
-                                    !isTrashView &&
-                                    group.hasReview && <Badge tone="indigo">待审核</Badge>
-                                  )}
-                                  {!isTrashView && group.hasDeletedAlive && (
-                                    <Badge tone="rose">404</Badge>
-                                  )}
-                                  {!selectedFolderId && smartView === 'unread' && isGroupRead && (
-                                    <Badge tone="emerald">已读</Badge>
-                                  )}
-                                  {visibleItemTags.length > 0
-                                    ? visibleItemTags.map((tag) => (
-                                        <span
-                                          key={tag}
-                                          className="rounded-[var(--radius-chip)] bg-[var(--bg-muted)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
-                                        >
-                                          #{tag}
-                                        </span>
-                                      ))
-                                    : group.mergedDiscourseTags.slice(0, 3).map((tag) => (
-                                        <span
-                                          key={`orig-${tag}`}
-                                          data-testid="vault-discourse-fallback-tag"
-                                          title="原帖标签（辅助展示）"
-                                          className="rounded-[var(--radius-chip)] border border-dashed border-[var(--border-strong)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]"
-                                        >
-                                          #{tag}
-                                        </span>
-                                      ))}
-                                  {extraItemTagCount > 0 && (
-                                    <span className="px-0.5 text-[11px] text-[var(--text-muted)]">
-                                      +{extraItemTagCount}
-                                    </span>
-                                  )}
-                                </div>
-                                {(() => {
-                                  const groupImportedAt =
-                                    sortBy === 'importedAt' && sortOrder === 'asc'
-                                      ? group.earliestImportedAt
-                                      : group.latestImportedAt;
-                                  return (
-                                    <span className="inline-flex shrink-0 items-center gap-1.5">
-                                      {!isTrashView && isGroupRead && (
-                                        <span
-                                          data-testid="vault-item-read-indicator"
-                                          title="已读"
-                                          className="inline-flex items-center text-[var(--accent-text)]"
-                                        >
-                                          <CheckCircle2
-                                            className="h-3.5 w-3.5"
-                                            aria-hidden="true"
-                                          />
-                                          <span className="sr-only">已读</span>
-                                        </span>
-                                      )}
-                                      <span
-                                        data-testid="vault-item-time"
-                                        className="shrink-0 text-[12px] tabular-nums"
-                                        title={
-                                          isTrashView && item.deletedAt
-                                            ? `删除于 ${new Date(item.deletedAt).toLocaleString('zh-CN')}`
-                                            : sortBy === 'importedAt'
-                                              ? groupImportedAt !== undefined
-                                                ? `导入于 ${new Date(groupImportedAt).toLocaleString('zh-CN')}`
-                                                : '暂无原生导入时间（插件收藏或旧版数据）'
-                                              : sortBy === 'postCreatedAt'
-                                                ? group.earliestPostCreatedAt
-                                                  ? `发帖于 ${new Date(group.earliestPostCreatedAt).toLocaleString('zh-CN')}`
-                                                  : '暂未获取原帖发帖时间，回退按收藏时间展示'
-                                                : sortBy === 'updatedAt'
-                                                  ? `修改于 ${new Date(group.latestUpdatedAt).toLocaleString('zh-CN')}`
-                                                  : group.latestImportedAt !== undefined
-                                                    ? `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')} · 导入于 ${new Date(group.latestImportedAt).toLocaleString('zh-CN')}`
-                                                    : `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')}`
-                                        }
-                                      >
-                                        {isTrashView && item.deletedAt
-                                          ? `删于 ${formatRelativeTime(item.deletedAt)}`
-                                          : sortBy === 'importedAt'
-                                            ? groupImportedAt !== undefined
-                                              ? `导于 ${formatRelativeTime(groupImportedAt)}`
-                                              : '无导入时间'
-                                            : sortBy === 'postCreatedAt'
-                                              ? group.earliestPostCreatedAt
-                                                ? `发于 ${formatRelativeTime(group.earliestPostCreatedAt)}`
-                                                : `藏于 ${formatRelativeTime(group.latestCreatedAt)}`
-                                              : sortBy === 'updatedAt'
-                                                ? `改于 ${formatRelativeTime(group.latestUpdatedAt)}`
-                                                : formatRelativeTime(group.latestCreatedAt)}
-                                      </span>
-                                    </span>
-                                  );
-                                })()}
-                              </div>
                             </div>
                           </button>
 
-                          {/* 卡片右上角快捷操作（默认低调隐退，悬停/聚焦显现，已星标常驻） */}
-                          {!bulkMode && (
-                            <div className="absolute top-3 right-2.5 flex items-center gap-0.5">
-                              {isTrashView ? (
+                          <div
+                            className={cn(
+                              'mt-1 flex items-center justify-between gap-1.5 pr-3 pb-2.5 text-[11px] text-[var(--text-muted)]',
+                              bulkMode ? 'pl-[45px]' : 'pl-[21px]',
+                            )}
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap">
+                              {group.isMultiPost ? (
+                                <span
+                                  data-testid="vault-group-floor-badge"
+                                  title={`已合并同帖 ${group.items.length} 个楼层：${floorsBrief}${matchedFloorLabels.length ? ` · 命中 ${matchedFloorLabels.join(' · ')}` : ''}`}
+                                  className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-text)]"
+                                >
+                                  <Layers className="h-3 w-3" />
+                                  {group.items.length}楼
+                                </span>
+                              ) : (
+                                item.postNumber > 1 && (
+                                  <Badge tone="indigo">#{item.postNumber}</Badge>
+                                )
+                              )}
+                              <span className="dokeep-card-category" title={folder?.name}>
+                                {folder?.name ?? '待整理'}
+                              </span>
+                              {isTrashView && item.deletedAt && (
+                                <Badge tone="rose">
+                                  {formatTrashRemaining(
+                                    item.deletedAt,
+                                    settings.trashRetentionDays,
+                                  )}
+                                </Badge>
+                              )}
+                              {!isTrashView && isReviewView && item.aiSuggestion ? (
                                 <>
-                                  <button
-                                    type="button"
-                                    data-testid="vault-item-restore-btn"
-                                    aria-label="恢复收藏"
-                                    title="恢复到原分类"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleRestoreBookmark(item.id);
-                                    }}
-                                    className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
-                                  >
-                                    <RotateCcw className="h-3.5 w-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-testid="vault-item-perm-delete-btn"
-                                    aria-label="永久删除"
-                                    title="永久彻底删除"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handlePermanentDeleteBookmark(item.id);
-                                    }}
-                                    className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] cursor-pointer"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
+                                  {typeof item.aiSuggestion.confidence === 'number' &&
+                                  Number.isFinite(item.aiSuggestion.confidence) ? (
+                                    <Badge
+                                      data-testid="review-card-confidence"
+                                      tone={
+                                        item.aiSuggestion.confidence >= 0.9
+                                          ? 'emerald'
+                                          : item.aiSuggestion.confidence < 0.8
+                                            ? 'amber'
+                                            : 'neutral'
+                                      }
+                                    >
+                                      {Math.round(item.aiSuggestion.confidence * 100)}%
+                                    </Badge>
+                                  ) : (
+                                    <Badge data-testid="review-card-confidence" tone="neutral">
+                                      未知
+                                    </Badge>
+                                  )}
+                                  {item.aiSuggestion.folderName.trim() && (
+                                    <Badge
+                                      tone={
+                                        folders.some(
+                                          (f) =>
+                                            f.name.trim().toLowerCase() ===
+                                            item.aiSuggestion!.folderName.trim().toLowerCase(),
+                                        )
+                                          ? 'teal'
+                                          : 'amber'
+                                      }
+                                    >
+                                      {folders.some(
+                                        (f) =>
+                                          f.name.trim().toLowerCase() ===
+                                          item.aiSuggestion!.folderName.trim().toLowerCase(),
+                                      )
+                                        ? `建议→${item.aiSuggestion.folderName.trim()}`
+                                        : `新建→${item.aiSuggestion.folderName.trim()}`}
+                                    </Badge>
+                                  )}
                                 </>
                               ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    data-testid="vault-item-star-btn"
-                                    data-starred={group.hasStarred ? 'true' : 'false'}
-                                    aria-label={group.hasStarred ? '取消星标' : '加星标'}
-                                    title={group.hasStarred ? '取消星标' : '加入星标精选'}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleToggleGroupStar(group);
-                                    }}
-                                    className={cn(
-                                      'rounded-lg p-1.5 transition-all duration-120 cursor-pointer',
-                                      group.hasStarred
-                                        ? 'text-amber-500 hover:bg-amber-500/12'
-                                        : cn(
-                                            'text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-amber-500',
-                                            isSelected
-                                              ? 'opacity-55 hover:opacity-100 group-hover:opacity-100'
-                                              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
-                                          ),
+                                !isTrashView &&
+                                group.hasReview && <Badge tone="indigo">待审核</Badge>
+                              )}
+                              {!isTrashView && group.hasDeletedAlive && (
+                                <Badge tone="rose">404</Badge>
+                              )}
+                              {!isTrashView && group.hasForbiddenAlive && (
+                                <Badge tone="amber">无权限</Badge>
+                              )}
+                              {!isTrashView && item.aiStatus === 'failed' && (
+                                <Badge tone="rose">AI 失败</Badge>
+                              )}
+                              <CardTags
+                                tags={
+                                  group.mergedTags.length
+                                    ? group.mergedTags
+                                    : group.mergedDiscourseTags
+                                }
+                                fallbackTestId={
+                                  !group.mergedTags.length
+                                    ? 'vault-discourse-fallback-tag'
+                                    : undefined
+                                }
+                              />
+                            </div>
+                            <div className={bulkMode ? 'shrink-0' : 'dokeep-card-end'}>
+                              {(() => {
+                                const groupImportedAt =
+                                  sortBy === 'importedAt' && sortOrder === 'asc'
+                                    ? group.earliestImportedAt
+                                    : group.latestImportedAt;
+                                return (
+                                  <span className="dokeep-card-idle">
+                                    {!bulkMode && !isTrashView && group.hasStarred && (
+                                      <Star
+                                        aria-label="已加星标"
+                                        className="size-3.5 shrink-0 fill-amber-400 text-[var(--warning-text)]"
+                                      />
                                     )}
-                                  >
-                                    <Star
-                                      className={cn(
-                                        'h-3.5 w-3.5',
-                                        group.hasStarred && 'fill-amber-400 text-amber-500',
-                                      )}
-                                    />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-testid="vault-item-delete-btn"
-                                    aria-label="移入回收站"
-                                    title={
-                                      group.isMultiPost
-                                        ? `将本帖 ${group.items.length} 个楼层移入回收站`
-                                        : '移入回收站'
-                                    }
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleSoftDeleteGroup(group);
-                                    }}
-                                    className={cn(
-                                      'rounded-lg p-1.5 text-[var(--text-muted)] transition-all duration-120 hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] cursor-pointer',
-                                      isSelected
-                                        ? 'opacity-55 hover:opacity-100 group-hover:opacity-100'
-                                        : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
-                                    )}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                </>
+                                    <span
+                                      data-testid="vault-item-time"
+                                      className="whitespace-nowrap tabular-nums"
+                                      title={
+                                        isTrashView && item.deletedAt
+                                          ? `删除于 ${new Date(item.deletedAt).toLocaleString('zh-CN')}`
+                                          : sortBy === 'importedAt'
+                                            ? groupImportedAt !== undefined
+                                              ? `导入于 ${new Date(groupImportedAt).toLocaleString('zh-CN')}`
+                                              : '暂无原生导入时间（插件收藏或旧版数据）'
+                                            : sortBy === 'postCreatedAt'
+                                              ? group.earliestPostCreatedAt
+                                                ? `发帖于 ${new Date(group.earliestPostCreatedAt).toLocaleString('zh-CN')}`
+                                                : '暂未获取原帖发帖时间，回退按收藏时间展示'
+                                              : sortBy === 'updatedAt'
+                                                ? `修改于 ${new Date(group.latestUpdatedAt).toLocaleString('zh-CN')}`
+                                                : group.latestImportedAt !== undefined
+                                                  ? `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')} · 导入于 ${new Date(group.latestImportedAt).toLocaleString('zh-CN')}`
+                                                  : `收藏于 ${new Date(group.latestCreatedAt).toLocaleString('zh-CN')}`
+                                      }
+                                    >
+                                      {isTrashView && item.deletedAt
+                                        ? `删于 ${formatRelativeTime(item.deletedAt)}`
+                                        : sortBy === 'importedAt'
+                                          ? groupImportedAt !== undefined
+                                            ? `导于 ${formatRelativeTime(groupImportedAt)}`
+                                            : '无导入时间'
+                                          : sortBy === 'postCreatedAt'
+                                            ? group.earliestPostCreatedAt
+                                              ? `发于 ${formatRelativeTime(group.earliestPostCreatedAt)}`
+                                              : `藏于 ${formatRelativeTime(group.latestCreatedAt)}`
+                                            : sortBy === 'updatedAt'
+                                              ? `改于 ${formatRelativeTime(group.latestUpdatedAt)}`
+                                              : formatRelativeTime(group.latestCreatedAt)}
+                                    </span>
+                                  </span>
+                                );
+                              })()}
+                              {!bulkMode && (
+                                <div className="dokeep-card-actions">
+                                  {isTrashView ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        data-testid="vault-item-restore-btn"
+                                        aria-label="恢复收藏"
+                                        title="恢复到原分类"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleRestoreBookmark(item.id);
+                                        }}
+                                        className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)] cursor-pointer"
+                                      >
+                                        <RotateCcw className="h-3.5 w-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        data-testid="vault-item-perm-delete-btn"
+                                        aria-label="永久删除"
+                                        title="永久彻底删除"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handlePermanentDeleteBookmark(item.id);
+                                        }}
+                                        className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] cursor-pointer"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        data-testid="vault-item-star-btn"
+                                        data-starred={group.hasStarred ? 'true' : 'false'}
+                                        aria-label={group.hasStarred ? '取消星标' : '加星标'}
+                                        title={group.hasStarred ? '取消星标' : '加入星标精选'}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleToggleGroupStar(group);
+                                        }}
+                                        className={cn(
+                                          'rounded-lg p-1 transition-colors duration-120 cursor-pointer',
+                                          group.hasStarred
+                                            ? 'text-amber-500 hover:bg-amber-500/12'
+                                            : 'text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-amber-500',
+                                        )}
+                                      >
+                                        <Star
+                                          className={cn(
+                                            'h-3.5 w-3.5',
+                                            group.hasStarred && 'fill-amber-400 text-amber-500',
+                                          )}
+                                        />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        data-testid="vault-item-delete-btn"
+                                        aria-label="移入回收站"
+                                        title={
+                                          group.isMultiPost
+                                            ? `将本帖 ${group.items.length} 个楼层移入回收站`
+                                            : '移入回收站'
+                                        }
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleSoftDeleteGroup(group);
+                                        }}
+                                        className="rounded-lg p-1 text-[var(--text-muted)] transition-colors duration-120 hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] cursor-pointer"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
                               )}
                             </div>
-                          )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -5125,8 +5055,16 @@ export function VaultFullPageApp() {
             </div>
           ) : (
             <>
-              {/* 顶部精读工具栏（58px 高，分类左下锚定菜单 + 状态图标组 + 唯一主操作『打开原帖』 + 右下锚定更多菜单） */}
-              <header className="flex h-[58px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 sm:px-6">
+              {/* 顶部 2px 精读进度条（纯 GPU scaleX，零布局回流） */}
+              <div className="h-[2px] w-full shrink-0 bg-transparent">
+                <div
+                  data-testid="reader-progress-bar"
+                  className="h-full w-full origin-left dokeep-reader-progress transition-transform duration-75 ease-out"
+                  style={{ transform: `scaleX(${readProgress})` }}
+                />
+              </div>
+
+              <header className="flex h-[46px] shrink-0 items-center justify-between gap-1 border-b border-[var(--border-subtle)] px-2 sm:px-4">
                 <div className="flex min-w-0 items-center gap-1.5">
                   {isNarrowLayout && !focusMode && (
                     <>
@@ -5417,6 +5355,26 @@ export function VaultFullPageApp() {
                     </Button>
                   )}
 
+                  <Button
+                    data-testid="reader-note-toggle"
+                    variant="ghost"
+                    size="xs"
+                    aria-label="批注"
+                    aria-expanded={noteExpanded}
+                    data-has-note={Boolean(activeBookmark.note?.trim())}
+                    onClick={() => setNoteExpanded((open) => !open)}
+                    className={cn(
+                      'shrink-0',
+                      (noteExpanded || activeBookmark.note?.trim()) && 'text-[var(--accent-text)]',
+                    )}
+                  >
+                    <StickyNote className="size-3.5" />
+                    <span className="hidden min-[440px]:inline">批注</span>
+                    {!!activeBookmark.note?.trim() && (
+                      <span className="size-1.5 rounded-full bg-current" />
+                    )}
+                  </Button>
+
                   {!isTrashView && (
                     <Button
                       ref={readerUpdateBtnRef}
@@ -5438,7 +5396,7 @@ export function VaultFullPageApp() {
                     rel="noopener noreferrer"
                     title="打开原帖 (O)"
                     onClick={() => handleOpenOriginalPost(activeBookmark, activeGroup)}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent)] px-2.5 text-xs font-semibold text-[var(--accent-fg)] shadow-2xs transition-colors duration-120 ease-out active:scale-[0.98] hover:bg-[var(--accent-hover)] whitespace-nowrap sm:px-3"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--border-subtle)] px-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--accent-text)] whitespace-nowrap sm:px-3"
                   >
                     <ExternalLink className="h-4 w-4 shrink-0" />
                     <span>
@@ -5734,15 +5692,6 @@ export function VaultFullPageApp() {
                 </div>
               </header>
 
-              {/* 顶部 2px 精读进度条（纯 GPU scaleX，零布局回流） */}
-              <div className="h-[2px] w-full shrink-0 bg-transparent">
-                <div
-                  data-testid="reader-progress-bar"
-                  className="h-full w-full origin-left bg-[var(--accent-text)] transition-transform duration-75 ease-out"
-                  style={{ transform: `scaleX(${readProgress})` }}
-                />
-              </div>
-
               {/* 正文滚动容器 + 右侧分级大纲（阅读区 >=960px 停靠，否则覆盖抽屉） */}
               <div className="relative flex min-h-0 flex-1 overflow-hidden">
                 <div
@@ -5757,162 +5706,313 @@ export function VaultFullPageApp() {
                     style={articleStyle}
                     className="mx-auto w-full px-4 py-6 sm:px-8 sm:py-7"
                   >
-                    {/* 标题与元信息 */}
-                    <div className="space-y-3 border-b border-[var(--border-subtle)] pb-5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {activeGroup.isMultiPost ? (
+                    <div className="space-y-2.5">
+                      <h1 className="text-2xl font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
+                        {activeBookmark.title}
+                      </h1>
+                      <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                        <div className="dokeep-reader-meta flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
+                          {!activeGroup.isMultiPost && activeBookmark.postNumber > 1 && (
+                            <span className="shrink-0">第 #{activeBookmark.postNumber} 楼回复</span>
+                          )}
+                          {activeBookmark.contentType !== 'other' && (
+                            <span className="shrink-0 text-[var(--text-secondary)]">
+                              [{CONTENT_TYPE_LABELS[activeBookmark.contentType]}]
+                            </span>
+                          )}
+                          <span className="truncate">@{activeBookmark.author}</span>
+                          {activeBookmark.discourseCategory && (
+                            <span className="truncate">· {activeBookmark.discourseCategory}</span>
+                          )}
+                          {activeGroup.earliestPostCreatedAt && (
+                            <span
+                              className="hidden shrink-0 sm:inline"
+                              data-testid="reader-post-created-at"
+                              title={new Date(activeGroup.earliestPostCreatedAt).toLocaleString(
+                                'zh-CN',
+                              )}
+                            >
+                              · 发于 {formatShortDate(activeGroup.earliestPostCreatedAt).slice(5)}
+                            </span>
+                          )}
+                          {activeGroup.hasSnapshot && (
+                            <span className="hidden shrink-0 md:inline">
+                              · 约 {estimatedMinutes} 分钟
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="reader-meta-toggle"
+                            aria-expanded={metaDetailsExpanded}
+                            onClick={() => setMetaDetailsExpanded((open) => !open)}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded text-[var(--accent-text)] hover:bg-[var(--accent-soft)]"
+                          >
+                            详情与原帖标签
+                            {metaDetailsExpanded ? (
+                              <ChevronUp className="size-3" />
+                            ) : (
+                              <ChevronDown className="size-3" />
+                            )}
+                          </button>
+                        </div>
+                        {activeGroup.isMultiPost && (
                           <FloorTocMenu
                             items={activeGroup.items}
                             matchedIds={searchMatchedIds}
                             onJumpFloor={handleJumpToFloor}
                           />
+                        )}
+                      </div>
+                      {(activeBookmark.timeliness === 'time-sensitive' ||
+                        activeGroup.hasDeletedAlive ||
+                        activeGroup.hasForbiddenAlive) && (
+                        <div className="flex flex-wrap gap-1">
+                          {activeBookmark.timeliness === 'time-sensitive' && (
+                            <Badge tone="amber">
+                              <Clock className="size-3" />
+                              限时内容
+                            </Badge>
+                          )}
+                          {activeGroup.hasDeletedAlive && (
+                            <Badge tone="rose">原帖已 404（离线快照保护中）</Badge>
+                          )}
+                          {activeGroup.hasForbiddenAlive && (
+                            <Badge tone="amber">原帖无权限访问</Badge>
+                          )}
+                        </div>
+                      )}
+                      {metaDetailsExpanded &&
+                        (() => {
+                          const promotable = getPromotableDiscourseTags({
+                            tags: activeGroup.mergedTags,
+                            discourseTags: activeGroup.mergedDiscourseTags,
+                          });
+                          const linkCount = activeGroup.mergedExtractedLinks.length;
+                          return (
+                            <div
+                              data-testid="reader-meta-details"
+                              className="space-y-2 p-2 text-xs text-[var(--text-secondary)]"
+                            >
+                              <dl
+                                data-testid="reader-time-details"
+                                className="grid grid-cols-1 gap-x-6 gap-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[11.5px] text-[var(--text-secondary)] sm:grid-cols-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <dt className="text-[var(--text-muted)]">收藏时间</dt>
+                                  <dd className="tabular-nums">
+                                    {new Date(activeGroup.latestCreatedAt).toLocaleString('zh-CN')}
+                                  </dd>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <dt className="text-[var(--text-muted)]">首次导入</dt>
+                                  <dd className="tabular-nums">
+                                    {activeGroup.earliestImportedAt !== undefined
+                                      ? new Date(activeGroup.earliestImportedAt).toLocaleString(
+                                          'zh-CN',
+                                        )
+                                      : activeGroup.items.some((f) => hasNativeSource(f.source))
+                                        ? '未知'
+                                        : '手动收藏'}
+                                  </dd>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <dt className="text-[var(--text-muted)]">发帖时间</dt>
+                                  <dd className="tabular-nums">
+                                    {activeGroup.earliestPostCreatedAt
+                                      ? new Date(activeGroup.earliestPostCreatedAt).toLocaleString(
+                                          'zh-CN',
+                                        )
+                                      : '未知'}
+                                  </dd>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <dt className="text-[var(--text-muted)]">最近更新</dt>
+                                  <dd className="tabular-nums">
+                                    {new Date(activeGroup.latestUpdatedAt).toLocaleString('zh-CN')}
+                                  </dd>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <dt className="text-[var(--text-muted)]">数据来源</dt>
+                                  <dd className="truncate" data-testid="reader-source">
+                                    来源：
+                                    {formatBookmarkSourcesSummary(activeGroup.items)}
+                                  </dd>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <dt className="text-[var(--text-muted)]">离线快照</dt>
+                                  <dd className="tabular-nums">
+                                    {activeGroup.hasSnapshot
+                                      ? `${formatBytes(activeGroup.totalSnapshotBytes)} · 约 ${snapshotMd.length} 字`
+                                      : '暂无正文快照'}
+                                  </dd>
+                                </div>
+                              </dl>
+                              {(() => {
+                                const readerImportedAt =
+                                  sortBy === 'importedAt' && sortOrder === 'asc'
+                                    ? activeGroup.earliestImportedAt
+                                    : activeGroup.latestImportedAt;
+                                if (readerImportedAt !== undefined) {
+                                  return (
+                                    <span
+                                      data-testid="reader-imported-at"
+                                      title={new Date(readerImportedAt).toLocaleString('zh-CN')}
+                                    >
+                                      导入于 {new Date(readerImportedAt).toLocaleString('zh-CN')}
+                                    </span>
+                                  );
+                                }
+                                if (
+                                  activeGroup.items.some((floor) => hasNativeSource(floor.source))
+                                ) {
+                                  return (
+                                    <span data-testid="reader-imported-at">导入时间：未知</span>
+                                  );
+                                }
+                                return null;
+                              })()}
+                              {/* 原帖辅助标签（点击一键转为个人标签） */}
+                              {promotable.length > 0 && (
+                                <div
+                                  data-testid="reader-discourse-tags"
+                                  className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]"
+                                >
+                                  <span>原帖标签：</span>
+                                  {promotable.map((tag) => (
+                                    <button
+                                      key={`promote-${tag}`}
+                                      type="button"
+                                      data-testid="promote-discourse-tag"
+                                      title="点击转为个人标签（自动大小写归一化）"
+                                      onClick={() =>
+                                        void handlePromoteDiscourseTag(activeBookmark, tag)
+                                      }
+                                      className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px] hover:text-[var(--accent-text)] cursor-pointer"
+                                    >
+                                      <Plus className="h-2.5 w-2.5" />#{tag}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
+                              {/* 提取的高价值外链 */}
+                              {linkCount > 0 && (
+                                <div className="flex flex-wrap gap-2">
+                                  {activeGroup.mergedExtractedLinks.map((link) => (
+                                    <a
+                                      key={link.url}
+                                      href={link.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs hover:text-[var(--accent-text)]"
+                                    >
+                                      <Link2 className="h-3.5 w-3.5" />
+                                      <span>{link.label}</span>
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      {/* 个人标签管理 */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {activeGroup.mergedTags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="dokeep-reader-tag inline-flex items-center rounded-md border border-[var(--border-subtle)] px-1.5 py-0.5 text-xs text-[var(--text-secondary)]"
+                          >
+                            #{tag}
+                            <button
+                              type="button"
+                              aria-label={`移除标签 ${tag}`}
+                              onClick={() => void handleRemoveGroupTag(activeGroup, tag)}
+                              className="dokeep-reader-tag-remove text-[var(--text-muted)] hover:text-[var(--danger-text)] cursor-pointer"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+
+                        {addingTag ? (
+                          <div className="inline-flex items-center gap-1">
+                            <Input
+                              autoFocus
+                              value={newTagText}
+                              onChange={(e) => setNewTagText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void handleAddTag(activeBookmark);
+                                if (e.key === 'Escape') setAddingTag(false);
+                              }}
+                              placeholder="输入标签回车"
+                              className="h-6 w-28 text-xs"
+                            />
+                          </div>
                         ) : (
-                          activeBookmark.postNumber > 1 && (
-                            <Badge tone="indigo">第 #{activeBookmark.postNumber} 楼回复</Badge>
-                          )
-                        )}
-                        {activeBookmark.contentType !== 'other' && (
-                          <Badge tone="neutral">
-                            {CONTENT_TYPE_LABELS[activeBookmark.contentType]}
-                          </Badge>
-                        )}
-                        {activeBookmark.timeliness === 'time-sensitive' && (
-                          <Badge tone="amber">
-                            <Clock className="h-3 w-3" />
-                            限时内容
-                          </Badge>
-                        )}
-                        {activeGroup.hasDeletedAlive && (
-                          <Badge tone="rose">
-                            <AlertTriangle className="h-3 w-3" />
-                            原帖已 404（离线快照保护中）
-                          </Badge>
-                        )}
-                        {activeGroup.hasForbiddenAlive && (
-                          <Badge tone="amber">原帖无权限访问</Badge>
+                          <button
+                            type="button"
+                            aria-label="加标签"
+                            onClick={() => setAddingTag(true)}
+                            className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-[var(--border-strong)] px-2 py-0.5 text-[11px] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
+                          >
+                            <Plus className="h-3 w-3" />
+                            标签
+                          </button>
                         )}
                       </div>
 
-                      <h1 className="text-2xl font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
-                        {activeBookmark.title}
-                      </h1>
-
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
-                        <span>作者：@{activeBookmark.author}</span>
-                        {activeBookmark.discourseCategory && (
-                          <span>原板块：{activeBookmark.discourseCategory}</span>
-                        )}
-                        <span data-testid="reader-source">
-                          来源：{formatBookmarkSourcesSummary(activeGroup.items)}
-                        </span>
-                        {activeGroup.earliestPostCreatedAt && (
-                          <span
-                            data-testid="reader-post-created-at"
-                            title={new Date(activeGroup.earliestPostCreatedAt).toLocaleString(
-                              'zh-CN',
-                            )}
-                          >
-                            发帖于 {formatShortDate(activeGroup.earliestPostCreatedAt)}
-                          </span>
-                        )}
-                        <span>
-                          收藏于 {new Date(activeGroup.latestCreatedAt).toLocaleString('zh-CN')}
-                        </span>
-                        {(() => {
-                          const readerImportedAt =
-                            sortBy === 'importedAt' && sortOrder === 'asc'
-                              ? activeGroup.earliestImportedAt
-                              : activeGroup.latestImportedAt;
-                          if (readerImportedAt !== undefined) {
-                            return (
-                              <span
-                                data-testid="reader-imported-at"
-                                title={new Date(readerImportedAt).toLocaleString('zh-CN')}
+                      {noteExpanded ? (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                              <StickyNote className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                              个人批注
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {noteSaveState === 'saving' && <span>保存中…</span>}
+                              {noteSaveState === 'saved' && (
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  已保存
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setNoteExpanded(false)}
+                                className="hover:text-[var(--text-primary)] cursor-pointer"
                               >
-                                导入于 {new Date(readerImportedAt).toLocaleString('zh-CN')}
-                              </span>
-                            );
-                          }
-                          if (activeGroup.items.some((floor) => hasNativeSource(floor.source))) {
-                            return <span data-testid="reader-imported-at">导入时间：未知</span>;
-                          }
-                          return null;
-                        })()}
-                        {activeGroup.hasSnapshot && (
-                          <span>
-                            快照 {formatBytes(activeGroup.totalSnapshotBytes)} · 约{' '}
-                            {estimatedMinutes} 分钟阅读
-                          </span>
-                        )}
+                                收起
+                              </button>
+                            </div>
+                          </div>
+                          <textarea
+                            data-testid="reader-note-input"
+                            aria-label="个人批注"
+                            rows={2}
+                            value={noteDraft}
+                            onChange={(e) => handleNoteChange(activeBookmark.id, e.target.value)}
+                            onBlur={() => {
+                              if (noteDirtyRef.current) {
+                                void persistNoteNow(activeBookmark.id, noteDraft);
+                              }
+                            }}
+                            placeholder="记下收藏原因、配置修改点或避坑备忘…"
+                            className="w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                          />
+                        </div>
+                      ) : noteDraft.trim() ? (
                         <button
                           type="button"
-                          data-testid="reader-time-details-btn"
-                          aria-expanded={timeDetailsExpanded}
-                          onClick={() => setTimeDetailsExpanded((v) => !v)}
-                          className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium text-[var(--accent-text)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                          data-testid="reader-note-preview"
+                          onClick={() => setNoteExpanded(true)}
+                          className="flex w-full items-center gap-2 rounded-md border-l-2 border-[var(--accent)]/60 bg-[var(--bg-control)] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
                         >
-                          <span>时间与快照详情</span>
-                          {timeDetailsExpanded ? (
-                            <ChevronUp className="h-3 w-3" />
-                          ) : (
-                            <ChevronDown className="h-3 w-3" />
-                          )}
+                          <StickyNote className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
+                          <span className="min-w-0 flex-1 truncate">{noteDraft.trim()}</span>
+                          <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                            编辑批注
+                          </span>
                         </button>
-                      </div>
-
-                      {timeDetailsExpanded && (
-                        <dl
-                          data-testid="reader-time-details"
-                          className="grid grid-cols-1 gap-x-6 gap-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[11.5px] text-[var(--text-secondary)] sm:grid-cols-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <dt className="text-[var(--text-muted)]">收藏时间</dt>
-                            <dd className="tabular-nums">
-                              {new Date(activeGroup.latestCreatedAt).toLocaleString('zh-CN')}
-                            </dd>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <dt className="text-[var(--text-muted)]">首次导入</dt>
-                            <dd className="tabular-nums">
-                              {activeGroup.earliestImportedAt !== undefined
-                                ? new Date(activeGroup.earliestImportedAt).toLocaleString('zh-CN')
-                                : activeGroup.items.some((f) => hasNativeSource(f.source))
-                                  ? '未知'
-                                  : '手动收藏'}
-                            </dd>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <dt className="text-[var(--text-muted)]">发帖时间</dt>
-                            <dd className="tabular-nums">
-                              {activeGroup.earliestPostCreatedAt
-                                ? new Date(activeGroup.earliestPostCreatedAt).toLocaleString(
-                                    'zh-CN',
-                                  )
-                                : '未知'}
-                            </dd>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <dt className="text-[var(--text-muted)]">最近更新</dt>
-                            <dd className="tabular-nums">
-                              {new Date(activeGroup.latestUpdatedAt).toLocaleString('zh-CN')}
-                            </dd>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <dt className="text-[var(--text-muted)]">数据来源</dt>
-                            <dd className="truncate">
-                              {formatBookmarkSourcesSummary(activeGroup.items)}
-                            </dd>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <dt className="text-[var(--text-muted)]">离线快照</dt>
-                            <dd className="tabular-nums">
-                              {activeGroup.hasSnapshot
-                                ? `${formatBytes(activeGroup.totalSnapshotBytes)} · 约 ${snapshotMd.length} 字`
-                                : '暂无正文快照'}
-                            </dd>
-                          </div>
-                        </dl>
-                      )}
+                      ) : null}
                     </div>
 
                     {/* 同帖跨分类温和提示：帮助一键将历史拆散在多分类的同帖楼层归拢 */}
@@ -5961,7 +6061,7 @@ export function VaultFullPageApp() {
                     )}
 
                     {/* AI 摘要、待审核提示、外链与标签编辑卡片 */}
-                    <div className="my-5 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+                    <div className="my-3 space-y-2 empty:hidden">
                       {activeBookmark.aiStatus === 'review' && activeBookmark.aiSuggestion && (
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-500/15 dark:text-amber-200">
                           <span>
@@ -5986,6 +6086,7 @@ export function VaultFullPageApp() {
 
                       {activeBookmark.summary && (
                         <div
+                          className="dokeep-summary-quote"
                           data-testid="reader-ai-summary"
                           data-open={summaryExpanded ? 'true' : 'false'}
                         >
@@ -6026,258 +6127,6 @@ export function VaultFullPageApp() {
                       )}
 
                       <LegacySummary bookmark={activeBookmark} />
-
-                      {/* 个人标签管理 */}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Tag className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                        {activeGroup.mergedTags.map((tag) => (
-                          <span
-                            key={tag}
-                            className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-surface)] px-2 py-0.5 text-xs text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)]"
-                          >
-                            #{tag}
-                            <button
-                              type="button"
-                              aria-label={`移除标签 ${tag}`}
-                              onClick={() => void handleRemoveGroupTag(activeGroup, tag)}
-                              className="text-[var(--text-muted)] hover:text-[var(--danger-text)] cursor-pointer"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </span>
-                        ))}
-
-                        {addingTag ? (
-                          <div className="inline-flex items-center gap-1">
-                            <Input
-                              autoFocus
-                              value={newTagText}
-                              onChange={(e) => setNewTagText(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') void handleAddTag(activeBookmark);
-                                if (e.key === 'Escape') setAddingTag(false);
-                              }}
-                              placeholder="输入标签回车"
-                              className="h-6 w-28 text-xs"
-                            />
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setAddingTag(true)}
-                            className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-[var(--border-strong)] px-2 py-0.5 text-[11px] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent-text)] cursor-pointer"
-                          >
-                            <Plus className="h-3 w-3" />
-                            加标签
-                          </button>
-                        )}
-                      </div>
-
-                      {/* 可折叠区：原帖标签、提取外链与个人批注（默认折叠，点击展开，保持精读首屏清爽） */}
-                      {(() => {
-                        const promotable = getPromotableDiscourseTags({
-                          tags: activeGroup.mergedTags,
-                          discourseTags: activeGroup.mergedDiscourseTags,
-                        });
-                        const linkCount = activeGroup.mergedExtractedLinks.length;
-                        const trimmedNote = noteDraft.trim();
-                        const hasOnlyNote = promotable.length === 0 && linkCount === 0;
-
-                        if (hasOnlyNote && !trimmedNote && !metaDetailsExpanded) {
-                          return (
-                            <div className="flex items-center pt-0.5">
-                              <button
-                                type="button"
-                                data-testid="reader-meta-toggle"
-                                aria-expanded={false}
-                                onClick={() => {
-                                  setMetaDetailsExpanded(true);
-                                  setNoteExpanded(true);
-                                }}
-                                className="inline-flex items-center gap-1 rounded py-0.5 text-[11px] text-[var(--text-muted)]/80 transition-colors duration-120 hover:text-[var(--accent-text)] cursor-pointer"
-                              >
-                                <StickyNote className="h-3 w-3 shrink-0 opacity-70" />
-                                <span>添加批注</span>
-                              </button>
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <div className="border-t border-[var(--border-subtle)]/70 pt-1.5">
-                            <button
-                              type="button"
-                              data-testid="reader-meta-toggle"
-                              aria-expanded={metaDetailsExpanded}
-                              onClick={() => {
-                                const next = !metaDetailsExpanded;
-                                setMetaDetailsExpanded(next);
-                                if (next && hasOnlyNote && !trimmedNote) {
-                                  setNoteExpanded(true);
-                                }
-                              }}
-                              className="flex w-full items-center justify-between gap-2 rounded-md py-0.5 text-[11px] text-[var(--text-muted)] transition-colors duration-120 hover:text-[var(--text-primary)] cursor-pointer"
-                            >
-                              <span className="flex min-w-0 items-center gap-2 truncate">
-                                {promotable.length > 0 && (
-                                  <span className="shrink-0">原帖标签 {promotable.length}</span>
-                                )}
-                                {linkCount > 0 && (
-                                  <span className="shrink-0">提取外链 {linkCount}</span>
-                                )}
-                                {trimmedNote ? (
-                                  <span className="inline-flex min-w-0 items-center gap-1 truncate text-[var(--accent-text)]">
-                                    <StickyNote className="h-3 w-3 shrink-0" />
-                                    <span className="truncate">批注：{trimmedNote}</span>
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex shrink-0 items-center gap-1">
-                                    <StickyNote className="h-3 w-3 shrink-0 opacity-70" />
-                                    个人批注
-                                  </span>
-                                )}
-                              </span>
-                              <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium">
-                                {metaDetailsExpanded ? (
-                                  <>
-                                    收起
-                                    <ChevronUp className="h-3.5 w-3.5" />
-                                  </>
-                                ) : (
-                                  <>
-                                    展开
-                                    <ChevronDown className="h-3.5 w-3.5" />
-                                  </>
-                                )}
-                              </span>
-                            </button>
-
-                            {metaDetailsExpanded && (
-                              <div
-                                data-testid="reader-meta-details"
-                                className="mt-2.5 space-y-2.5 border-t border-[var(--border-subtle)]/70 pt-2.5"
-                              >
-                                {/* 原帖辅助标签（点击一键转为个人标签） */}
-                                {promotable.length > 0 && (
-                                  <div
-                                    data-testid="reader-discourse-tags"
-                                    className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400"
-                                  >
-                                    <span>原帖标签：</span>
-                                    {promotable.map((tag) => (
-                                      <button
-                                        key={`promote-${tag}`}
-                                        type="button"
-                                        data-testid="promote-discourse-tag"
-                                        title="点击转为个人标签（自动大小写归一化）"
-                                        onClick={() =>
-                                          void handlePromoteDiscourseTag(activeBookmark, tag)
-                                        }
-                                        className="inline-flex items-center gap-0.5 rounded-md border border-dashed border-slate-300 bg-white/70 px-1.5 py-0.5 text-[11px] text-slate-500 transition hover:border-teal-500 hover:bg-teal-50 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-teal-500 dark:hover:text-teal-300 cursor-pointer"
-                                      >
-                                        <Plus className="h-2.5 w-2.5" />#{tag}
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {/* 提取的高价值外链 */}
-                                {linkCount > 0 && (
-                                  <div className="flex flex-wrap gap-2">
-                                    {activeGroup.mergedExtractedLinks.map((link) => (
-                                      <a
-                                        key={link.url}
-                                        href={link.url}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-teal-700 hover:border-teal-500 dark:border-slate-700 dark:bg-slate-900 dark:text-teal-400"
-                                      >
-                                        <Link2 className="h-3.5 w-3.5" />
-                                        <span>{link.label}</span>
-                                      </a>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {/* 个人批注 / 心得备注 */}
-                                <div
-                                  className={cn(
-                                    (promotable.length > 0 || linkCount > 0) &&
-                                      'border-t border-[var(--border-subtle)]/70 pt-2.5',
-                                  )}
-                                >
-                                  {!noteExpanded && !trimmedNote ? (
-                                    <button
-                                      type="button"
-                                      data-testid="reader-add-note-btn"
-                                      onClick={() => setNoteExpanded(true)}
-                                      className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] transition-colors duration-120 hover:text-[var(--accent-text)] cursor-pointer"
-                                    >
-                                      <StickyNote className="h-3.5 w-3.5" />
-                                      <span>
-                                        添加个人批注（记录收藏原因、实操备忘，支持搜索与导出）…
-                                      </span>
-                                    </button>
-                                  ) : !noteExpanded && trimmedNote ? (
-                                    <button
-                                      type="button"
-                                      data-testid="reader-note-preview"
-                                      onClick={() => setNoteExpanded(true)}
-                                      className="flex w-full items-center gap-2 rounded-md border-l-2 border-[var(--accent)]/60 bg-[var(--bg-control)] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
-                                    >
-                                      <StickyNote className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
-                                      <span className="min-w-0 flex-1 truncate">{trimmedNote}</span>
-                                      <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
-                                        编辑批注
-                                      </span>
-                                    </button>
-                                  ) : (
-                                    <div className="space-y-1.5">
-                                      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                                        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-                                          <StickyNote className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                                          个人批注
-                                        </span>
-                                        <div className="flex items-center gap-2">
-                                          {noteSaveState === 'saving' && <span>保存中…</span>}
-                                          {noteSaveState === 'saved' && (
-                                            <span className="text-emerald-600 dark:text-emerald-400">
-                                              已保存
-                                            </span>
-                                          )}
-                                          <button
-                                            type="button"
-                                            onClick={() => setNoteExpanded(false)}
-                                            className="hover:text-[var(--text-primary)] cursor-pointer"
-                                          >
-                                            收起
-                                          </button>
-                                        </div>
-                                      </div>
-                                      <textarea
-                                        data-testid="reader-note-input"
-                                        aria-label="个人批注"
-                                        rows={2}
-                                        value={noteDraft}
-                                        onChange={(e) =>
-                                          handleNoteChange(activeBookmark.id, e.target.value)
-                                        }
-                                        onBlur={() => {
-                                          if (noteDirtyRef.current) {
-                                            void persistNoteNow(activeBookmark.id, noteDraft);
-                                          }
-                                        }}
-                                        placeholder="记下收藏原因、配置修改点或避坑备忘…"
-                                        className="w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-                                      />
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
                     </div>
 
                     {/* 离线正文快照主体（多楼层启用连读与楼层快速跳转，单楼层保持原汁精读） */}

@@ -82,7 +82,7 @@ export function VirtualBookmarkList({
     (index: number) => {
       const group = effectiveGroups[index];
       if (group && isRowPending(group)) return 72;
-      return group?.isMultiPost ? 170 : 152;
+      return 105;
     },
     [effectiveGroups, isRowPending],
   );
@@ -107,7 +107,7 @@ export function VirtualBookmarkList({
     <div
       ref={parentRef}
       data-testid="virtual-bookmark-list"
-      className="h-full overflow-y-auto px-3 py-2"
+      className="h-full overflow-y-auto px-2 py-1"
     >
       <div
         style={{
@@ -135,7 +135,7 @@ export function VirtualBookmarkList({
                 width: '100%',
                 transform: `translateY(${virtualRow.start}px)`,
               }}
-              className="pb-2.5"
+              className="pb-1"
             >
               {isPendingDelete ? (
                 <PendingDeleteCard

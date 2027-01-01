@@ -90,7 +90,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(cards).toHaveCount(2);
 
     // 打开离线 Markdown 快照阅读器
-    await cards.first().getByLabel('查看离线快照').click();
+    await cards.first().getByTitle('查看离线快照').click();
     const viewer = sidePanel.getByTestId('snapshot-viewer');
     await expect(viewer).toBeVisible();
     await expect(viewer).toContainText('离线快照');
@@ -100,6 +100,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     // 清空搜索、测试星标筛选，并验证 Alt+K 唤起全局命令面板
     await sidePanel.getByLabel('清空搜索').click();
     await expect(cards).toHaveCount(3);
+    await cards.first().hover();
     await cards.first().getByTestId('card-star-btn').click();
     await expect(cards.first().getByTestId('card-star-btn')).toHaveAttribute(
       'data-starred',
@@ -205,7 +206,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
 
     // 在设置「通用设置」中关闭「左侧栏显示 DoKeep 快捷入口」，已打开的论坛标签页实时移除入口；重新开启实时恢复
     await navOpenedVault.getByTestId('vault-open-settings-btn').click();
-    await navOpenedVault.getByTestId('tab-general').click();
+    await expect(navOpenedVault.getByTestId('settings-page-general')).toBeVisible();
     await navOpenedVault.getByTestId('setting-show-sidebar-nav').uncheck();
     await expect(sidebarNavItem).toHaveCount(0);
     await navOpenedVault.getByTestId('setting-show-sidebar-nav').check();
@@ -287,12 +288,12 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await vaultPage.getByTestId('nav-all').click();
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
 
-    // 5. 验证在全屏页点击“管理与设置”直接以页内弹窗打开，默认落到「AI 审核台」，且不跳转新标签页
+    // 5. 验证在全屏页点击“管理与设置”直接以页内弹窗打开，默认落到「通用设置」，且不跳转新标签页
     const pageCountBefore = context.pages().length;
     await vaultPage.getByTestId('vault-open-settings-btn').click();
     const modal = vaultPage.getByTestId('settings-modal');
     await expect(modal).toBeVisible();
-    await expect(modal).toContainText('当前没有待审核的 AI 建议');
+    await expect(modal.getByTestId('settings-page-general')).toBeVisible();
     expect(context.pages().length).toBe(pageCountBefore);
 
     await modal.getByTestId('tab-sync').click();
@@ -304,7 +305,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     const sp = await context.newPage();
     await sp.goto(`chrome-extension://${extensionId}/sidepanel.html`);
     await sp.getByLabel('打开设置与审核台').click();
-    await expect(vaultPage.getByTestId('settings-modal')).toBeVisible();
+    await expect(vaultPage.getByTestId('settings-page-general')).toBeVisible();
     expect(vaultPage.url()).toContain('/vault.html');
     expect(context.pages().some((p) => p.url().includes('/options.html'))).toBe(false);
   });
@@ -474,7 +475,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     const cards = sidePanel.locator('[data-testid="bookmark-card"]');
     await expectNoVerticalOverlap(cards, 3);
 
-    await cards.first().getByLabel('查看离线快照').click();
+    await cards.first().getByTitle('查看离线快照').click();
     const viewer = sidePanel.getByTestId('snapshot-viewer');
     await expect(viewer).toBeVisible();
 
@@ -499,13 +500,14 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await vaultPage.goto(`chrome-extension://${extensionId}/vault.html`);
     const vaultItems = vaultPage.getByTestId('vault-list-item');
     await expectNoVerticalOverlap(vaultItems, 3);
-    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+    await expect(vaultPage.getByTestId('nav-trash')).toHaveAttribute('title', '回收站 · 0');
 
+    await vaultItems.first().hover();
     await vaultItems.first().getByTestId('vault-item-delete-btn').click();
     await expect(vaultPage.getByTestId('pending-delete-card')).toHaveCount(1);
     await expect(vaultPage.getByTestId('pending-delete-progress')).toBeVisible();
     // 撤销前尚未真正落入回收站，卡片留在原位不抖动且剩余卡片绝不重叠
-    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+    await expect(vaultPage.getByTestId('nav-trash')).toHaveAttribute('title', '回收站 · 0');
     await expectNoVerticalOverlap(
       vaultPage.locator('[data-testid="pending-delete-card"], [data-testid="vault-list-item"]'),
       3,
@@ -516,6 +518,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expectNoVerticalOverlap(vaultItems, 3);
 
     // 4. 第 1 张卡片等待 3 秒倒计时自动移入回收站后，剩余 2 张卡片绝不发生虚拟列表高度错位重叠
+    await vaultItems.first().hover();
     await vaultItems.first().getByTestId('vault-item-delete-btn').click();
     await expect(vaultPage.getByTestId('pending-delete-card')).toHaveCount(1);
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('1', { timeout: 6_000 });
@@ -524,11 +527,13 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expectNoVerticalOverlap(cards, 2);
 
     // 再点第 2 张与第 3 张卡片「立即移入」快速进回收站
+    await vaultItems.first().hover();
     await vaultItems.first().getByTestId('vault-item-delete-btn').click();
     await vaultPage.getByTestId('inline-commit-delete-btn').click();
     await expect(vaultItems).toHaveCount(1);
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('2');
 
+    await vaultItems.first().hover();
     await vaultItems.first().getByTestId('vault-item-delete-btn').click();
     await vaultPage.getByTestId('inline-commit-delete-btn').click();
     await expect(vaultItems).toHaveCount(0);
@@ -543,8 +548,10 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('vault-notice')).toContainText('7 天后自动清除');
 
     // 恢复其中 2 条并切回全部收藏验证恢复后也绝不重叠
+    await vaultItems.first().hover();
     await vaultItems.first().getByTestId('vault-item-restore-btn').click();
     await expect(vaultItems).toHaveCount(2);
+    await vaultItems.first().hover();
     await vaultItems.first().getByTestId('vault-item-restore-btn').click();
     await expect(vaultItems).toHaveCount(1);
     await expect(vaultPage.getByTestId('nav-all')).toContainText('2');
@@ -554,7 +561,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('vault-trash-empty-confirm')).toBeVisible();
     await vaultPage.getByTestId('vault-trash-confirm-empty').click();
     await expect(vaultItems).toHaveCount(0);
-    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+    await expect(vaultPage.getByTestId('nav-trash')).toHaveAttribute('title', '回收站 · 0');
     await expect(vaultPage.getByText('回收站是空的')).toBeVisible();
 
     await vaultPage.getByTestId('nav-all').click();
@@ -661,7 +668,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('2');
     await vaultPage.getByTestId('vault-undo-bulk-delete').click();
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(2);
-    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+    await expect(vaultPage.getByTestId('nav-trash')).toHaveAttribute('title', '回收站 · 0');
 
     // 7. 再次批量移入回收站，在回收站内多选恢复 1 篇、永久删除另 1 篇
     await vaultPage.getByTestId('vault-bulk-toggle').click();
@@ -680,7 +687,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await vaultPage.getByTestId('vault-bulk-select-all').click();
     await vaultPage.getByTestId('bulk-perm-delete-btn').click();
     await vaultPage.getByTestId('bulk-confirm-perm-delete-btn').click();
-    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+    await expect(vaultPage.getByTestId('nav-trash')).toHaveAttribute('title', '回收站 · 0');
     await expect(vaultPage.getByText('回收站是空的')).toBeVisible();
   });
 
@@ -793,11 +800,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
 
     // 1. 展开信息卡添加个人批注，验证折叠态显示批注预览且刷新后持久化 + 列表与 Alt+K 均可搜到批注内容
     await expect(vaultPage.getByTestId('reader-meta-details')).toHaveCount(0);
-    await vaultPage.getByTestId('reader-meta-toggle').click();
-    const addNoteBtn = vaultPage.getByTestId('reader-add-note-btn');
-    if (await addNoteBtn.isVisible()) {
-      await addNoteBtn.click();
-    }
+    await vaultPage.getByTestId('reader-note-toggle').click();
     const noteInput = vaultPage.getByTestId('reader-note-input');
     await noteInput.fill('上线前记得修改反代端口 8443');
     await noteInput.blur();
@@ -805,10 +808,10 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
 
     await vaultPage.reload();
     // 刷新后默认折叠，但折叠条上会直接透出个人批注预览；点击展开可编辑全文
-    await expect(vaultPage.getByTestId('reader-meta-toggle')).toContainText(
-      '批注：上线前记得修改反代端口 8443',
+    await expect(vaultPage.getByTestId('reader-note-toggle')).toHaveAttribute(
+      'data-has-note',
+      'true',
     );
-    await vaultPage.getByTestId('reader-meta-toggle').click();
     await expect(vaultPage.getByTestId('reader-note-input')).toHaveCount(0);
     await expect(vaultPage.getByTestId('reader-note-preview')).toContainText(
       '上线前记得修改反代端口 8443',
@@ -934,17 +937,13 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('nav-broken')).toContainText('1');
 
     const reader = vaultPage.getByTestId('vault-reader-pane');
-    await expect(reader).toContainText('原板块：开发调优');
+    await expect(reader).toContainText('开发调优');
     await expect(reader).toContainText('补抓完整离线正文 #910001');
     await expect(reader).not.toContainText('使用 Caddy 自动签发');
     await expect(reader).not.toContainText('AI 摘要');
     await expect(vaultPage.getByTestId('vault-list-item').first()).toContainText(
       '使用 Caddy 自动签发',
     );
-    await expect(vaultPage.getByTestId('reader-meta-toggle')).toContainText(
-      '批注：回家电脑照着改端口',
-    );
-    await vaultPage.getByTestId('reader-meta-toggle').click();
     await expect(vaultPage.getByTestId('reader-note-preview')).toContainText('回家电脑照着改端口');
 
     await vaultPage.getByTestId('vault-list-item').last().click();
@@ -954,6 +953,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     // 5. 将已失效帖移入回收站并永久删除（进入防复活忽略名单）
     await vaultPage.getByTestId('nav-broken').click();
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
+    await vaultPage.getByTestId('vault-list-item').first().hover();
     await vaultPage
       .getByTestId('vault-list-item')
       .first()
@@ -961,12 +961,13 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
       .click();
     await vaultPage.getByTestId('inline-commit-delete-btn').click();
     await vaultPage.getByTestId('nav-trash').click();
+    await vaultPage.getByTestId('vault-list-item').first().hover();
     await vaultPage
       .getByTestId('vault-list-item')
       .first()
       .getByTestId('vault-item-perm-delete-btn')
       .click();
-    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+    await expect(vaultPage.getByTestId('nav-trash')).toHaveAttribute('title', '回收站 · 0');
 
     // 6. 模拟手机端新收藏 1 篇帖子，回大屏开启正文补抓并点「同步原站」：新增贴进「未读待看」且已删帖绝不复活
     mockServer.mobileBookmarks.unshift({
@@ -1082,9 +1083,8 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(listItems.nth(2)).toContainText('手机端刚收藏的 Docker 网络调优');
 
     await listItems.nth(0).click();
-    await expect(vaultPage.getByTestId('reader-post-created-at')).toContainText(
-      '发帖于 2026-12-18',
-    );
+    await expect(vaultPage.getByTestId('reader-post-created-at')).toContainText('发于 12-18');
+    await vaultPage.getByTestId('reader-meta-toggle').click();
     await expect(vaultPage.getByTestId('reader-source')).toContainText('来源：原站历史导入');
     await expect(vaultPage.getByTestId('reader-imported-at')).toContainText('导入于 ');
 
@@ -1094,9 +1094,9 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     ).toHaveText('按最近修改');
     await vaultPage.getByTestId('vault-sort-select').selectOption('importedAt');
     await expect(listItems.nth(0)).toContainText('顺风车静默自动同步的新书签');
-    await expect(listItems.nth(0).getByTestId('vault-item-source')).toHaveText('原站增量同步');
+    await expect(listItems.nth(0).getByTestId('vault-item-source')).toHaveCount(0);
     await expect(listItems.nth(2)).toContainText('手机 App 收藏的 Caddy 反代实战');
-    await expect(listItems.nth(2).getByTestId('vault-item-source')).toHaveText('原站历史导入');
+    await expect(listItems.nth(2).getByTestId('vault-item-source')).toHaveCount(0);
 
     // 切换升序（最早导入在前）
     await vaultPage.getByTestId('vault-sort-order-btn').click();
@@ -1134,7 +1134,10 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
 
     await expect(vaultPage.getByTestId('vault-list-item')).toHaveCount(1);
     await expect(vaultPage.getByTestId('vault-group-floor-badge')).toHaveText('2楼');
-    await expect(vaultPage.getByTestId('vault-group-floors-brief')).toContainText('主楼 · #14');
+    await expect(vaultPage.getByTestId('vault-group-floor-badge')).toHaveAttribute(
+      'title',
+      /主楼 · #14/,
+    );
     // 确认 #14 未掉入「待整理」，「开源工具」数量为 2
     await expect(
       vaultPage.locator('aside').getByRole('button', { name: '待整理' }).locator('..'),
@@ -1177,7 +1180,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(vaultPage.getByTestId('nav-trash')).toContainText('1');
     await vaultPage.getByTestId('vault-undo-bulk-delete').click();
     await expect(vaultPage.getByTestId('vault-group-floor-badge')).toHaveText('2楼');
-    await expect(vaultPage.getByTestId('nav-trash')).toContainText('0');
+    await expect(vaultPage.getByTestId('nav-trash')).toHaveAttribute('title', '回收站 · 0');
 
     // 5. 再收藏另一篇 123456 主楼，验证多选后台打开自动按 topicId 去重（2 帖 3 条 → 仅开 2 个新标签页）
     await topicPage.goto(`${mockServer.origin}/t/topic/123456`);
@@ -1201,6 +1204,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
 
     // 6. 聚合卡片整帖 3 秒延迟删除与撤销，以及侧边栏多楼快照连读同步
     const groupedCard = vaultPage.locator('[data-testid="vault-list-item"][data-floor-count="2"]');
+    await groupedCard.hover();
     await groupedCard.getByTestId('vault-item-delete-btn').click();
     await expect(vaultPage.getByTestId('pending-delete-card')).toContainText(
       '即将移入回收站（共 2 个楼层）',
@@ -1215,7 +1219,7 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     const spGroupedCard = sidePanel
       .locator('[data-testid="bookmark-card"]')
       .filter({ has: sidePanel.getByTestId('card-group-floor-badge') });
-    await spGroupedCard.getByLabel('查看离线快照').click();
+    await spGroupedCard.getByTitle('查看离线快照').click();
     await expect(sidePanel.getByTestId('snapshot-viewer-floor-section')).toHaveCount(2);
     await sidePanel.getByLabel('关闭快照阅读器').click();
 
@@ -1395,12 +1399,13 @@ test('收藏库与侧边栏来源展示、导入时间排序（缺失始终排�
 
   // 默认按收藏时间倒序：插件新帖(88003) -> 旧版无证据(88004, 2025) -> 历史导入(88001, 2024) -> 增量同步旧帖(88002, 2023)
   await expect(items.nth(0)).toContainText('插件直接收藏的新帖');
-  await expect(items.nth(0).getByTestId('vault-item-source')).toHaveText('插件收藏');
+  await expect(items.nth(0).getByTestId('vault-item-source')).toHaveCount(0);
   await expect(items.nth(1)).toContainText('旧版无证据历史记录');
-  await expect(items.nth(1).getByTestId('vault-item-source')).toHaveText('未知');
+  await expect(items.nth(1).getByTestId('vault-item-source')).toHaveCount(0);
 
   // 选中旧版无证据记录：阅读区显示「来源：未知」，不补造导入时间
   await items.nth(1).click();
+  await vaultPage.getByTestId('reader-meta-toggle').click();
   await expect(vaultPage.getByTestId('reader-source')).toHaveText('来源：未知');
   await expect(vaultPage.getByTestId('reader-imported-at')).toHaveCount(0);
 
@@ -1432,7 +1437,7 @@ test('收藏库与侧边栏来源展示、导入时间排序（缺失始终排�
   const cards = sidePanel.getByTestId('bookmark-card');
   await expect(cards).toHaveCount(4);
   await expect(cards.nth(0)).toContainText('最近增量同步的旧帖');
-  await expect(cards.nth(0).getByTestId('card-source')).toHaveText('原站增量同步');
+  await expect(cards.nth(0).getByTestId('card-source')).toHaveCount(0);
   await expect(cards.nth(2)).toContainText('插件直接收藏的新帖');
   await expect(cards.nth(2).getByTestId('card-time')).toHaveText('无导入时间');
 });

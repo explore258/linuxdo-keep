@@ -736,7 +736,7 @@ test.describe('v1.5.0 阶段 3 审核与管理实装验收（T05 / T06 / T08 / T
     await expect(page.getByTestId('vault-list-item')).toHaveCount(6);
     await page
       .locator('aside')
-      .getByRole('button', { name: /#低置信组/ })
+      .getByRole('button', { name: /低置信组/ })
       .click();
     await expect(page.getByTestId('vault-list-item')).toHaveCount(2);
     await expect(page.getByTestId('vault-review-approve-all')).toContainText('采纳筛选结果 · 2 条');

@@ -645,7 +645,7 @@ test.describe('v1.5.0 阶段 2 阅读器实装验收（T03 / T04 / T09）', () =
     await expect(floor1Section.getByTestId('floor-note-input')).toHaveCount(0);
 
     // 6. 核对时间与快照详情展开 + AI 摘要折叠/展开
-    await vaultPage.getByTestId('reader-time-details-btn').click();
+    await vaultPage.getByTestId('reader-meta-toggle').click();
     await expect(vaultPage.getByTestId('reader-time-details')).toBeVisible();
     await expect(vaultPage.getByTestId('reader-time-details')).toContainText('离线快照');
 
