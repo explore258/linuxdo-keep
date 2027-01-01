@@ -25,28 +25,49 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     const post2Btn = topicPage.locator('#post_2 button[data-dokeep-save-btn="1"]');
 
     await expect(post1Btn).toBeVisible();
-    await expect(post1Btn).toHaveText('☆ 收藏');
+    await expect(post1Btn).toHaveText('收藏');
     await expect(post2Btn).toBeVisible();
-    await expect(post2Btn).toHaveText('☆ 收藏 #2');
+    await expect(post2Btn).toHaveText('收藏');
+    await expect(post2Btn).toHaveAccessibleName('收藏第 2 楼到 DoKeep');
+    await expect(post2Btn).toHaveAttribute('aria-pressed', 'false');
+
+    await topicPage.emulateMedia({ colorScheme: 'dark' });
+    await topicPage
+      .locator('html')
+      .evaluate((root) => root.style.setProperty('--scheme-type', 'light'));
+    await expect(post1Btn).toHaveCSS('background-color', 'rgb(242, 244, 240)');
+    await expect(post1Btn).toHaveCSS('width', '86px');
+    await expect(post1Btn).toHaveCSS('height', '36px');
+    await topicPage.emulateMedia({ colorScheme: 'light' });
+    await topicPage
+      .locator('html')
+      .evaluate((root) => root.style.setProperty('--scheme-type', 'dark'));
+    await expect(post1Btn).toHaveCSS('background-color', 'rgb(49, 54, 51)');
+    await expect(post1Btn).toHaveCSS('color', 'rgb(220, 233, 223)');
+
     // 确认按钮幂等不重复注入
     await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveCount(1);
 
     // 收藏主楼 → 再点一次取消收藏（移入回收站）→ 点击 Toast 撤销恢复
     await post1Btn.click();
     await expect(post1Btn).toHaveAttribute('data-saved', 'true');
-    await expect(post1Btn).toHaveText('★ 已收藏');
+    await expect(post1Btn).toHaveText('已收藏');
     await expect(topicPage.locator('#dokeep-toast')).toContainText('已收藏到 DoKeep');
 
     await post1Btn.click();
     await expect(post1Btn).toHaveAttribute('data-saved', 'false');
-    await expect(post1Btn).toHaveText('☆ 收藏');
+    await expect(post1Btn).toHaveText('收藏');
     await expect(topicPage.locator('#dokeep-toast')).toContainText('已取消收藏');
     await topicPage.locator('#dokeep-toast button', { hasText: '撤销' }).click();
     await expect(post1Btn).toHaveAttribute('data-saved', 'true');
-    await expect(post1Btn).toHaveText('★ 已收藏');
+    await expect(post1Btn).toHaveText('已收藏');
 
-    await post2Btn.click();
+    await post2Btn.press('Enter');
     await expect(post2Btn).toHaveAttribute('data-saved', 'true');
+    await expect(post2Btn).toHaveAttribute('aria-pressed', 'true');
+    await expect(post2Btn).toHaveText('已收藏');
+    await expect(post2Btn).toHaveCSS('width', '86px');
+    await expect(post2Btn).toHaveCSS('color', 'rgb(165, 223, 189)');
 
     // 模拟无限滚动动态追加 #3 楼
     await topicPage.evaluate(() => {
