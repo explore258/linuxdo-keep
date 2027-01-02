@@ -31,6 +31,7 @@ export interface CloudSyncDraft extends SyncConfig {
   autoSyncEnabled?: boolean;
   autoSyncIntervalMinutes?: number;
   syncSnapshots?: boolean;
+  syncMedia?: boolean;
   lastSyncedAt?: number;
 }
 
@@ -68,6 +69,8 @@ export interface CloudSyncRuntimeBanner {
 export interface CloudSyncSnapshotStats {
   snapshotCount: number;
   snapshotCompressedBytes: number;
+  mediaAssetCount?: number;
+  mediaTotalBytes?: number;
 }
 
 export interface CloudSyncPanelProps {
@@ -287,6 +290,7 @@ export function CloudSyncPanel({
   const autoSyncEnabled = Boolean(draft.autoSyncEnabled);
   const autoSyncIntervalMinutes = draft.autoSyncIntervalMinutes ?? 15;
   const syncSnapshots = Boolean(draft.syncSnapshots);
+  const syncMedia = Boolean(draft.syncMedia);
 
   // 运行状态条计算（provider !== 'none' 时始终可见，未传 runtimeBanner 时退化为基于 draft.lastSyncedAt 的静态态）
   const bannerData = useMemo(() => {
@@ -1016,17 +1020,62 @@ export function CloudSyncPanel({
                 </label>
               )}
 
-              {draft.provider === 'gist' && (
-                <p
-                  data-testid="sync-gist-snapshot-note"
-                  className="flex items-center gap-1.5 text-[11px] leading-relaxed text-[var(--text-muted)]"
-                >
-                  <Info
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+              {draft.provider === 'webdav' && (
+                <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                      <span>同时增量同步离线留档图片</span>
+                      {snapshotStats && (snapshotStats.mediaAssetCount ?? 0) > 0 && (
+                        <Badge tone="emerald">
+                          当前 {snapshotStats.mediaAssetCount} 张 ·{' '}
+                          {formatBytes(snapshotStats.mediaTotalBytes ?? 0)}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                      WebDAV 内容寻址去重（/dokeep/media/&lt;hash&gt;.&lt;ext&gt;），仅上传缺失的新图片（默认关闭）。
+                    </p>
+                  </div>
+                  <input
+                    data-testid="sync-webdav-media-toggle"
+                    type="checkbox"
+                    checked={syncMedia}
+                    onChange={(e) =>
+                      onChange({
+                        ...draft,
+                        syncMedia: e.target.checked,
+                      })
+                    }
+                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]"
                   />
-                  <span>Gist 仅同步轻量元数据，另一端可一键/低频补抓正文快照。</span>
-                </p>
+                </label>
+              )}
+
+              {draft.provider === 'gist' && (
+                <div className="space-y-1">
+                  <p
+                    data-testid="sync-gist-snapshot-note"
+                    className="flex items-center gap-1.5 text-[11px] leading-relaxed text-[var(--text-muted)]"
+                  >
+                    <Info
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                    />
+                    <span>Gist 仅同步轻量元数据，另一端可一键/低频补抓正文快照。</span>
+                  </p>
+                  <p
+                    data-testid="sync-gist-media-note"
+                    className="flex items-center gap-1.5 text-[11px] leading-relaxed text-[var(--text-muted)]"
+                  >
+                    <Info
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                    />
+                    <span>
+                      GitHub Gist 仅适合轻量元数据，不建议存放二进制图片，如需跨设备同步图片请使用 WebDAV。
+                    </span>
+                  </p>
+                </div>
               )}
             </div>
           )}

@@ -1,10 +1,13 @@
 import {
   Check,
   Copy,
+  Download,
   ExternalLink,
+  HardDrive,
   ImageOff,
   Maximize2,
   RefreshCw,
+  Trash2,
   X,
   ZoomIn,
   ZoomOut,
@@ -15,14 +18,16 @@ import type {
   StructuredTableBlock,
   TableCellBlock,
 } from '@/core/discourse/content-model';
+import { normalizeMediaUrl } from '@/core/media/url-extract';
 import { sendMessage } from '@/core/messaging/protocol';
+import type { LocalMediaView } from '@/ui/hooks/useBookmarkMedia';
 import {
   getLineIndentKind,
   normalizeLeadingSpacesForIndent,
   splitParagraphIntoLines,
   stripInlineMarkdown,
 } from '@/ui/lib/paragraph-indent';
-import { cn } from '@/ui/lib/utils';
+import { cn, formatBytes } from '@/ui/lib/utils';
 
 export interface MarkdownHeading {
   id: string;
@@ -403,6 +408,15 @@ interface LightboxState {
   src: string;
   origUrl: string;
   alt: string;
+  normalizedUrl?: string;
+  localMedia?: LocalMediaView;
+}
+
+interface MediaRenderContext {
+  localMediaMap?: Map<string, LocalMediaView>;
+  onArchiveImage?: (url: string) => Promise<void>;
+  onRemoveArchivedImage?: (normalizedUrl: string) => Promise<void>;
+  archivingUrls?: ReadonlySet<string>;
 }
 
 interface SmartImageProps {
@@ -411,27 +425,108 @@ interface SmartImageProps {
   alt: string;
   compact?: boolean;
   hideImages?: boolean;
+  media?: MediaRenderContext;
   onZoom: (img: LightboxState) => void;
 }
 
-function SmartImage({ src, origUrl, alt, compact, hideImages, onZoom }: SmartImageProps) {
+function formatMediaMimeLabel(mimeType: string): string {
+  switch (mimeType) {
+    case 'image/webp':
+      return 'WebP';
+    case 'image/png':
+      return 'PNG';
+    case 'image/jpeg':
+      return 'JPEG';
+    case 'image/gif':
+      return 'GIF';
+    default:
+      return mimeType.replace('image/', '').toUpperCase();
+  }
+}
+
+function formatLocalMediaSummary(localMedia: LocalMediaView): string {
+  const mimeLabel = formatMediaMimeLabel(localMedia.mimeType);
+  const dims =
+    localMedia.width > 0 && localMedia.height > 0 ? ` ${localMedia.width}×${localMedia.height}` : '';
+  const sizeLabel = formatBytes(localMedia.sizeBytes);
+  const savedPct =
+    localMedia.originalSizeBytes > localMedia.sizeBytes
+      ? Math.round((1 - localMedia.sizeBytes / localMedia.originalSizeBytes) * 100)
+      : 0;
+  const origPart =
+    savedPct > 0
+      ? `（原图 ${formatBytes(localMedia.originalSizeBytes)}，节省 ${savedPct}%）`
+      : '';
+  return `本地离线留档 · ${mimeLabel}${dims} · ${sizeLabel}${origPart}`;
+}
+
+function SmartImage({ src, origUrl, alt, compact, hideImages, media, onZoom }: SmartImageProps) {
   const targetUrl = origUrl || src;
   const safeAlt = alt || '图片';
-  const [resolvedSrc, setResolvedSrc] = useState(src);
-  const [status, setStatus] = useState<'loading' | 'loaded' | 'retrying' | 'error'>('loading');
+  const normOrig = normalizeMediaUrl(targetUrl);
+  const normSrc = normalizeMediaUrl(src);
+  const localMedia =
+    (normOrig ? media?.localMediaMap?.get(normOrig) : undefined) ??
+    (normSrc ? media?.localMediaMap?.get(normSrc) : undefined);
+  const matchedNormalizedUrl =
+    normOrig && media?.localMediaMap?.has(normOrig)
+      ? normOrig
+      : normSrc && media?.localMediaMap?.has(normSrc)
+        ? normSrc
+        : (normOrig ?? normSrc ?? undefined);
+
+  const [resolvedSrc, setResolvedSrc] = useState(localMedia ? localMedia.objectUrl : src);
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'retrying' | 'error'>(
+    localMedia ? 'loaded' : 'loading',
+  );
   const [proxyTried, setProxyTried] = useState(false);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const [localExpandedInHideMode, setLocalExpandedInHideMode] = useState(false);
+
+  const isArchiving = Boolean(
+    media?.archivingUrls &&
+      ((normOrig && media.archivingUrls.has(normOrig)) ||
+        (normSrc && media.archivingUrls.has(normSrc)) ||
+        media.archivingUrls.has(targetUrl)),
+  );
 
   useEffect(() => {
+    if (localMedia) {
+      setResolvedSrc(localMedia.objectUrl);
+      setStatus('loaded');
+      setErrorDetail(null);
+      return;
+    }
     setResolvedSrc(src);
     setStatus('loading');
     setProxyTried(false);
     setErrorDetail(null);
-  }, [src]);
+    setLocalExpandedInHideMode(false);
+  }, [src, localMedia]);
 
-  if (!isSafeHttpUrl(src)) return null;
+  if (!isSafeHttpUrl(src) && !localMedia) return null;
 
-  if (hideImages) {
+  // 无图模式下命中本地留档：默认不自动展开，点击后仅使用本地 Blob URL（全程零外联）
+  if (hideImages && localMedia && !localExpandedInHideMode) {
+    return (
+      <div className="my-2 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="hidden-local-image-chip"
+          onClick={() => setLocalExpandedInHideMode(true)}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-500/15 dark:text-emerald-300"
+        >
+          <HardDrive className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">
+            已离线留档（{formatBytes(localMedia.sizeBytes)}）· 点击展开（零外联）
+          </span>
+        </button>
+      </div>
+    );
+  }
+
+  // 无图模式且未留档：保持零外联占位条
+  if (hideImages && !localMedia) {
     return (
       <a
         href={targetUrl}
@@ -467,6 +562,11 @@ function SmartImage({ src, origUrl, alt, compact, hideImages, onZoom }: SmartIma
   };
 
   const handleImgError = () => {
+    if (localMedia) {
+      setStatus('error');
+      setErrorDetail('本地留档图片解码失败');
+      return;
+    }
     if (!proxyTried) {
       void tryProxyFetch();
     } else {
@@ -474,7 +574,7 @@ function SmartImage({ src, origUrl, alt, compact, hideImages, onZoom }: SmartIma
     }
   };
 
-  if (status === 'error') {
+  if (status === 'error' && !localMedia) {
     return (
       <div
         data-testid="broken-image-card"
@@ -490,6 +590,21 @@ function SmartImage({ src, origUrl, alt, compact, hideImages, onZoom }: SmartIma
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {media?.onArchiveImage && (
+            <button
+              type="button"
+              disabled={isArchiving}
+              onClick={() => void media.onArchiveImage?.(targetUrl)}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] hover:bg-[var(--bg-surface-hover)] disabled:opacity-60"
+            >
+              {isArchiving ? (
+                <RefreshCw className="h-3 w-3 animate-spin" />
+              ) : (
+                <Download className="h-3 w-3" />
+              )}
+              离线留存
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void tryProxyFetch()}
@@ -514,50 +629,98 @@ function SmartImage({ src, origUrl, alt, compact, hideImages, onZoom }: SmartIma
 
   return (
     <figure className="my-3 flex flex-col items-center">
-      <button
-        type="button"
-        aria-label={`放大查看图片：${safeAlt}`}
-        onClick={() => onZoom({ src: resolvedSrc, origUrl: targetUrl, alt: safeAlt })}
-        className="group relative inline-flex max-w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-control)] transition hover:border-[var(--accent)]/60 cursor-zoom-in"
-      >
-        {status === 'retrying' && (
-          <div className="flex items-center gap-2 px-4 py-6 text-xs text-[var(--text-muted)]">
-            <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--accent-text)]" />
-            <span>正在带登录态代理加载图片…</span>
-          </div>
-        )}
-        <img
-          data-testid="snapshot-image"
-          src={resolvedSrc}
-          alt={safeAlt}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onLoad={() => setStatus('loaded')}
-          onError={handleImgError}
-          className={cn(
-            'block max-w-full object-contain transition-opacity duration-200',
-            compact ? 'max-h-[280px]' : 'max-h-[540px]',
-            status === 'retrying' && 'hidden',
+      <div className="group relative inline-flex max-w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-control)] transition hover:border-[var(--accent)]/60">
+        <button
+          type="button"
+          aria-label={`放大查看图片：${safeAlt}`}
+          onClick={() =>
+            onZoom({
+              src: localMedia ? localMedia.objectUrl : resolvedSrc,
+              origUrl: targetUrl,
+              alt: safeAlt,
+              normalizedUrl: matchedNormalizedUrl,
+              localMedia,
+            })
+          }
+          className="inline-flex max-w-full cursor-zoom-in items-center justify-center bg-transparent p-0"
+        >
+          {status === 'retrying' && !localMedia && (
+            <div className="flex items-center gap-2 px-4 py-6 text-xs text-[var(--text-muted)]">
+              <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--accent-text)]" />
+              <span>正在带登录态代理加载图片…</span>
+            </div>
           )}
-        />
+          <img
+            data-testid="snapshot-image"
+            data-archived={localMedia ? 'true' : 'false'}
+            src={localMedia ? localMedia.objectUrl : resolvedSrc}
+            alt={safeAlt}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onLoad={() => setStatus('loaded')}
+            onError={handleImgError}
+            className={cn(
+              'block max-w-full object-contain transition-opacity duration-200',
+              compact ? 'max-h-[280px]' : 'max-h-[540px]',
+              status === 'retrying' && !localMedia && 'hidden',
+            )}
+          />
+        </button>
+
+        {localMedia && (
+          <span
+            data-testid="image-archived-badge"
+            title={formatLocalMediaSummary(localMedia)}
+            className="pointer-events-none absolute top-2 right-2 inline-flex items-center gap-1 rounded-md bg-emerald-600/85 px-1.5 py-0.5 text-[10px] font-medium text-white shadow-xs backdrop-blur-xs"
+          >
+            <HardDrive className="h-2.5 w-2.5" />
+            已留档
+          </span>
+        )}
+
         {status === 'loaded' && (
           <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-slate-950/70 px-2 py-0.5 text-[10px] font-medium text-white opacity-0 backdrop-blur-xs transition group-hover:opacity-100">
             <Maximize2 className="h-2.5 w-2.5" />
             点击放大
           </span>
         )}
-      </button>
-      {alt && alt !== '图片' && (
-        <figcaption className="mt-1.5 text-center text-[11px] text-[var(--text-muted)]">
-          {alt}
+      </div>
+      {((alt && alt !== '图片') || (!localMedia && media?.onArchiveImage)) && (
+        <figcaption className="mt-1.5 flex flex-wrap items-center justify-center gap-2 text-center text-[11px] text-[var(--text-muted)]">
+          {alt && alt !== '图片' && <span>{alt}</span>}
+          {!localMedia && media?.onArchiveImage && (
+            <button
+              type="button"
+              data-testid="image-archive-btn"
+              disabled={isArchiving}
+              onClick={() => void media.onArchiveImage?.(targetUrl)}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent-text)] disabled:cursor-wait disabled:opacity-60"
+            >
+              {isArchiving ? (
+                <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+              ) : (
+                <Download className="h-2.5 w-2.5" />
+              )}
+              {isArchiving ? '留存中…' : '离线留存'}
+            </button>
+          )}
         </figcaption>
       )}
     </figure>
   );
 }
 
-function ImageLightbox({ image, onClose }: { image: LightboxState | null; onClose: () => void }) {
+function ImageLightbox({
+  image,
+  media,
+  onClose,
+}: {
+  image: LightboxState | null;
+  media?: MediaRenderContext;
+  onClose: () => void;
+}) {
   const [zoomed, setZoomed] = useState(false);
+  const [busy, setBusy] = useState(false);
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
 
@@ -567,6 +730,7 @@ function ImageLightbox({ image, onClose }: { image: LightboxState | null; onClos
 
   useEffect(() => {
     setZoomed(false);
+    setBusy(false);
     if (!image) {
       if (wasOpenRef.current) {
         const prev = prevFocusRef.current;
@@ -591,6 +755,10 @@ function ImageLightbox({ image, onClose }: { image: LightboxState | null; onClos
 
   if (!image) return null;
 
+  const liveLocalMedia =
+    (image.normalizedUrl ? media?.localMediaMap?.get(image.normalizedUrl) : undefined) ??
+    image.localMedia;
+
   return (
     <div
       data-testid="image-lightbox"
@@ -602,6 +770,29 @@ function ImageLightbox({ image, onClose }: { image: LightboxState | null; onClos
       <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5 text-xs text-slate-200">
         <span className="truncate font-medium">{image.alt || '图片预览'}</span>
         <div className="flex shrink-0 items-center gap-2">
+          {!liveLocalMedia && media?.onArchiveImage && (
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="lightbox-archive-btn"
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await media.onArchiveImage?.(image.origUrl);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-600/80 px-2.5 py-1 text-white hover:bg-emerald-500 disabled:opacity-60"
+            >
+              {busy ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {busy ? '留存中…' : '离线留存'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setZoomed((z) => !z)}
@@ -639,7 +830,7 @@ function ImageLightbox({ image, onClose }: { image: LightboxState | null; onClos
           className="fixed inset-0 top-12 z-0 cursor-zoom-out"
         />
         <img
-          src={image.src}
+          src={liveLocalMedia ? liveLocalMedia.objectUrl : image.src}
           alt={image.alt || '图片'}
           referrerPolicy="no-referrer"
           className={cn(
@@ -648,6 +839,38 @@ function ImageLightbox({ image, onClose }: { image: LightboxState | null; onClos
           )}
         />
       </div>
+
+      {liveLocalMedia && (
+        <div
+          data-testid="lightbox-local-meta"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-slate-950/95 px-4 py-2 text-xs text-slate-300"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <HardDrive className="h-3.5 w-3.5 text-emerald-400" />
+            {formatLocalMediaSummary(liveLocalMedia)}
+          </span>
+          {media?.onRemoveArchivedImage && image.normalizedUrl && (
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="lightbox-remove-media-btn"
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await media.onRemoveArchivedImage?.(image.normalizedUrl!);
+                  onClose();
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-rose-200 hover:bg-rose-500/25 disabled:opacity-60"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              移除本地留档
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -655,7 +878,12 @@ function ImageLightbox({ image, onClose }: { image: LightboxState | null; onClos
 /** 行内 Markdown 安全渲染（支持嵌套方括号标题链接、嵌套/独立图片、加粗、斜体、删除线、行内代码，零 dangerouslySetInnerHTML） */
 function renderCellInline(
   text: string,
-  options: { compact?: boolean; hideImages?: boolean; onZoom: (img: LightboxState) => void },
+  options: {
+    compact?: boolean;
+    hideImages?: boolean;
+    media?: MediaRenderContext;
+    onZoom: (img: LightboxState) => void;
+  },
 ): ReactNode[] {
   const parts = text.split(/<br\s*\/?>/i);
   if (parts.length === 1) return renderInline(text, options);
@@ -671,7 +899,12 @@ function renderCellInline(
 
 function renderInline(
   text: string,
-  options: { compact?: boolean; hideImages?: boolean; onZoom: (img: LightboxState) => void },
+  options: {
+    compact?: boolean;
+    hideImages?: boolean;
+    media?: MediaRenderContext;
+    onZoom: (img: LightboxState) => void;
+  },
 ): ReactNode[] {
   const tokenRegex =
     /\[!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)\]\((https?:\/\/[^\s)]+)\)|!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)|\[((?:[^[\]\n]|\[[^[\]\n]*\])+)\]\((https?:\/\/[^\s)]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*/g;
@@ -689,11 +922,12 @@ function renderInline(
       nodes.push(
         <SmartImage
           key={`nimg-${keyCounter++}`}
-          src={match[3]}
+          src={match[2]}
           origUrl={match[3]}
           alt={match[1] || '图片'}
           compact={options.compact}
           hideImages={options.hideImages}
+          media={options.media}
           onZoom={options.onZoom}
         />,
       );
@@ -706,6 +940,7 @@ function renderInline(
           alt={match[4] || '图片'}
           compact={options.compact}
           hideImages={options.hideImages}
+          media={options.media}
           onZoom={options.onZoom}
         />,
       );
@@ -808,6 +1043,7 @@ interface RenderBlocksOptions {
   compact: boolean;
   hideImages: boolean;
   idPrefix?: string;
+  media?: MediaRenderContext;
   onZoom: (img: LightboxState) => void;
   headingCounter: { current: number };
   nested?: boolean;
@@ -820,7 +1056,12 @@ function renderParagraphBlock(
     key: string;
     paraAnchorId?: string;
     allowIndent: boolean;
-    inlineOpts: { compact?: boolean; hideImages?: boolean; onZoom: (img: LightboxState) => void };
+    inlineOpts: {
+      compact?: boolean;
+      hideImages?: boolean;
+      media?: MediaRenderContext;
+      onZoom: (img: LightboxState) => void;
+    };
   },
 ): ReactNode {
   const normalized = text.replace(/\r\n/g, '\n');
@@ -889,7 +1130,12 @@ function renderParagraphBlock(
 }
 
 function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): ReactNode[] {
-  const inlineOpts = { compact: opts.compact, hideImages: opts.hideImages, onZoom: opts.onZoom };
+  const inlineOpts = {
+    compact: opts.compact,
+    hideImages: opts.hideImages,
+    media: opts.media,
+    onZoom: opts.onZoom,
+  };
 
   return blocks.map((block, idx) => {
     const key = `${block.type}-${idx}`;
@@ -902,6 +1148,7 @@ function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): React
           alt={block.alt}
           compact={opts.compact}
           hideImages={opts.hideImages}
+          media={opts.media}
           onZoom={opts.onZoom}
         />
       );
@@ -1096,7 +1343,12 @@ function renderStructuredTable(
   key: string,
   opts: RenderBlocksOptions,
 ): ReactNode {
-  const inlineOpts = { compact: opts.compact, hideImages: opts.hideImages, onZoom: opts.onZoom };
+  const inlineOpts = {
+    compact: opts.compact,
+    hideImages: opts.hideImages,
+    media: opts.media,
+    onZoom: opts.onZoom,
+  };
   const colCount = Math.max(
     table.headers.reduce((sum, c) => sum + (c.colspan ?? 1), 0),
     ...table.rows.map((r) => r.reduce((sum, c) => sum + (c.colspan ?? 1), 0)),
@@ -1222,7 +1474,12 @@ function renderStructuredTable(
 
 /** 受控白名单结构化节点渲染（阶段 2 内存/受控路径；阶段 3 接冷存储，阶段 4 接预览对照） */
 function renderStructuredBlocks(blocks: StructuredBlock[], opts: RenderBlocksOptions): ReactNode[] {
-  const inlineOpts = { compact: opts.compact, hideImages: opts.hideImages, onZoom: opts.onZoom };
+  const inlineOpts = {
+    compact: opts.compact,
+    hideImages: opts.hideImages,
+    media: opts.media,
+    onZoom: opts.onZoom,
+  };
   const nodes: ReactNode[] = [];
   for (let idx = 0; idx < blocks.length; idx++) {
     const block = blocks[idx]!;
@@ -1344,6 +1601,7 @@ function renderStructuredBlocks(blocks: StructuredBlock[], opts: RenderBlocksOpt
               alt={block.alt}
               compact={opts.compact}
               hideImages={opts.hideImages}
+              media={opts.media}
               onZoom={opts.onZoom}
             />
             {block.caption && block.caption !== block.alt && (
@@ -1415,6 +1673,14 @@ export interface MarkdownRendererProps {
   hideImages?: boolean;
   /** 可选：标题与段落锚点前缀（多楼层连读时按楼层隔离，避免同名标题 ID 冲突） */
   idPrefix?: string;
+  /** 可选：本地离线留档图片映射（命中后零外网请求优先渲染） */
+  localMediaMap?: Map<string, LocalMediaView>;
+  /** 可选：单图手动离线留存回调 */
+  onArchiveImage?: (url: string) => Promise<void>;
+  /** 可选：单图移除本地留档回调 */
+  onRemoveArchivedImage?: (normalizedUrl: string) => Promise<void>;
+  /** 可选：当前正在留存中的图片 URL 集合 */
+  archivingUrls?: ReadonlySet<string>;
 }
 
 export function MarkdownRenderer({
@@ -1423,13 +1689,24 @@ export function MarkdownRenderer({
   compact = false,
   hideImages = false,
   idPrefix,
+  localMediaMap,
+  onArchiveImage,
+  onRemoveArchivedImage,
+  archivingUrls,
 }: MarkdownRendererProps) {
   const [lightboxImage, setLightboxImage] = useState<LightboxState | null>(null);
   const headingCounter = { current: 0 };
+  const mediaContext: MediaRenderContext = {
+    localMediaMap,
+    onArchiveImage,
+    onRemoveArchivedImage,
+    archivingUrls,
+  };
   const renderOpts: RenderBlocksOptions = {
     compact,
     hideImages,
     idPrefix,
+    media: mediaContext,
     onZoom: setLightboxImage,
     headingCounter,
     indentContext: 'allow',
@@ -1448,7 +1725,7 @@ export function MarkdownRenderer({
           : renderBlocks(parseMarkdownBlocks(markdown), renderOpts)}
       </div>
 
-      <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
+      <ImageLightbox image={lightboxImage} media={mediaContext} onClose={() => setLightboxImage(null)} />
     </>
   );
 }

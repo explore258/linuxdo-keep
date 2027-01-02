@@ -6,9 +6,11 @@ import { withTagNames } from '@/core/tags/normalize';
 import {
   type AiQueueRecord,
   type AiReviewBatchRecord,
+  type BookmarkMediaRecord,
   type BookmarkRecord,
   DEFAULT_FOLDERS,
   type FolderRecord,
+  type MediaAssetRecord,
   type MergeConflictRecord,
   type SnapshotHistoryRecord,
   type SnapshotRecord,
@@ -72,6 +74,8 @@ export class VaultDatabase extends Dexie {
   mergeConflicts!: EntityTable<MergeConflictRecord, 'id'>;
   snapshotHistory!: EntityTable<SnapshotHistoryRecord, 'bookmarkId'>;
   aiReviewBatches!: EntityTable<AiReviewBatchRecord, 'id'>;
+  mediaAssets!: EntityTable<MediaAssetRecord, 'hash'>;
+  bookmarkMedia!: EntityTable<BookmarkMediaRecord, 'id'>;
 
   constructor(dbName = 'dokeep_db') {
     super(dbName);
@@ -121,6 +125,11 @@ export class VaultDatabase extends Dexie {
     this.version(7).stores({
       aiReviewBatches: 'id, createdAt, status',
     });
+    // v8：仅新增离线图片内容寻址冷表与书签图片映射表（不迁移既有表，升级不联网）
+    this.version(8).stores({
+      mediaAssets: 'hash, createdAt, lastAccessedAt, sizeBytes',
+      bookmarkMedia: 'id, bookmarkId, assetHash, [bookmarkId+normalizedUrl], createdAt',
+    });
     // 读取历史记录时兼容对象标签，不升级库版本、不批量改写用户收藏。
     this.bookmarks.hook('reading', (record) =>
       record ? separateNativeText(withTagNames(record)) : record,
@@ -146,6 +155,14 @@ export class VaultDatabase extends Dexie {
       bindMutationHooks(this.folders as unknown as HookableTable, 'folders');
       bindMutationHooks(this.tombstones as unknown as HookableTable, 'tombstones');
       bindMutationHooks(this.snapshots as unknown as HookableTable, 'snapshots');
+      // mediaAssets 不挂载变更钩子，避免更新 lastAccessedAt 或 GC 触发无效云同步；
+      // 仅 bookmarkMedia 的增删通知云同步信号。
+      this.bookmarkMedia.hook('creating', () => {
+        notifyLocalSyncMutation('media:change');
+      });
+      this.bookmarkMedia.hook('deleting', () => {
+        notifyLocalSyncMutation('media:change');
+      });
     }
   }
 }

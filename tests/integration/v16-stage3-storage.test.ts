@@ -214,7 +214,9 @@ describe('v1.6.0 阶段 3 冷存储结构化、旧库兼容、备份隔离与性
     const db = createVaultDb(dbName);
     openDbs.push(db);
     await db.open();
-    expect(db.verno).toBe(7);
+    expect(db.verno).toBe(8);
+    expect(await db.mediaAssets.count()).toBe(0);
+    expect(await db.bookmarkMedia.count()).toBe(0);
     expect(await db.nativeCleanupGrant.count()).toBe(0);
     expect(await db.nativeCleanupQueue.count()).toBe(0);
     expect(await db.snapshotHistory.count()).toBe(0);

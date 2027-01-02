@@ -206,6 +206,10 @@ export interface BookmarkRecord {
   isPrivateMessage?: boolean; // 站内私信类书签，强制套用隐私防线
   hasSnapshot: boolean;
   snapshotSizeBytes: number;
+  /** 可选：该收藏已成功离线留档的去重图片张数（不参与主元数据摘要计算） */
+  archivedImageCount?: number;
+  /** 可选：该收藏引用的离线图片总字节数（估算展示用，不参与主元数据摘要计算） */
+  archivedImageBytes?: number;
   /** 可选：每次清空全部快照时在同一事务递增，使清空前创建的旧更新候选失效 */
   snapshotEpoch?: number;
   postCreatedAt?: number; // 原帖/楼层发布时间戳（毫秒）
@@ -379,6 +383,8 @@ export interface SyncConfig {
   autoSyncDebounceSeconds?: number;
   /** WebDAV 可选同步 gzip 压缩文字快照（默认 false；GitHub Gist 始终不支持） */
   syncSnapshots?: boolean;
+  /** 仅 WebDAV 生效：是否开启离线留档图片内容寻址增量同步（默认 false） */
+  syncMedia?: boolean;
   /** 本机稳定随机设备标识（首次生成持久化，导出脱敏时剥离） */
   syncDeviceId?: string;
   /** 仅本机跟踪：最近一次远端 ETag（导出脱敏时剥离） */
@@ -387,6 +393,8 @@ export interface SyncConfig {
   lastRemoteRevision?: string;
   /** 仅本机跟踪：最近一次已同步快照伴生包摘要（导出脱敏时剥离） */
   lastSnapshotDigest?: string;
+  /** 本机最近一次成功同步的媒体清单摘要（脱敏导出时清除） */
+  lastMediaManifestDigest?: string;
 }
 
 export type SyncRuntimeStatus =
@@ -568,11 +576,68 @@ export interface ReaderPrefs {
   rememberReadingPosition: boolean;
 }
 
+export type MediaAutoArchiveMode = 'off' | 'starred' | 'folders' | 'starred-and-folders';
+export type MediaQualityPreset = 'compact' | 'balanced' | 'high';
+export type MediaMimeType = 'image/webp' | 'image/png' | 'image/jpeg' | 'image/gif';
+
+export interface MediaArchiveConfig {
+  /** 自动留档策略（默认 'off'，仅手动留存） */
+  autoMode: MediaAutoArchiveMode;
+  /** 当 autoMode 包含 'folders' 时生效的目标分类 ID 列表 */
+  autoFolderIds: string[];
+  /** 压缩质量预设：compact(1280/0.75) | balanced(1600/0.82) | high(2048/0.90) */
+  qualityPreset: MediaQualityPreset;
+  /** 单帖最多自动/一键留档张数（默认 20，上限 50） */
+  maxImagesPerPost: number;
+  /** 本地离线图片总占用软上限（MB，默认 200）；超限时暂停自动留档并提示清理 */
+  softQuotaMb: number;
+}
+
+/** 独立冷表：mediaAssets（SHA-256 内容寻址去重二进制存储） */
+export interface MediaAssetRecord {
+  /** 最终存储字节的 SHA-256 小写十六进制（64 位） */
+  hash: string;
+  mimeType: MediaMimeType;
+  /**
+   * 使用 Uint8Array 存储以保证 Chrome/Firefox IndexedDB 与 fake-indexeddb 稳定可克隆；
+   * UI 层按需构造 Blob URL。
+   */
+  bytes: Uint8Array;
+  sizeBytes: number;
+  originalSizeBytes: number;
+  width: number;
+  height: number;
+  /** 动图（多帧 GIF / 动画 WebP）标记，转码器不压扁为静帧 */
+  animated?: boolean;
+  createdAt: number;
+  lastAccessedAt: number;
+}
+
+/** 关联映射表：bookmarkMedia（收藏 ↔ 规范化图片 URL ↔ 内容哈希） */
+export interface BookmarkMediaRecord {
+  /** 复合主键：`${bookmarkId}::${urlHash}` */
+  id: string;
+  bookmarkId: string;
+  /** 正文里记录的原始地址（优先 lightbox 原图 origUrl） */
+  originalUrl: string;
+  /** 规范化后的匹配键（去除 hash、标准化协议主机小写） */
+  normalizedUrl: string;
+  /** 关联 mediaAssets.hash（status === 'failed' 时为空字符串） */
+  assetHash: string;
+  /** 图片在正文中的顺序索引（0-based） */
+  order: number;
+  status: 'saved' | 'failed';
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface AppSettings {
   llm: LlmConfig;
   privacy: PrivacyConfig;
   sync: SyncConfig;
   nativeSync: NativeBookmarkSyncConfig;
+  media: MediaArchiveConfig;
   rules: LocalRule[];
   reader: ReaderPrefs;
   theme: AppTheme;
@@ -597,6 +662,10 @@ export interface StorageStats {
   snapshotCount: number;
   snapshotCompressedBytes: number;
   snapshotRawChars: number;
+  mediaAssetCount: number;
+  mediaMappingCount: number;
+  mediaTotalBytes: number;
+  mediaOriginalTotalBytes: number;
   estimatedHotBytes: number;
   pendingAiCount: number;
   reviewAiCount: number;
@@ -725,6 +794,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     autoSyncIntervalMinutes: 15,
     autoSyncDebounceSeconds: 20,
     syncSnapshots: false,
+    syncMedia: false,
   },
   nativeSync: {
     baseOrigin: 'https://linux.do',
@@ -736,6 +806,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
     importAsRead: true,
     triggerAiOnSync: false,
     ignoredBookmarkIds: [],
+  },
+  media: {
+    autoMode: 'off',
+    autoFolderIds: [],
+    qualityPreset: 'balanced',
+    maxImagesPerPost: 20,
+    softQuotaMb: 200,
   },
   rules: [],
   reader: { ...DEFAULT_READER_PREFS },

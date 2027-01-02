@@ -1,6 +1,9 @@
 import type { DiscoveredGistItem, SyncConfig, SyncConnectionTestResult } from '@/types';
 import type { VaultBackupPayload } from './exporter';
+import type { MediaSyncManifest } from './media-sync';
 import {
+  deriveWebdavMediaDirPath,
+  deriveWebdavMediaManifestPath,
   deriveWebdavSnapshotPath,
   extractParentDirectoryPaths,
   normalizeWebdavFilePath,
@@ -48,6 +51,11 @@ export interface SyncAdapter {
   testConnection?(): Promise<SyncConnectionTestResult>;
   pullSnapshots?(): Promise<SnapshotSyncBundle | null>;
   pushSnapshots?(bundle: SnapshotSyncBundle): Promise<void>;
+  pullMediaManifest?(): Promise<MediaSyncManifest | null>;
+  pushMediaManifest?(manifest: MediaSyncManifest): Promise<void>;
+  hasMediaAsset?(hash: string, ext: string): Promise<boolean>;
+  pullMediaAsset?(hash: string, ext: string): Promise<Uint8Array | null>;
+  pushMediaAsset?(hash: string, ext: string, bytes: Uint8Array, mimeType: string): Promise<void>;
 }
 
 export interface SyncAdapterWithMeta extends SyncAdapter {
@@ -144,6 +152,9 @@ export class WebDavSyncAdapter implements SyncAdapterWithMeta {
   private readonly targetUrl: string;
   private readonly snapshotPath: string;
   private readonly snapshotUrl: string;
+  private readonly mediaManifestPath: string;
+  private readonly mediaManifestUrl: string;
+  private readonly mediaDirPath: string;
   private readonly authHeader: string;
   private readonly fetchFn: typeof fetch;
 
@@ -155,6 +166,9 @@ export class WebDavSyncAdapter implements SyncAdapterWithMeta {
     this.targetUrl = `${base}${this.filePath}`;
     this.snapshotPath = deriveWebdavSnapshotPath(this.filePath);
     this.snapshotUrl = `${base}${this.snapshotPath}`;
+    this.mediaManifestPath = deriveWebdavMediaManifestPath(this.filePath);
+    this.mediaManifestUrl = `${base}${this.mediaManifestPath}`;
+    this.mediaDirPath = deriveWebdavMediaDirPath(this.filePath);
     this.authHeader = encodeBasicAuth(config.webdavUsername, config.webdavPassword);
     this.fetchFn = wrapFetch(fetchImpl);
   }
@@ -325,6 +339,105 @@ export class WebDavSyncAdapter implements SyncAdapterWithMeta {
 
     if (!res.ok) {
       throw new Error(`WebDAV 上传快照包失败 (HTTP ${res.status})`);
+    }
+  }
+
+  private mediaAssetPath(hash: string, ext: string): string {
+    const safeExt = ext.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return `${this.mediaDirPath}/${hash}.${safeExt}`;
+  }
+
+  async pullMediaManifest(): Promise<MediaSyncManifest | null> {
+    const res = await this.fetchFn(this.mediaManifestUrl, {
+      method: 'GET',
+      headers: { Authorization: this.authHeader },
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error(`WebDAV 拉取媒体清单失败 (HTTP ${res.status})`);
+    }
+    return (await res.json()) as MediaSyncManifest;
+  }
+
+  async pushMediaManifest(manifest: MediaSyncManifest): Promise<void> {
+    const headers: Record<string, string> = {
+      Authorization: this.authHeader,
+      'Content-Type': 'application/json; charset=utf-8',
+    };
+    const body = JSON.stringify(manifest);
+    let res = await this.fetchFn(this.mediaManifestUrl, {
+      method: 'PUT',
+      headers,
+      body,
+    });
+    if (
+      (res.status === 409 || res.status === 404) &&
+      extractParentDirectoryPaths(this.mediaManifestPath).length > 0
+    ) {
+      await this.ensureParentDirectories(this.mediaManifestPath);
+      res = await this.fetchFn(this.mediaManifestUrl, {
+        method: 'PUT',
+        headers,
+        body,
+      });
+    }
+    if (!res.ok) {
+      throw new Error(`WebDAV 上传媒体清单失败 (HTTP ${res.status})`);
+    }
+  }
+
+  async hasMediaAsset(hash: string, ext: string): Promise<boolean> {
+    const path = this.mediaAssetPath(hash, ext);
+    const res = await this.fetchFn(`${this.baseUrl}${path}`, {
+      method: 'HEAD',
+      headers: { Authorization: this.authHeader },
+    });
+    if (res.status === 404 || res.status === 409) return false;
+    return res.ok;
+  }
+
+  async pullMediaAsset(hash: string, ext: string): Promise<Uint8Array | null> {
+    const path = this.mediaAssetPath(hash, ext);
+    const res = await this.fetchFn(`${this.baseUrl}${path}`, {
+      method: 'GET',
+      headers: { Authorization: this.authHeader },
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error(`WebDAV 拉取媒体文件失败 (HTTP ${res.status})`);
+    }
+    const buf = await res.arrayBuffer();
+    return new Uint8Array(buf);
+  }
+
+  async pushMediaAsset(
+    hash: string,
+    ext: string,
+    bytes: Uint8Array,
+    mimeType: string,
+  ): Promise<void> {
+    const path = this.mediaAssetPath(hash, ext);
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const headers: Record<string, string> = {
+      Authorization: this.authHeader,
+      'Content-Type': mimeType,
+    };
+    let res = await this.fetchFn(`${this.baseUrl}${path}`, {
+      method: 'PUT',
+      headers,
+      body: copy,
+    });
+    if ((res.status === 409 || res.status === 404) && extractParentDirectoryPaths(path).length > 0) {
+      await this.ensureParentDirectories(path);
+      res = await this.fetchFn(`${this.baseUrl}${path}`, {
+        method: 'PUT',
+        headers,
+        body: copy,
+      });
+    }
+    if (!res.ok) {
+      throw new Error(`WebDAV 上传媒体文件失败 (HTTP ${res.status})`);
     }
   }
 

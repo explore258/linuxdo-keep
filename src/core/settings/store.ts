@@ -6,6 +6,9 @@ import {
   type DayAppTheme,
   DEFAULT_READER_PREFS,
   DEFAULT_SETTINGS,
+  type MediaArchiveConfig,
+  type MediaAutoArchiveMode,
+  type MediaQualityPreset,
   type NightAppTheme,
   type ReaderFontFamily,
   type ReaderFontSize,
@@ -60,6 +63,49 @@ export function normalizeAutoSyncDebounceSeconds(raw: unknown): number {
   return DEFAULT_SETTINGS.sync.autoSyncDebounceSeconds ?? 20;
 }
 
+const VALID_AUTO_ARCHIVE_MODES: readonly MediaAutoArchiveMode[] = [
+  'off',
+  'starred',
+  'folders',
+  'starred-and-folders',
+];
+const VALID_MEDIA_QUALITY_PRESETS: readonly MediaQualityPreset[] = ['compact', 'balanced', 'high'];
+
+export function normalizeMediaConfig(
+  partial?: Partial<MediaArchiveConfig> | null,
+): MediaArchiveConfig {
+  const raw = partial ?? {};
+  const maxImagesRaw =
+    typeof raw.maxImagesPerPost === 'number' && Number.isFinite(raw.maxImagesPerPost)
+      ? Math.round(raw.maxImagesPerPost)
+      : DEFAULT_SETTINGS.media.maxImagesPerPost;
+  const softQuotaRaw =
+    typeof raw.softQuotaMb === 'number' && Number.isFinite(raw.softQuotaMb)
+      ? Math.round(raw.softQuotaMb)
+      : DEFAULT_SETTINGS.media.softQuotaMb;
+
+  return {
+    autoMode: VALID_AUTO_ARCHIVE_MODES.includes(raw.autoMode as MediaAutoArchiveMode)
+      ? (raw.autoMode as MediaAutoArchiveMode)
+      : DEFAULT_SETTINGS.media.autoMode,
+    autoFolderIds: Array.isArray(raw.autoFolderIds)
+      ? Array.from(
+          new Set(
+            raw.autoFolderIds
+              .filter((id): id is string => typeof id === 'string')
+              .map((id) => id.trim())
+              .filter(Boolean),
+          ),
+        )
+      : [...DEFAULT_SETTINGS.media.autoFolderIds],
+    qualityPreset: VALID_MEDIA_QUALITY_PRESETS.includes(raw.qualityPreset as MediaQualityPreset)
+      ? (raw.qualityPreset as MediaQualityPreset)
+      : DEFAULT_SETTINGS.media.qualityPreset,
+    maxImagesPerPost: Math.min(50, Math.max(1, maxImagesRaw)),
+    softQuotaMb: Math.min(2048, Math.max(20, softQuotaRaw)),
+  };
+}
+
 function normalizeSyncConfig(partial?: Partial<AppSettings['sync']> | null): AppSettings['sync'] {
   const raw = partial ?? {};
   const merged: AppSettings['sync'] = {
@@ -75,6 +121,10 @@ function normalizeSyncConfig(partial?: Partial<AppSettings['sync']> | null): App
       typeof raw.syncSnapshots === 'boolean'
         ? raw.syncSnapshots
         : (DEFAULT_SETTINGS.sync.syncSnapshots ?? false),
+    syncMedia:
+      typeof raw.syncMedia === 'boolean'
+        ? raw.syncMedia
+        : (DEFAULT_SETTINGS.sync.syncMedia ?? false),
   };
 
   if (typeof raw.syncDeviceId === 'string' && raw.syncDeviceId.trim()) {
@@ -96,6 +146,11 @@ function normalizeSyncConfig(partial?: Partial<AppSettings['sync']> | null): App
     merged.lastSnapshotDigest = raw.lastSnapshotDigest.trim();
   } else {
     delete merged.lastSnapshotDigest;
+  }
+  if (typeof raw.lastMediaManifestDigest === 'string' && raw.lastMediaManifestDigest.trim()) {
+    merged.lastMediaManifestDigest = raw.lastMediaManifestDigest.trim();
+  } else {
+    delete merged.lastMediaManifestDigest;
   }
 
   return merged;
@@ -285,12 +340,13 @@ export function normalizeReaderPrefs(partial?: Partial<ReaderPrefs> | null): Rea
 
 export type SettingsPatch = Omit<
   Partial<AppSettings>,
-  'llm' | 'privacy' | 'sync' | 'nativeSync' | 'reader'
+  'llm' | 'privacy' | 'sync' | 'nativeSync' | 'media' | 'reader'
 > & {
   llm?: Partial<AppSettings['llm']>;
   privacy?: Partial<AppSettings['privacy']>;
   sync?: Partial<AppSettings['sync']>;
   nativeSync?: Partial<AppSettings['nativeSync']>;
+  media?: Partial<MediaArchiveConfig>;
   reader?: Partial<ReaderPrefs>;
 };
 
@@ -329,6 +385,7 @@ export function mergeSettings(partial?: Partial<AppSettings> | null): AppSetting
         ? partial.nativeSync.ignoredBookmarkIds
         : DEFAULT_SETTINGS.nativeSync.ignoredBookmarkIds,
     },
+    media: normalizeMediaConfig(partial.media),
     reader: normalizeReaderPrefs(partial.reader),
     theme: normalizedTheme,
     dayTheme,
@@ -400,6 +457,7 @@ export async function patchSettings(patch: SettingsPatch): Promise<AppSettings> 
       privacy: { ...current.privacy, ...(patch.privacy ?? {}) },
       sync: { ...current.sync, ...(patch.sync ?? {}) },
       nativeSync: { ...current.nativeSync, ...(patch.nativeSync ?? {}) },
+      media: { ...current.media, ...(patch.media ?? {}) },
       reader: { ...current.reader, ...(patch.reader ?? {}) },
     });
     if (
@@ -436,6 +494,7 @@ export function sanitizeSettingsForExport(settings: AppSettings): AppSettings {
   delete copy.sync.lastRemoteEtag;
   delete copy.sync.lastRemoteRevision;
   delete copy.sync.lastSnapshotDigest;
+  delete copy.sync.lastMediaManifestDigest;
   delete copy.sync.syncDeviceId;
   return copy;
 }

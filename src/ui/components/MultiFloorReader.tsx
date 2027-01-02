@@ -13,7 +13,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StructuredBlock } from '@/core/discourse/content-model';
 import type { BookmarkRecord } from '@/types';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
-import { LegacySummary, ReadingFallback } from '@/ui/components/ReadingFallback';
+import { ReadingFallback, LegacySummary } from '@/ui/components/ReadingFallback';
+import type { LocalMediaView } from '@/ui/hooks/useBookmarkMedia';
 import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
 import { buildFloorLabel } from '@/ui/lib/topic-grouping';
@@ -121,6 +122,10 @@ export interface MultiFloorReaderProps {
   onOpenFloorOriginal: (floor: BookmarkRecord) => void;
   onJumpFloor: (floorId: string) => void;
   onOpenRecovery?: () => void;
+  localMediaMap?: Map<string, LocalMediaView>;
+  onArchiveImage?: (bookmarkId: string, url: string) => Promise<void>;
+  onRemoveArchivedImage?: (bookmarkId: string, normalizedUrl: string) => Promise<void>;
+  archivingUrls?: ReadonlySet<string>;
 }
 
 function formatSectionFloorTitle(postNumber: number): string {
@@ -149,6 +154,10 @@ export function MultiFloorReader({
   onOpenFloorOriginal,
   onJumpFloor,
   onOpenRecovery,
+  localMediaMap,
+  onArchiveImage,
+  onRemoveArchivedImage,
+  archivingUrls,
 }: MultiFloorReaderProps) {
   const [openMoreFloorId, setOpenMoreFloorId] = useState<string | null>(null);
   const moreBtnRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
@@ -549,6 +558,16 @@ export function MultiFloorReader({
                     structuredBlocks={structuresById?.[floor.id]}
                     hideImages={hideImages}
                     idPrefix={`floor-${floor.id}`}
+                    localMediaMap={localMediaMap}
+                    onArchiveImage={
+                      onArchiveImage ? (url) => onArchiveImage(floor.id, url) : undefined
+                    }
+                    onRemoveArchivedImage={
+                      onRemoveArchivedImage
+                        ? (normUrl) => onRemoveArchivedImage(floor.id, normUrl)
+                        : undefined
+                    }
+                    archivingUrls={archivingUrls}
                   />
                 ) : (
                   <ReadingFallback bookmark={floor} onOpenRecovery={onOpenRecovery} />

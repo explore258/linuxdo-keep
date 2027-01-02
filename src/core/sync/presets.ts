@@ -66,6 +66,26 @@ export function deriveWebdavSnapshotPath(backupPath: string): string {
   return `${normalized}.snapshots.json`;
 }
 
+/** 根据主备份 JSON 路径推导同目录的伴生媒体清单路径（如 /dokeep/backup.json → /dokeep/backup.media.json） */
+export function deriveWebdavMediaManifestPath(backupPath: string): string {
+  const normalized = normalizeWebdavFilePath(backupPath);
+  if (/\.media\.json$/i.test(normalized)) {
+    return normalized;
+  }
+  if (/\.json$/i.test(normalized)) {
+    return normalized.replace(/\.json$/i, '.media.json');
+  }
+  return `${normalized}.media.json`;
+}
+
+/** 根据主备份 JSON 路径推导不可变内容寻址媒体目录（如 /dokeep/backup.json → /dokeep/media） */
+export function deriveWebdavMediaDirPath(backupPath: string): string {
+  const normalized = normalizeWebdavFilePath(backupPath);
+  const slashIdx = normalized.lastIndexOf('/');
+  const parent = slashIdx > 0 ? normalized.slice(0, slashIdx) : '';
+  return `${parent}/media`;
+}
+
 /** 提取目标文件路径的所有逐级父目录路径（按由浅入深顺序返回，用于 MKCOL 逐级建目录） */
 export function extractParentDirectoryPaths(filePath: string): string[] {
   const cleaned = filePath.trim().replace(/\\/g, '/');

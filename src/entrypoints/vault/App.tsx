@@ -18,10 +18,12 @@ import {
   Clock,
   Command as CommandIcon,
   Copy,
+  Download,
   ExternalLink,
   FileSearch,
   FolderCog,
   FolderPlus,
+  HardDrive,
   HelpCircle,
   Image as ImageIcon,
   ImageOff,
@@ -95,6 +97,7 @@ import {
   updateFolder,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
+import { extractArchivableImageUrls, normalizeMediaUrl } from '@/core/media/url-extract';
 import { SEARCH_MATCH_FIELD_LABELS } from '@/core/search/engine';
 import {
   clearSearchHistory,
@@ -148,6 +151,7 @@ import {
 import { appendSearchToken, SearchAssistBar } from '@/ui/components/SearchAssistBar';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
+import { useBookmarkMedia } from '@/ui/hooks/useBookmarkMedia';
 import { SnapshotRestoreModal, SnapshotUpdateModal } from '@/ui/components/SnapshotUpdateModal';
 import { SyncStatusPill } from '@/ui/components/SyncStatusPill';
 import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
@@ -410,6 +414,9 @@ export function VaultFullPageApp() {
   const [groupStructures, setGroupStructures] = useState<
     Record<string, import('@/core/discourse/content-model').StructuredBlock[]>
   >({});
+  const [mediaRevision, setMediaRevision] = useState(0);
+  const [archivingPost, setArchivingPost] = useState(false);
+  const [archivingUrls, setArchivingUrls] = useState<Set<string>>(() => new Set());
   const [groupStructureDegraded, setGroupStructureDegraded] = useState<Record<string, string>>({});
   const [snapshotRefreshNonce, setSnapshotRefreshNonce] = useState(0);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -957,6 +964,38 @@ export function VaultFullPageApp() {
   ]);
 
   const activeBookmark = activeGroup?.primary ?? null;
+  const activeMediaIds = useMemo(
+    () => (activeGroup ? activeGroup.items.map((i) => i.id) : []),
+    [activeGroup],
+  );
+  const { mediaByUrl: activeLocalMediaMap, stats: activeLocalMediaStats } = useBookmarkMedia(
+    activeMediaIds,
+    mediaRevision,
+  );
+  const detectedMediaCandidates = useMemo(() => {
+    if (!activeGroup) return [];
+    const all: ReturnType<typeof extractArchivableImageUrls> = [];
+    for (const item of activeGroup.items) {
+      const md = groupSnapshots[item.id] ?? '';
+      if (!md) continue;
+      all.push(
+        ...extractArchivableImageUrls({
+          markdown: md,
+          structuredBlocks: groupStructures[item.id],
+        }),
+      );
+    }
+    return all;
+  }, [activeGroup, groupSnapshots, groupStructures]);
+  const savedMediaCount = useMemo(
+    () =>
+      detectedMediaCandidates.filter(
+        (c) =>
+          activeLocalMediaMap.has(c.normalizedUrl) ||
+          (c.fallbackNormalizedUrl ? activeLocalMediaMap.has(c.fallbackNormalizedUrl) : false),
+      ).length,
+    [detectedMediaCandidates, activeLocalMediaMap],
+  );
 
   // 分类筛选模式下检查同帖是否还有其他楼层散落在别的分类（提供一键统一入口）
   const otherFolderSiblings = useMemo(() => {
@@ -2398,6 +2437,124 @@ export function VaultFullPageApp() {
     async (bookmark: BookmarkRecord) => {
       const next = await toggleBookmarkStar(bookmark.id);
       flash(next ? '已加入星标精选' : '已取消星标');
+      if (
+        next &&
+        (settings.media.autoMode === 'starred' ||
+          settings.media.autoMode === 'starred-and-folders') &&
+        settings.showSnapshotImages &&
+        bookmark.hasSnapshot
+      ) {
+        void sendMessage('archiveBookmarkImages', {
+          bookmarkId: bookmark.id,
+          trigger: 'auto',
+        })
+          .then((res) => {
+            if (res.saved > 0 || res.reused > 0) {
+              setMediaRevision((r) => r + 1);
+            }
+          })
+          .catch(() => undefined);
+      }
+    },
+    [flash, settings.media.autoMode, settings.showSnapshotImages],
+  );
+
+  const handleArchiveActiveImages = useCallback(async () => {
+    if (!activeGroup || archivingPost) return;
+    setArchivingPost(true);
+    try {
+      let totalSaved = 0;
+      let totalReused = 0;
+      let totalFailed = 0;
+      let totalBytes = 0;
+      let rateLimited = false;
+      for (const item of activeGroup.items) {
+        const res = await sendMessage('archiveBookmarkImages', {
+          bookmarkId: item.id,
+          trigger: 'manual',
+        });
+        totalSaved += res.saved;
+        totalReused += res.reused;
+        totalFailed += res.failed;
+        totalBytes += res.totalBytes;
+        if (res.rateLimited) {
+          rateLimited = true;
+          break;
+        }
+      }
+      setMediaRevision((r) => r + 1);
+      if (rateLimited) {
+        flash('源站限流，已暂停本批抓图');
+      } else if (totalSaved > 0 || totalReused > 0) {
+        const reusedText = totalReused > 0 ? `，复用 ${totalReused} 张` : '';
+        const failText = totalFailed > 0 ? `，失败 ${totalFailed} 张` : '';
+        flash(`已离线留存 ${totalSaved} 张图片（${formatBytes(totalBytes)}${reusedText}${failText}）`);
+      } else if (totalFailed > 0) {
+        flash(`留档失败 ${totalFailed} 张，请稍后重试`);
+      } else {
+        flash('暂无可留档的新图片');
+      }
+    } finally {
+      setArchivingPost(false);
+    }
+  }, [activeGroup, archivingPost, flash]);
+
+  const handleReleaseActiveImages = useCallback(async () => {
+    if (!activeGroup) return;
+    let freedBytes = 0;
+    let freedAssets = 0;
+    for (const item of activeGroup.items) {
+      const res = await sendMessage('removeBookmarkMedia', { bookmarkId: item.id });
+      freedBytes += res.freedBytes;
+      freedAssets += res.freedAssets;
+    }
+    setMediaRevision((r) => r + 1);
+    flash(
+      freedAssets > 0
+        ? `已释放本文 ${freedAssets} 张离线图片（${formatBytes(freedBytes)}），保留文字快照`
+        : '已移除本文图片留档引用（共享资产仍保留）',
+    );
+  }, [activeGroup, flash]);
+
+  const handleArchiveSingleImage = useCallback(
+    async (bookmarkId: string, url: string) => {
+      const norm = normalizeMediaUrl(url) ?? url;
+      setArchivingUrls((prev) => {
+        const next = new Set(prev);
+        next.add(norm);
+        return next;
+      });
+      try {
+        const res = await sendMessage('archiveBookmarkImages', {
+          bookmarkId,
+          urls: [url],
+          trigger: 'manual',
+          forceRetry: true,
+        });
+        setMediaRevision((r) => r + 1);
+        if (res.rateLimited) {
+          flash('源站限流，请稍后再试');
+        } else if (res.saved > 0 || res.reused > 0) {
+          flash(`已离线留存图片（${formatBytes(res.totalBytes)}）`);
+        } else {
+          flash(res.errors[0] || '图片留存失败');
+        }
+      } finally {
+        setArchivingUrls((prev) => {
+          const next = new Set(prev);
+          next.delete(norm);
+          return next;
+        });
+      }
+    },
+    [flash],
+  );
+
+  const handleRemoveSingleImage = useCallback(
+    async (bookmarkId: string, normalizedUrl: string) => {
+      await sendMessage('removeBookmarkMedia', { bookmarkId, normalizedUrl });
+      setMediaRevision((r) => r + 1);
+      flash('已移除该图片的本地留档');
     },
     [flash],
   );
@@ -5796,6 +5953,37 @@ export function VaultFullPageApp() {
                     )}
                   </Button>
 
+                  {!isTrashView && detectedMediaCandidates.length > 0 && (
+                    <Button
+                      data-testid="reader-archive-images-btn"
+                      variant="outline"
+                      size="md"
+                      disabled={archivingPost}
+                      title={
+                        savedMediaCount >= detectedMediaCandidates.length
+                          ? `已离线留档 ${savedMediaCount}/${detectedMediaCandidates.length} 张（${formatBytes(activeLocalMediaStats.totalBytes)}）`
+                          : '将本文图片按需离线留档到本地'
+                      }
+                      onClick={() => void handleArchiveActiveImages()}
+                      className="hidden sm:inline-flex"
+                    >
+                      {archivingPost ? (
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : savedMediaCount >= detectedMediaCandidates.length ? (
+                        <HardDrive className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                      {archivingPost
+                        ? '留图中…'
+                        : savedMediaCount >= detectedMediaCandidates.length
+                          ? `已留图 (${savedMediaCount}/${detectedMediaCandidates.length} · ${formatBytes(activeLocalMediaStats.totalBytes)})`
+                          : savedMediaCount > 0
+                            ? `补存图片 (${savedMediaCount}/${detectedMediaCandidates.length})`
+                            : `留存图片 (0/${detectedMediaCandidates.length})`}
+                    </Button>
+                  )}
+
                   {!isTrashView && (
                     <Button
                       ref={readerUpdateBtnRef}
@@ -6044,6 +6232,22 @@ export function VaultFullPageApp() {
                       )}
                       <span>{settings.showSnapshotImages ? '切换为无图极速' : '恢复显示图片'}</span>
                     </button>
+
+                    {!isTrashView && activeLocalMediaStats.savedCount > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="reader-release-media-btn"
+                        onClick={() => {
+                          setReaderMoreOpen(false);
+                          void handleReleaseActiveImages();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                      >
+                        <HardDrive className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                        <span>释放本文离线图片</span>
+                      </button>
+                    )}
 
                     {snapshotMd && (
                       <button
@@ -6589,6 +6793,10 @@ export function VaultFullPageApp() {
                           onOpenFloorOriginal={(floor) => handleOpenOriginalPost(floor)}
                           onJumpFloor={handleJumpToFloor}
                           onOpenRecovery={() => openSettingsModal('import')}
+                          localMediaMap={activeLocalMediaMap}
+                          onArchiveImage={handleArchiveSingleImage}
+                          onRemoveArchivedImage={handleRemoveSingleImage}
+                          archivingUrls={archivingUrls}
                         />
                       ) : snapshotLoading ? (
                         <SnapshotSkeleton />
@@ -6607,6 +6815,14 @@ export function VaultFullPageApp() {
                             structuredBlocks={groupStructures[activeBookmark.id]}
                             idPrefix="single"
                             hideImages={!settings.showSnapshotImages}
+                            localMediaMap={activeLocalMediaMap}
+                            onArchiveImage={(url) =>
+                              handleArchiveSingleImage(activeBookmark.id, url)
+                            }
+                            onRemoveArchivedImage={(normUrl) =>
+                              handleRemoveSingleImage(activeBookmark.id, normUrl)
+                            }
+                            archivingUrls={archivingUrls}
                           />
                         </>
                       ) : (

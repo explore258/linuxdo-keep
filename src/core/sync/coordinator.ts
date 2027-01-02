@@ -14,6 +14,12 @@ import {
   mergeBackupPayload,
   type VaultBackupPayload,
 } from '@/core/sync/exporter';
+import {
+  computeLocalMediaDigest,
+  type MediaSyncManifest,
+  syncWebdavMediaPull,
+  syncWebdavMediaPush,
+} from '@/core/sync/media-sync';
 import { withSuppressedSyncMutation } from '@/core/sync/mutation-signal';
 import {
   buildSnapshotSyncBundle,
@@ -29,6 +35,9 @@ export interface SmartSyncRunResult extends SyncRunResponse {
   retriesUsed?: number;
   snapshotsPulled?: number;
   snapshotsPushed?: number;
+  mediaPulled?: number;
+  mediaPushed?: number;
+  mediaWarnings?: string[];
   openConflictCount?: number;
   isOfflineError?: boolean;
 }
@@ -59,7 +68,15 @@ export function computePayloadContentDigest(payload: VaultBackupPayload): string
     }));
   const bookmarks = [...(payload.bookmarks ?? [])]
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .map(({ hasSnapshot: _hs, snapshotSizeBytes: _ssb, ...syncFields }) => syncFields);
+    .map(
+      ({
+        hasSnapshot: _hs,
+        snapshotSizeBytes: _ssb,
+        archivedImageCount: _aic,
+        archivedImageBytes: _aib,
+        ...syncFields
+      }) => syncFields,
+    );
   const tombstones = [...(payload.tombstones ?? [])].sort((a, b) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   );
@@ -132,6 +149,11 @@ export async function executeSmartCloudSync(params: {
       Boolean(params.settings.sync.syncSnapshots) &&
       typeof adapter.pullSnapshots === 'function' &&
       typeof adapter.pushSnapshots === 'function';
+    const enableWebdavMedia =
+      params.settings.sync.provider === 'webdav' &&
+      Boolean(params.settings.sync.syncMedia) &&
+      typeof adapter.pullMediaManifest === 'function' &&
+      typeof adapter.pushMediaManifest === 'function';
 
     let pulledCount = 0;
     let pushedCount = 0;
@@ -139,11 +161,16 @@ export async function executeSmartCloudSync(params: {
     let quarantinedCount = 0;
     let snapshotsPulled = 0;
     let snapshotsPushed = 0;
+    let mediaPulled = 0;
+    let mediaPushed = 0;
+    const mediaWarnings: string[] = [];
     let skippedPush = false;
     let retriesUsed = 0;
     let latestEtag = params.settings.sync.lastRemoteEtag;
     let latestRevision = params.settings.sync.lastRemoteRevision;
     let latestSnapshotDigest = params.settings.sync.lastSnapshotDigest;
+    let latestMediaManifestDigest = params.settings.sync.lastMediaManifestDigest;
+    let cachedRemoteMediaManifest: MediaSyncManifest | null | undefined;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       let remotePull: SyncPullResult = { payload: null };
@@ -180,6 +207,33 @@ export async function executeSmartCloudSync(params: {
             }
           }
         }
+
+        // WebDAV 可选同步离线留档图片（单张失败不影响主元数据与文字快照同步）
+        if (enableWebdavMedia && adapter.pullMediaManifest) {
+          try {
+            const localMediaBefore = await computeLocalMediaDigest(db);
+            const remoteMediaDigest = remotePull.payload?.mediaManifestDigest;
+            const shouldPullMedia =
+              (remoteMediaDigest && remoteMediaDigest !== localMediaBefore.digest) ||
+              (params.direction === 'pull' && !remoteMediaDigest);
+            if (shouldPullMedia) {
+              const remoteManifest = await adapter.pullMediaManifest();
+              cachedRemoteMediaManifest = remoteManifest;
+              if (remoteManifest && remoteManifest.mappings.length > 0) {
+                const mediaRes = await withSuppressedSyncMutation(() =>
+                  syncWebdavMediaPull({ manifest: remoteManifest, adapter, db }),
+                );
+                mediaPulled += mediaRes.pulledAssets;
+                mediaWarnings.push(...mediaRes.warnings);
+                latestMediaManifestDigest = remoteManifest.digest;
+              }
+            }
+          } catch (err) {
+            mediaWarnings.push(
+              `拉取媒体清单失败：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
       }
 
       if (params.direction === 'push' || params.direction === 'merge') {
@@ -205,6 +259,7 @@ export async function executeSmartCloudSync(params: {
           syncRevision: nextRevision,
           syncDeviceId: deviceId,
           snapshotBundleDigest: enableWebdavSnapshots ? localSnapDigest : undefined,
+          mediaManifestDigest: enableWebdavMedia ? latestMediaManifestDigest : undefined,
         });
 
         // 推送 WebDAV 伴生快照（仅当摘要变化且本地存在快照时才上传）
@@ -226,14 +281,52 @@ export async function executeSmartCloudSync(params: {
           latestSnapshotDigest = localSnapDigest;
         }
 
-        // merge 模式下若远端已存在且合并后业务数据摘要与远端一致、且快照未变化，直接跳过无意义 PUT/PATCH
+        // 推送 WebDAV 不可变内容寻址媒体（先上传缺失资产，再 PUT 清单，单张失败不破坏主同步）
+        let mediaUploadedThisRound = false;
+        let localMediaDigestForSkip = remotePull.payload?.mediaManifestDigest;
+        if (enableWebdavMedia && adapter.pushMediaManifest) {
+          try {
+            const localMediaInfo = await computeLocalMediaDigest(db);
+            localMediaDigestForSkip = localMediaInfo.digest;
+            const remoteMediaDigest = remotePull.payload?.mediaManifestDigest;
+            if (
+              localMediaInfo.assetCount > 0 &&
+              (params.direction === 'push' || localMediaInfo.digest !== remoteMediaDigest)
+            ) {
+              if (cachedRemoteMediaManifest === undefined && adapter.pullMediaManifest) {
+                cachedRemoteMediaManifest = await adapter.pullMediaManifest().catch(() => null);
+              }
+              const mediaPushRes = await syncWebdavMediaPush({
+                adapter,
+                remoteManifest: cachedRemoteMediaManifest,
+                db,
+              });
+              mediaPushed += mediaPushRes.pushedAssets;
+              mediaWarnings.push(...mediaPushRes.warnings);
+              if (mediaPushRes.manifestUploaded) {
+                latestMediaManifestDigest = mediaPushRes.manifest.digest;
+                payload.mediaManifestDigest = mediaPushRes.manifest.digest;
+                mediaUploadedThisRound = true;
+              }
+            }
+          } catch (err) {
+            mediaWarnings.push(
+              `上传媒体清单失败：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+
+        // merge 模式下若远端已存在且合并后业务数据摘要与远端一致、且快照/媒体未变化，直接跳过无意义 PUT/PATCH
         const canSkipMetadataPush =
           params.direction === 'merge' &&
           remotePull.payload !== null &&
           !snapshotUploadedThisRound &&
+          !mediaUploadedThisRound &&
           computePayloadContentDigest(payload) ===
             computePayloadContentDigest(remotePull.payload) &&
-          (!enableWebdavSnapshots || localSnapDigest === remotePull.payload.snapshotBundleDigest);
+          (!enableWebdavSnapshots || localSnapDigest === remotePull.payload.snapshotBundleDigest) &&
+          (!enableWebdavMedia ||
+            localMediaDigestForSkip === remotePull.payload.mediaManifestDigest);
 
         if (canSkipMetadataPush) {
           skippedPush = true;
@@ -290,6 +383,9 @@ export async function executeSmartCloudSync(params: {
         ...(latestEtag ? { lastRemoteEtag: latestEtag } : {}),
         ...(latestRevision ? { lastRemoteRevision: latestRevision } : {}),
         ...(latestSnapshotDigest ? { lastSnapshotDigest: latestSnapshotDigest } : {}),
+        ...(latestMediaManifestDigest
+          ? { lastMediaManifestDigest: latestMediaManifestDigest }
+          : {}),
       };
       await params.onPersistSync(nextSync);
     }
@@ -298,6 +394,8 @@ export async function executeSmartCloudSync(params: {
     const snapParts: string[] = [];
     if (snapshotsPulled > 0) snapParts.push(`拉取快照 ${snapshotsPulled} 份`);
     if (snapshotsPushed > 0) snapParts.push(`上传快照 ${snapshotsPushed} 份`);
+    if (mediaPulled > 0) snapParts.push(`拉取图片 ${mediaPulled} 张`);
+    if (mediaPushed > 0) snapParts.push(`上传图片 ${mediaPushed} 张`);
     const snapSuffix = snapParts.length > 0 ? `，${snapParts.join('，')}` : '';
     const retrySuffix = retriesUsed > 0 ? `（并发自动重合并 ${retriesUsed} 次）` : '';
 
@@ -315,6 +413,9 @@ export async function executeSmartCloudSync(params: {
       retriesUsed,
       snapshotsPulled,
       snapshotsPushed,
+      mediaPulled,
+      mediaPushed,
+      ...(mediaWarnings.length > 0 ? { mediaWarnings } : {}),
       openConflictCount,
       message: `${adapter.name} 同步完成（${detail}）${retrySuffix}${safetyNotice}`,
     };

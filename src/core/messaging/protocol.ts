@@ -100,6 +100,20 @@ export interface AliveCheckResponse {
   results: Record<string, AliveStatus>;
 }
 
+export interface ArchiveImagesResult {
+  ok: boolean;
+  bookmarkId: string;
+  totalFound: number;
+  saved: number;
+  reused: number;
+  skipped: number;
+  failed: number;
+  totalBytes: number;
+  rateLimited?: boolean;
+  quotaExceeded?: boolean;
+  errors: string[];
+}
+
 export type CheckFloorUpdateResponse =
   | { ok: true; candidate: SnapshotUpdateCandidate }
   | {
@@ -249,6 +263,18 @@ export interface ProtocolMap {
     dataUrl?: string;
     error?: string;
   };
+  archiveBookmarkImages(data: {
+    bookmarkId: string;
+    urls?: string[];
+    trigger?: 'manual' | 'auto';
+    forceRetry?: boolean;
+  }): ArchiveImagesResult;
+  removeBookmarkMedia(data: {
+    bookmarkId: string;
+    normalizedUrl?: string;
+  }): { ok: boolean; removedMappings: number; freedAssets: number; freedBytes: number };
+  clearAllMediaAssets(): { ok: boolean; freedAssets: number; freedBytes: number };
+  gcOrphanMedia(): { ok: boolean; removedMappings: number; removedAssets: number; freedBytes: number };
 }
 
 export const { sendMessage, onMessage } = defineExtensionMessaging<ProtocolMap>();

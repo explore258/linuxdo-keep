@@ -25,6 +25,12 @@ import type { AliveStatus, AppSettings } from '@/types';
 import { defaultAiWorker } from './ai-worker';
 import { defaultBatchSnapshotManager } from './batch-snapshot';
 import { defaultCloudSyncManager } from './cloud-sync';
+import {
+  clearAllArchivedMedia,
+  gcOrphanMediaAssets,
+  removeMediaForBookmark,
+} from '@/core/media/repository';
+import { maybeAutoArchiveBookmarkMedia, scheduleArchiveBookmarkMedia } from './media-worker';
 import { authorizeNativeCleanupDispatch, setNativeCleanup } from './native-cleanup';
 import {
   getActiveNativeSyncProgress,
@@ -105,6 +111,9 @@ export function registerBackgroundHandlers(): void {
       // 异步触发不阻塞当前收藏响应，保证点击毫秒级反馈
       void defaultAiWorker.processAll();
     }
+
+    // 非阻塞触发分级自动留图（仅当命中策略且未开启无图模式时生效）
+    void maybeAutoArchiveBookmarkMedia(result.bookmark.id);
 
     const snapshotSkippedReason = result.snapshotSkippedReason ?? parseErrorReason;
     const snapshotSkippedDetail = result.snapshotSkippedDetail ?? parseErrorDetail;
@@ -443,5 +452,29 @@ export function registerBackgroundHandlers(): void {
     } finally {
       clearTimeout(timer);
     }
+  });
+
+  onMessage('archiveBookmarkImages', async ({ data }) => {
+    return scheduleArchiveBookmarkMedia({
+      bookmarkId: data.bookmarkId,
+      urls: data.urls,
+      trigger: data.trigger ?? 'manual',
+      forceRetry: data.forceRetry,
+    });
+  });
+
+  onMessage('removeBookmarkMedia', async ({ data }) => {
+    const res = await removeMediaForBookmark(data.bookmarkId, data.normalizedUrl);
+    return { ok: true, ...res };
+  });
+
+  onMessage('clearAllMediaAssets', async () => {
+    const res = await clearAllArchivedMedia();
+    return { ok: true, ...res };
+  });
+
+  onMessage('gcOrphanMedia', async () => {
+    const res = await gcOrphanMediaAssets();
+    return { ok: true, ...res };
   });
 }

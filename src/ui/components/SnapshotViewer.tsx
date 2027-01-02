@@ -1,8 +1,10 @@
 import {
   Check,
   Copy,
+  Download,
   ExternalLink,
   FileText,
+  HardDrive,
   Layers,
   Maximize2,
   RefreshCw,
@@ -13,6 +15,7 @@ import {
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getSnapshotContent } from '@/core/db/repository';
 import type { StructuredBlock } from '@/core/discourse/content-model';
+import { extractArchivableImageUrls, normalizeMediaUrl } from '@/core/media/url-extract';
 import { sendMessage } from '@/core/messaging/protocol';
 import { getReaderThemeClass } from '@/core/settings/store';
 import type { BookmarkRecord, ReaderPrefs, ResolvedReaderTheme } from '@/types';
@@ -21,6 +24,7 @@ import { resolveReaderFontFamily } from '@/ui/components/ReaderTypographyMenu';
 import { ReadingFallback } from '@/ui/components/ReadingFallback';
 import { SnapshotUpdateModal } from '@/ui/components/SnapshotUpdateModal';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
+import { useBookmarkMedia } from '@/ui/hooks/useBookmarkMedia';
 import { useReaderBackNavigation } from '@/ui/lib/back-navigation';
 import { buildCombinedTopicMarkdown, buildFloorLabel } from '@/ui/lib/topic-grouping';
 import {
@@ -61,6 +65,9 @@ export function SnapshotViewer({
   const [copied, setCopied] = useState(false);
   const [readProgress, setReadProgress] = useState(0);
   const [updateFloorId, setUpdateFloorId] = useState<string | null>(null);
+  const [mediaRevision, setMediaRevision] = useState(0);
+  const [archivingPost, setArchivingPost] = useState(false);
+  const [archivingUrls, setArchivingUrls] = useState<Set<string>>(() => new Set());
   const updateFocusRef = useRef<HTMLElement | null>(null);
   const closeUpdate = useCallback(() => setUpdateFloorId(null), []);
   const openUpdate = (floorId: string, trigger: HTMLElement) => {
@@ -109,6 +116,11 @@ export function SnapshotViewer({
   }, [bookmark, groupItems]);
 
   const isMultiPost = items.length > 1;
+  const mediaBookmarkIds = useMemo(() => items.map((i) => i.id), [items]);
+  const { mediaByUrl: localMediaMap, stats: localMediaStats } = useBookmarkMedia(
+    mediaBookmarkIds,
+    mediaRevision,
+  );
   const updateFloor = items.find((item) => item.id === updateFloorId);
   const updateFloors = useMemo(() => (updateFloor ? [updateFloor] : []), [updateFloor]);
   const snapIdsSig = items
@@ -176,6 +188,63 @@ export function SnapshotViewer({
   }, [snapIdsSig]);
 
   if (!bookmark) return null;
+
+  const detectedCandidates = items.flatMap((item) => {
+    const md = snapshotsById[item.id] ?? '';
+    if (!md) return [];
+    return extractArchivableImageUrls({
+      markdown: md,
+      structuredBlocks: structuresById[item.id],
+    });
+  });
+  const totalImagesFound = detectedCandidates.length;
+  const savedImagesCount = detectedCandidates.filter(
+    (c) =>
+      localMediaMap.has(c.normalizedUrl) ||
+      (c.fallbackNormalizedUrl ? localMediaMap.has(c.fallbackNormalizedUrl) : false),
+  ).length;
+
+  const handleArchiveAllImages = async () => {
+    if (archivingPost || items.length === 0) return;
+    setArchivingPost(true);
+    try {
+      for (const item of items) {
+        await sendMessage('archiveBookmarkImages', { bookmarkId: item.id, trigger: 'manual' });
+      }
+      setMediaRevision((r) => r + 1);
+    } finally {
+      setArchivingPost(false);
+    }
+  };
+
+  const handleArchiveSingleImage = async (targetBookmarkId: string, url: string) => {
+    const norm = normalizeMediaUrl(url) ?? url;
+    setArchivingUrls((prev) => {
+      const next = new Set(prev);
+      next.add(norm);
+      return next;
+    });
+    try {
+      await sendMessage('archiveBookmarkImages', {
+        bookmarkId: targetBookmarkId,
+        urls: [url],
+        trigger: 'manual',
+        forceRetry: true,
+      });
+      setMediaRevision((r) => r + 1);
+    } finally {
+      setArchivingUrls((prev) => {
+        const next = new Set(prev);
+        next.delete(norm);
+        return next;
+      });
+    }
+  };
+
+  const handleRemoveSingleImage = async (targetBookmarkId: string, normalizedUrl: string) => {
+    await sendMessage('removeBookmarkMedia', { bookmarkId: targetBookmarkId, normalizedUrl });
+    setMediaRevision((r) => r + 1);
+  };
 
   const combinedMarkdown = isMultiPost
     ? buildCombinedTopicMarkdown(items, snapshotsById)
@@ -317,6 +386,33 @@ export function SnapshotViewer({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {totalImagesFound > 0 && (
+              <Button
+                variant="outline"
+                size="xs"
+                data-testid="snapshot-viewer-archive-images-btn"
+                disabled={archivingPost}
+                onClick={() => void handleArchiveAllImages()}
+                title={
+                  savedImagesCount >= totalImagesFound
+                    ? `已离线留档 ${savedImagesCount}/${totalImagesFound} 张（${formatBytes(localMediaStats.totalBytes)}）`
+                    : '一键将正文图片离线留档到本地'
+                }
+              >
+                {archivingPost ? (
+                  <RefreshCw className="h-3 w-3 animate-spin" />
+                ) : savedImagesCount >= totalImagesFound ? (
+                  <HardDrive className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Download className="h-3 w-3" />
+                )}
+                {archivingPost
+                  ? '留图中…'
+                  : savedImagesCount >= totalImagesFound
+                    ? `已留图(${savedImagesCount}/${totalImagesFound})`
+                    : `留图(${savedImagesCount}/${totalImagesFound})`}
+              </Button>
+            )}
             <Button
               variant="outline"
               size="xs"
@@ -462,6 +558,10 @@ export function SnapshotViewer({
                       structuredBlocks={structuresById[item.id]}
                       compact
                       hideImages={hideImages}
+                      localMediaMap={localMediaMap}
+                      onArchiveImage={(url) => handleArchiveSingleImage(item.id, url)}
+                      onRemoveArchivedImage={(normUrl) => handleRemoveSingleImage(item.id, normUrl)}
+                      archivingUrls={archivingUrls}
                     />
                   ) : (
                     <ReadingFallback bookmark={item} />
@@ -495,6 +595,10 @@ export function SnapshotViewer({
                 structuredBlocks={structuresById[bookmark.id]}
                 compact
                 hideImages={hideImages}
+                localMediaMap={localMediaMap}
+                onArchiveImage={(url) => handleArchiveSingleImage(bookmark.id, url)}
+                onRemoveArchivedImage={(normUrl) => handleRemoveSingleImage(bookmark.id, normUrl)}
+                archivingUrls={archivingUrls}
               />
             ) : (
               <ReadingFallback bookmark={bookmark} />

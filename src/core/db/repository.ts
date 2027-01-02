@@ -1,4 +1,5 @@
 import type { StructuredBlock } from '@/core/discourse/content-model';
+import { computeMediaStorageStats, removeMediaForBookmarksInTx } from '@/core/media/repository';
 import { atOrigin, needsSnapshot } from '@/core/sync/native-work';
 import {
   cleanTagText,
@@ -689,12 +690,15 @@ export async function deleteBookmark(
       db.nativeIgnored,
       db.tombstones,
       db.mergeConflicts,
+      db.bookmarkMedia,
+      db.mediaAssets,
     ],
     async () => {
       const existing = await db.bookmarks.get(bookmarkId);
       const wasNative = existing?.source === 'native-import' || existing?.source === 'native-sync';
       if (wasNative) await db.nativeIgnored.put({ id: bookmarkId });
       await recordBookmarkTombstonesInTx(db, [bookmarkId], now);
+      await removeMediaForBookmarksInTx([bookmarkId], db);
       await db.bookmarks.delete(bookmarkId);
       await db.snapshots.delete(bookmarkId);
       await db.snapshotHistory.delete(bookmarkId);
@@ -771,6 +775,8 @@ export async function permanentlyDeleteBookmarksBatch(
       db.nativeIgnored,
       db.tombstones,
       db.mergeConflicts,
+      db.bookmarkMedia,
+      db.mediaAssets,
     ],
     async () => {
       const records = (await db.bookmarks.bulkGet(bookmarkIds)).filter((b): b is BookmarkRecord =>
@@ -786,6 +792,7 @@ export async function permanentlyDeleteBookmarksBatch(
       const freedSnapshotBytes = records.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
       await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
       await recordBookmarkTombstonesInTx(db, ids, now);
+      await removeMediaForBookmarksInTx(ids, db);
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
       await db.snapshotHistory.bulkDelete(ids);
@@ -1046,6 +1053,8 @@ export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurg
       db.nativeIgnored,
       db.tombstones,
       db.mergeConflicts,
+      db.bookmarkMedia,
+      db.mediaAssets,
     ],
     async () => {
       const trashed = await db.bookmarks.filter((b) => Boolean(b.deletedAt)).toArray();
@@ -1059,6 +1068,7 @@ export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurg
       const freedSnapshotBytes = trashed.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
       await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
       await recordBookmarkTombstonesInTx(db, ids, now);
+      await removeMediaForBookmarksInTx(ids, db);
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
       await db.snapshotHistory.bulkDelete(ids);
@@ -1088,6 +1098,8 @@ export async function purgeExpiredTrash(
       db.nativeIgnored,
       db.tombstones,
       db.mergeConflicts,
+      db.bookmarkMedia,
+      db.mediaAssets,
     ],
     async () => {
       const expired = await db.bookmarks
@@ -1106,6 +1118,7 @@ export async function purgeExpiredTrash(
       const freedSnapshotBytes = expired.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
       await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
       await recordBookmarkTombstonesInTx(db, ids, now);
+      await removeMediaForBookmarksInTx(ids, db);
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
       await db.snapshotHistory.bulkDelete(ids);
@@ -2495,12 +2508,16 @@ export function summarizeBookmarks(bookmarks: BookmarkRecord[], detailed = false
   let starredCount = 0;
   let activeCount = 0;
   let trashCount = 0;
+  let mediaMappingCount = 0;
+  let mediaTotalBytes = 0;
   for (const b of bookmarks) {
     if (detailed) estimatedHotBytes += JSON.stringify(b).length;
     if (b.hasSnapshot) {
       snapshotCount++;
       snapshotCompressedBytes += b.snapshotSizeBytes;
     }
+    if (b.archivedImageCount) mediaMappingCount += b.archivedImageCount;
+    if (b.archivedImageBytes) mediaTotalBytes += b.archivedImageBytes;
     if (b.deletedAt) {
       trashCount++;
       continue;
@@ -2516,6 +2533,10 @@ export function summarizeBookmarks(bookmarks: BookmarkRecord[], detailed = false
     snapshotCount,
     snapshotCompressedBytes,
     snapshotRawChars: 0,
+    mediaAssetCount: 0,
+    mediaMappingCount,
+    mediaTotalBytes,
+    mediaOriginalTotalBytes: 0,
     estimatedHotBytes,
     pendingAiCount,
     reviewAiCount,
@@ -2528,9 +2549,10 @@ export async function getStorageStats(
   db: VaultDatabase = vaultDb,
   records?: BookmarkRecord[],
 ): Promise<StorageStats> {
-  const [bookmarks, snapshots] = await Promise.all([
+  const [bookmarks, snapshots, mediaStats] = await Promise.all([
     records ?? db.bookmarks.toArray(),
     db.snapshots.toArray(),
+    computeMediaStorageStats(db),
   ]);
   const stats = summarizeBookmarks(bookmarks, true);
   stats.snapshotCount = snapshots.length;
@@ -2539,6 +2561,10 @@ export async function getStorageStats(
     stats.snapshotCompressedBytes += snap.compressed.byteLength;
     stats.snapshotRawChars += snap.rawCharCount;
   }
+  stats.mediaAssetCount = mediaStats.mediaAssetCount;
+  stats.mediaMappingCount = mediaStats.mediaMappingCount;
+  stats.mediaTotalBytes = mediaStats.mediaTotalBytes;
+  stats.mediaOriginalTotalBytes = mediaStats.mediaOriginalTotalBytes;
   return stats;
 }
 

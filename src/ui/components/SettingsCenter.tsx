@@ -57,6 +57,12 @@ import {
   resolveMergeConflict,
   updateFolder,
 } from '@/core/db/repository';
+import {
+  clearAllArchivedMedia,
+  gcOrphanMediaAssets,
+  getTopMediaConsumers,
+  removeMediaForBookmark,
+} from '@/core/media/repository';
 import { sendMessage } from '@/core/messaging/protocol';
 import {
   appendIgnoredNativeBookmarkIds,
@@ -87,6 +93,8 @@ import {
   DEFAULT_READER_PREFS,
   type FolderIconKey,
   type LocalRule,
+  type MediaAutoArchiveMode,
+  type MediaQualityPreset,
   type NativeBookmarkSyncConfig,
   type PrivacyConfig,
   type ReaderPrefs,
@@ -418,7 +426,13 @@ export function SettingsCenter({
   >(null);
 
   const [confirmClearSnapshots, setConfirmClearSnapshots] = useState(false);
+  const [confirmClearMedia, setConfirmClearMedia] = useState(false);
+  const [mediaGovExpanded, setMediaGovExpanded] = useState(false);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const topMediaConsumers = useLiveQuery(
+    () => (activeTab === 'sync' && mediaGovExpanded ? getTopMediaConsumers(10) : []),
+    [activeTab, mediaGovExpanded, stats.mediaAssetCount, stats.mediaTotalBytes],
+  );
 
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -594,6 +608,7 @@ export function SettingsCenter({
       privacy: { ...previous.privacy, ...(patch.privacy ?? {}) },
       sync: { ...previous.sync, ...(patch.sync ?? {}) },
       nativeSync: { ...previous.nativeSync, ...(patch.nativeSync ?? {}) },
+      media: { ...previous.media, ...(patch.media ?? {}) },
       reader: { ...previous.reader, ...(patch.reader ?? {}) },
     };
     setErrorState(null);
@@ -2028,6 +2043,149 @@ export function SettingsCenter({
                       />
                     </div>
                   </SettingsCard>
+
+                  <div data-testid="settings-media-archive-card">
+                  <SettingsCard
+                    title="离线图片分级留档"
+                    description="按需将易挂图床或重要教程配图本地留档（SHA-256 去重、WebP 智能压缩）。"
+                  >
+                    <div className="space-y-3 text-xs">
+                      <div className="space-y-1.5">
+                        <div className="font-medium text-[var(--text-secondary)]">自动留档策略</div>
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {(
+                            [
+                              { value: 'off', label: '仅手动留存（默认）' },
+                              { value: 'starred', label: '加星标时自动留图（推荐）' },
+                              { value: 'folders', label: '指定分类自动留图' },
+                              { value: 'starred-and-folders', label: '星标 + 指定分类' },
+                            ] as Array<{ value: MediaAutoArchiveMode; label: string }>
+                          ).map((opt) => {
+                            const active = settings.media.autoMode === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                data-testid={`media-auto-mode-${opt.value}`}
+                                onClick={() =>
+                                  void applyImmediatePatch(
+                                    { media: { autoMode: opt.value } },
+                                    `自动留档策略已切换为：${opt.label}`,
+                                  )
+                                }
+                                className={cn(
+                                  'cursor-pointer rounded-lg border px-3 py-2 text-left font-medium transition',
+                                  active
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
+                                )}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {(settings.media.autoMode === 'folders' ||
+                        settings.media.autoMode === 'starred-and-folders') && (
+                        <div className="space-y-1.5">
+                          <div className="font-medium text-[var(--text-secondary)]">
+                            自动留图目标分类
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {folders.map((folder) => {
+                              const selected = settings.media.autoFolderIds.includes(folder.id);
+                              return (
+                                <button
+                                  key={folder.id}
+                                  type="button"
+                                  data-testid={`media-auto-folder-${folder.id}`}
+                                  onClick={() => {
+                                    const nextIds = selected
+                                      ? settings.media.autoFolderIds.filter((id) => id !== folder.id)
+                                      : [...settings.media.autoFolderIds, folder.id];
+                                    void applyImmediatePatch(
+                                      { media: { autoFolderIds: nextIds } },
+                                      selected
+                                        ? `已取消「${folder.name}」自动留图`
+                                        : `已启用「${folder.name}」自动留图`,
+                                    );
+                                  }}
+                                  className={cn(
+                                    'cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition',
+                                    selected
+                                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]',
+                                  )}
+                                >
+                                  {folder.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className="space-y-1">
+                          <span className="font-medium text-[var(--text-secondary)]">
+                            压缩画质预设
+                          </span>
+                          <select
+                            data-testid="media-quality-preset-select"
+                            value={settings.media.qualityPreset}
+                            onChange={(e) =>
+                              void applyImmediatePatch(
+                                {
+                                  media: {
+                                    qualityPreset: e.target.value as MediaQualityPreset,
+                                  },
+                                },
+                                '已更新离线图片压缩画质预设',
+                              )
+                            }
+                            className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                          >
+                            <option value="compact">省空间（1280px）</option>
+                            <option value="balanced">均衡推荐（1600px）</option>
+                            <option value="high">高清晰（2048px）</option>
+                          </select>
+                        </label>
+
+                        <label className="space-y-1">
+                          <span className="font-medium text-[var(--text-secondary)]">
+                            本地配额软上限
+                          </span>
+                          <select
+                            data-testid="media-soft-quota-select"
+                            value={String(settings.media.softQuotaMb)}
+                            onChange={(e) =>
+                              void applyImmediatePatch(
+                                {
+                                  media: {
+                                    softQuotaMb: Number(e.target.value),
+                                  },
+                                },
+                                '已更新离线图片配额软上限',
+                              )
+                            }
+                            className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                          >
+                            <option value="100">100 MB</option>
+                            <option value="200">200 MB（默认）</option>
+                            <option value="500">500 MB</option>
+                            <option value="1024">1 GB</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                        仅影响自动留档；手动单图留存始终可用。相同图片自动 SHA-256 去重，绝不重复占用空间。
+                      </p>
+                    </div>
+                  </SettingsCard>
+                  </div>
 
                   <SettingsCard
                     title="阅读排版偏好"
@@ -3595,7 +3753,7 @@ export function SettingsCenter({
                       </Button>
                     }
                   >
-                    <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
                       <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
                         <div className="text-[11px] text-[var(--text-muted)]">热表元数据</div>
                         <div className="mt-1 text-base font-bold tabular-nums text-[var(--text-primary)]">
@@ -3615,6 +3773,24 @@ export function SettingsCenter({
                           {stats.snapshotRawChars.toLocaleString()} 字
                         </div>
                       </div>
+                      <div
+                        data-testid="stats-media-card"
+                        className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5"
+                      >
+                        <div className="text-[11px] text-[var(--text-muted)]">冷表离线图片留档</div>
+                        <div className="mt-1 text-base font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                          {formatBytes(stats.mediaTotalBytes)}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          {stats.mediaAssetCount} 张独立图片
+                          {stats.mediaOriginalTotalBytes > stats.mediaTotalBytes &&
+                          stats.mediaOriginalTotalBytes > 0
+                            ? ` · 已压缩节省 ${Math.round(
+                                (1 - stats.mediaTotalBytes / stats.mediaOriginalTotalBytes) * 100,
+                              )}%`
+                            : ''}
+                        </div>
+                      </div>
                       <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
                         <div className="text-[11px] text-[var(--text-muted)]">平均单篇压缩大小</div>
                         <div className="mt-1 text-base font-bold tabular-nums text-[var(--text-primary)]">
@@ -3628,6 +3804,140 @@ export function SettingsCenter({
                           按需解压，零列表卡顿
                         </div>
                       </div>
+                    </div>
+
+                    {/* 可折叠：图片占用治理与释放 */}
+                    <div className="mt-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                      <button
+                        type="button"
+                        data-testid="settings-media-gov-toggle"
+                        aria-expanded={mediaGovExpanded}
+                        onClick={() => setMediaGovExpanded((v) => !v)}
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <HardDrive className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                          图片占用治理与释放
+                          <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                            （{stats.mediaAssetCount} 张 · {formatBytes(stats.mediaTotalBytes)}）
+                          </span>
+                        </span>
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          {mediaGovExpanded ? '收起' : '展开排行与清理'}
+                        </span>
+                      </button>
+
+                      {mediaGovExpanded && (
+                        <div
+                          data-testid="settings-media-gov-panel"
+                          className="space-y-2.5 border-t border-[var(--border-subtle)] px-3.5 py-3 text-xs"
+                        >
+                          {topMediaConsumers && topMediaConsumers.length > 0 ? (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+                                Top 10 图片占用帖子
+                              </div>
+                              <ul className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                                {topMediaConsumers.map((item) => (
+                                  <li
+                                    key={item.bookmarkId}
+                                    data-testid="media-top-consumer-row"
+                                    className="flex items-center justify-between gap-2 px-3 py-1.5"
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <div className="truncate font-medium text-[var(--text-primary)]">
+                                        {item.title}
+                                      </div>
+                                      <div className="text-[11px] text-[var(--text-muted)]">
+                                        {item.imageCount} 张 · {formatBytes(item.totalBytes)}
+                                      </div>
+                                    </div>
+                                    <Button
+                                      variant="outline"
+                                      size="xs"
+                                      data-testid={`media-release-bookmark-${item.bookmarkId}`}
+                                      onClick={async () => {
+                                        const res = await removeMediaForBookmark(item.bookmarkId);
+                                        flash(
+                                          `已释放该帖图片（${res.freedAssets} 份资产，${formatBytes(res.freedBytes)}），保留文字快照`,
+                                        );
+                                      }}
+                                    >
+                                      释放图片
+                                    </Button>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : (
+                            <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-3 text-center text-[11px] text-[var(--text-muted)]">
+                              暂无已留档的离线图片。阅读含图帖子时可点击「留存图片」按需保存。
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              data-testid="settings-media-gc-btn"
+                              onClick={async () => {
+                                const res = await gcOrphanMediaAssets();
+                                flash(
+                                  res.removedAssets > 0 || res.removedMappings > 0
+                                    ? `已清理 ${res.removedMappings} 条孤儿索引与 ${res.removedAssets} 份孤儿资产（释放 ${formatBytes(res.freedBytes)}）`
+                                    : '未发现孤儿图片缓存，存储健康',
+                                );
+                              }}
+                            >
+                              清理孤儿缓存（GC）
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              data-testid="settings-clear-media-btn"
+                              disabled={stats.mediaAssetCount === 0}
+                              onClick={() => setConfirmClearMedia(true)}
+                            >
+                              清空全部离线图片
+                            </Button>
+                          </div>
+
+                          {confirmClearMedia && (
+                            <div
+                              data-testid="confirm-clear-media-bar"
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+                            >
+                              <span>
+                                确认清空全部 <strong>{stats.mediaAssetCount}</strong> 张离线图片（
+                                {formatBytes(stats.mediaTotalBytes)}）？全部收藏与文字快照均会完整保留。
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  onClick={() => setConfirmClearMedia(false)}
+                                >
+                                  取消
+                                </Button>
+                                <Button
+                                  variant="danger"
+                                  size="xs"
+                                  data-testid="confirm-clear-media-btn"
+                                  onClick={async () => {
+                                    const res = await clearAllArchivedMedia();
+                                    setConfirmClearMedia(false);
+                                    flash(
+                                      `已清空 ${res.freedAssets} 张离线图片（释放 ${formatBytes(res.freedBytes)}），保留全部收藏与文字快照`,
+                                    );
+                                  }}
+                                >
+                                  确认清空
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {confirmClearSnapshots && (
@@ -3787,6 +4097,8 @@ export function SettingsCenter({
                       snapshotStats={{
                         snapshotCount: stats.snapshotCount,
                         snapshotCompressedBytes: stats.snapshotCompressedBytes,
+                        mediaAssetCount: stats.mediaAssetCount,
+                        mediaTotalBytes: stats.mediaTotalBytes,
                       }}
                       testResult={syncTestResult}
                       testing={testingSync}

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Circle,
   ExternalLink,
+  Image as ImageIcon,
   RefreshCw,
   Sparkles,
   Star,
@@ -208,6 +209,16 @@ export function BookmarkCard({
           <span className="dokeep-card-category" title={folder?.name}>
             {folder?.name ?? '待整理'}
           </span>
+          {(bookmark.archivedImageCount ?? 0) > 0 && (
+            <span
+              data-testid="card-archived-image-badge"
+              title={`已离线留存 ${bookmark.archivedImageCount} 张图片`}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-[5px] bg-emerald-500/10 px-1 py-0.5 text-[10px] font-medium leading-none text-emerald-700 dark:text-emerald-300"
+            >
+              <ImageIcon className="h-2.5 w-2.5" />
+              {bookmark.archivedImageCount}
+            </span>
+          )}
           <CardTags
             tags={tags}
             fallbackTestId={fallbackTags ? 'discourse-fallback-tag' : undefined}

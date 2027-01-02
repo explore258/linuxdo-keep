@@ -41,6 +41,8 @@ export interface VaultBackupPayload {
   syncDeviceId?: string;
   /** 可选：伴生快照包摘要指纹（WebDAV 增量快照同步使用） */
   snapshotBundleDigest?: string;
+  /** 可选：伴生离线图片清单摘要指纹（WebDAV 不可变增量媒体同步使用） */
+  mediaManifestDigest?: string;
   folders: FolderRecord[];
   bookmarks: BookmarkRecord[];
   settings?: AppSettings;
@@ -103,6 +105,8 @@ export async function buildSanitizedBackupPayload(options: {
   syncDeviceId?: string;
   /** 可选：关联的伴生快照包摘要指纹 */
   snapshotBundleDigest?: string;
+  /** 可选：关联的伴生媒体清单摘要指纹 */
+  mediaManifestDigest?: string;
 }): Promise<VaultBackupPayload> {
   const db = options.db ?? vaultDb;
   await ensureDefaultFolders(db);
@@ -170,6 +174,7 @@ export async function buildSanitizedBackupPayload(options: {
       : {}),
     ...(options.syncDeviceId ? { syncDeviceId: options.syncDeviceId } : {}),
     ...(options.snapshotBundleDigest ? { snapshotBundleDigest: options.snapshotBundleDigest } : {}),
+    ...(options.mediaManifestDigest ? { mediaManifestDigest: options.mediaManifestDigest } : {}),
     folders,
     bookmarks,
     settings: options.settings ? sanitizeSettingsForExport(options.settings) : undefined,
