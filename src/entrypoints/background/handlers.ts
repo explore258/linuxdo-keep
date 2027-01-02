@@ -414,6 +414,7 @@ export function registerBackgroundHandlers(): void {
     if (data?.view) hashParts.push(`view=${encodeURIComponent(data.view)}`);
     if (data?.bookmarkId) hashParts.push(`id=${encodeURIComponent(data.bookmarkId)}`);
     if (data?.settingsTab) hashParts.push(`settings=${encodeURIComponent(data.settingsTab)}`);
+    if (data?.onboarding) hashParts.push('onboarding=1');
     const targetUrl = hashParts.length > 0 ? `${baseUrl}#${hashParts.join('&')}` : baseUrl;
 
     const existingTabs = await browser.tabs.query({ url: `${baseUrl}*` });

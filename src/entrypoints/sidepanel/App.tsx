@@ -28,6 +28,14 @@ import {
   updateBookmarksStarBatch,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
+import { SEARCH_MATCH_FIELD_LABELS } from '@/core/search/engine';
+import {
+  clearSearchHistory,
+  getSearchHistory,
+  pushSearchHistory,
+  removeSearchHistory,
+} from '@/core/search/history';
+import { parseSearchQuery } from '@/core/search/query-parser';
 import {
   getDayNightToggleTarget,
   patchSettings,
@@ -35,10 +43,14 @@ import {
 } from '@/core/settings/store';
 import type { BookmarkRecord, BookmarkSortBy } from '@/types';
 import { CommandSearch } from '@/ui/components/CommandSearch';
+import { appendSearchToken, SearchAssistBar } from '@/ui/components/SearchAssistBar';
 import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
 import { Button, FolderIcon, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
-import { VirtualBookmarkList } from '@/ui/components/VirtualBookmarkList';
+import {
+  type SearchMatchDisplayInfo,
+  VirtualBookmarkList,
+} from '@/ui/components/VirtualBookmarkList';
 import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
 import {
@@ -94,6 +106,10 @@ export function SidePanelApp() {
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchBlurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [searchHistory, setSearchHistory] = useState<string[]>(() => getSearchHistory());
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const pendingDeleteTargetsRef = useRef<Map<string, string[]>>(new Map());
 
   const {
@@ -126,7 +142,9 @@ export function SidePanelApp() {
     void sendMessage('processAiQueue', undefined).catch(() => undefined);
   }, [settingsLoaded, stats.pendingAiCount, settings.llm]);
 
-  const searchEngine = useBookmarkIndex(bookmarks, fullTextSearch);
+  const parsedSearchQuery = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);
+  const effectiveFullText = fullTextSearch || parsedSearchQuery.needsFullText;
+  const searchEngine = useBookmarkIndex(bookmarks, effectiveFullText);
   const foldersMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
   // 若当前选中的分类在分类管理中被删除或合并，自动回落到全部收藏
@@ -144,10 +162,31 @@ export function SidePanelApp() {
     return map;
   }, [bookmarks]);
 
-  const matches = useMemo(
-    () => (searchQuery.trim() ? new Set(searchEngine?.searchIds(searchQuery)) : undefined),
-    [searchQuery, searchEngine],
-  );
+  const { matches, matchInfoById, searchRankById } = useMemo(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      return {
+        matches: undefined as Set<string> | undefined,
+        matchInfoById: undefined as Map<string, SearchMatchDisplayInfo> | undefined,
+        searchRankById: undefined as Map<string, number> | undefined,
+      };
+    }
+    const hits = searchEngine?.searchDetailed(trimmed) ?? [];
+    const idSet = new Set<string>();
+    const infoMap = new Map<string, SearchMatchDisplayInfo>();
+    const rankMap = new Map<string, number>();
+    hits.forEach((hit, idx) => {
+      idSet.add(hit.id);
+      rankMap.set(hit.id, idx);
+      if (hit.snippet) {
+        infoMap.set(hit.id, {
+          fieldLabel: SEARCH_MATCH_FIELD_LABELS[hit.matchedField],
+          snippet: hit.snippet,
+        });
+      }
+    });
+    return { matches: idSet, matchInfoById: infoMap, searchRankById: rankMap };
+  }, [searchQuery, searchEngine]);
   const filteredBookmarks = useMemo(() => {
     const selectedTagLower = selectedTag?.toLowerCase();
     const filtered = bookmarks.filter((b) => {
@@ -168,16 +207,24 @@ export function SidePanelApp() {
     return filtered;
   }, [bookmarks, matches, selectedFolderId, selectedTag, readFilter, aiFilter, starredOnly]);
 
-  const displayGroups = useMemo(
-    () =>
-      groupBookmarksByTopic(filteredBookmarks, {
-        groupByTopic: settings.groupByTopic,
-        sortBy,
-        sortOrder,
-        useStarredAt: starredOnly,
-      }),
-    [filteredBookmarks, settings.groupByTopic, sortBy, sortOrder, starredOnly],
-  );
+  const displayGroups = useMemo(() => {
+    const grouped = groupBookmarksByTopic(filteredBookmarks, {
+      groupByTopic: settings.groupByTopic,
+      sortBy,
+      sortOrder,
+      useStarredAt: starredOnly,
+    });
+    if (!searchRankById || searchRankById.size === 0) return grouped;
+    return [...grouped].sort((a, b) => {
+      const rankA = Math.min(
+        ...a.items.map((item) => searchRankById.get(item.id) ?? Number.MAX_SAFE_INTEGER),
+      );
+      const rankB = Math.min(
+        ...b.items.map((item) => searchRankById.get(item.id) ?? Number.MAX_SAFE_INTEGER),
+      );
+      return rankA - rankB;
+    });
+  }, [filteredBookmarks, settings.groupByTopic, sortBy, sortOrder, starredOnly, searchRankById]);
 
   const activeSnapshotGroup = useMemo(() => {
     if (!activeSnapshotBookmarkId) return null;
@@ -330,24 +377,66 @@ export function SidePanelApp() {
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
             <Input
+              ref={searchInputRef}
               aria-label="搜索收藏"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onFocus={() => {
+                if (searchBlurTimerRef.current) {
+                  clearTimeout(searchBlurTimerRef.current);
+                  searchBlurTimerRef.current = null;
+                }
+                setSearchHistory(getSearchHistory());
+                setSearchFocused(true);
+              }}
+              onClick={() => {
+                if (searchBlurTimerRef.current) {
+                  clearTimeout(searchBlurTimerRef.current);
+                  searchBlurTimerRef.current = null;
+                }
+                setSearchHistory(getSearchHistory());
+                setSearchFocused(true);
+              }}
+              onBlur={() => {
+                if (searchQuery.trim()) {
+                  setSearchHistory(pushSearchHistory(searchQuery));
+                }
+                if (searchBlurTimerRef.current) clearTimeout(searchBlurTimerRef.current);
+                searchBlurTimerRef.current = setTimeout(() => {
+                  searchBlurTimerRef.current = null;
+                  setSearchFocused(false);
+                }, 120);
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearchQuery(next);
+                if (!next.trim()) {
+                  setSearchHistory(getSearchHistory());
+                  setSearchFocused(true);
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Escape') {
+                if (e.key === 'Enter' && searchQuery.trim()) {
+                  setSearchHistory(pushSearchHistory(searchQuery));
+                  setSearchFocused(false);
+                } else if (e.key === 'Escape') {
                   e.preventDefault();
+                  setSearchFocused(false);
                   e.currentTarget.blur();
                 }
               }}
               placeholder="搜索收藏"
+              title="搜标题、摘要、标签，或使用 #标签、@作者、has:note、is:unread、in:body 等语法"
               className="h-8 pl-8 pr-12"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label="清空搜索"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  setSearchFocused(false);
+                }}
                 className="absolute top-2 right-8 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
@@ -356,12 +445,12 @@ export function SidePanelApp() {
             <button
               type="button"
               aria-label="全文检索"
-              aria-pressed={fullTextSearch}
+              aria-pressed={effectiveFullText}
               title="开启后按需解压离线快照参与全文检索"
               onClick={() => setFullTextSearch(!fullTextSearch)}
               className={cn(
                 'absolute top-1 right-1 grid size-6 place-items-center rounded hover:bg-[var(--bg-control-hover)]',
-                fullTextSearch ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)]',
+                effectiveFullText ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)]',
               )}
             >
               <FileSearch className="size-3.5" />
@@ -410,6 +499,34 @@ export function SidePanelApp() {
             </Button>
           </div>
         </div>
+
+        {searchFocused && (
+          <SearchAssistBar
+            compact
+            query={searchQuery}
+            history={searchHistory}
+            onInsertToken={(token) => {
+              if (searchBlurTimerRef.current) {
+                clearTimeout(searchBlurTimerRef.current);
+                searchBlurTimerRef.current = null;
+              }
+              const next = appendSearchToken(searchQuery, token);
+              setSearchQuery(next);
+              searchInputRef.current?.focus();
+            }}
+            onSelectHistory={(term) => {
+              setSearchQuery(term);
+              setSearchHistory(pushSearchHistory(term));
+              setSearchFocused(false);
+            }}
+            onRemoveHistory={(term) => setSearchHistory(removeSearchHistory(term))}
+            onClearHistory={() => {
+              clearSearchHistory();
+              setSearchHistory([]);
+            }}
+            className="border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-none"
+          />
+        )}
 
         {/* 文件夹胶囊横向滚动（隐藏丑滚动条 + 右端渐隐遮罩 + 滚轮横滚） */}
         <div className="relative">
@@ -693,9 +810,16 @@ export function SidePanelApp() {
           selectedId={activeSnapshotBookmarkId}
           sortBy={sortBy}
           sortOrder={sortOrder}
+          searchHighlightTerms={parsedSearchQuery.highlightTerms}
+          matchInfoById={matchInfoById}
           pendingDeleteKeys={pendingDeleteKeys}
           deleteDelayMs={deleteDelayMs}
-          onOpenSnapshot={(id) => setActiveSnapshotBookmarkId(id)}
+          onOpenSnapshot={(id) => {
+            if (searchQuery.trim()) {
+              setSearchHistory(pushSearchHistory(searchQuery));
+            }
+            setActiveSnapshotBookmarkId(id);
+          }}
           onToggleRead={(b, group) => void handleToggleRead(b, group)}
           onToggleStar={(b, group) => void handleToggleStar(b, group)}
           onOpenExternal={(b, group) => handleOpenExternal(b, group)}
@@ -705,6 +829,15 @@ export function SidePanelApp() {
           onCommitDeleteNow={(key) => commitDelete(key)}
           onTagClick={(tag) => setSelectedTag(selectedTag === tag ? null : tag)}
           onOpenOptions={openFullPageSettings}
+          onOpenOnboarding={() => void sendMessage('openFullPage', { onboarding: true })}
+          hasActiveFilter={Boolean(
+            searchQuery.trim() ||
+              selectedTag ||
+              selectedFolderId !== 'all' ||
+              readFilter !== 'all' ||
+              aiFilter !== 'all' ||
+              starredOnly,
+          )}
         />
       </main>
 

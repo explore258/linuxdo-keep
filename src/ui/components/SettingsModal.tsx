@@ -7,6 +7,7 @@ export interface SettingsModalProps {
   initialTab?: SettingsTabKey;
   onClose: () => void;
   onSettingsSaved?: (next: AppSettings) => void;
+  onReplayOnboarding?: () => void;
 }
 
 export function SettingsModal({
@@ -14,6 +15,7 @@ export function SettingsModal({
   initialTab = 'general',
   onClose,
   onSettingsSaved,
+  onReplayOnboarding,
 }: SettingsModalProps) {
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
@@ -83,6 +85,7 @@ export function SettingsModal({
           onClose={onClose}
           requestCloseRef={requestCloseRef}
           onSettingsSaved={onSettingsSaved}
+          onReplayOnboarding={onReplayOnboarding}
         />
       </div>
     </div>

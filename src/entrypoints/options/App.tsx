@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { sendMessage } from '@/core/messaging/protocol';
 import { SettingsCenter, type SettingsTabKey } from '@/ui/components/SettingsCenter';
 
 const VALID_TABS = new Set<SettingsTabKey>([
@@ -35,5 +36,11 @@ export function OptionsApp() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  return <SettingsCenter mode="page" initialTab={tab} />;
+  return (
+    <SettingsCenter
+      mode="page"
+      initialTab={tab}
+      onReplayOnboarding={() => void sendMessage('openFullPage', { onboarding: true })}
+    />
+  );
 }

@@ -334,18 +334,53 @@ export function BookmarkCard({
   );
 }
 
-export function EmptyBookmarksState({ onOpenOptions }: { onOpenOptions: () => void }) {
+export function EmptyBookmarksState({
+  onOpenOptions,
+  onOpenOnboarding,
+  hasActiveFilter = false,
+}: {
+  onOpenOptions: () => void;
+  onOpenOnboarding?: () => void;
+  hasActiveFilter?: boolean;
+}) {
+  if (hasActiveFilter) {
+    return (
+      <EmptyState
+        compact
+        className="rounded-xl border border-dashed border-[var(--border-strong)]"
+        icon={<BookOpen className="h-5 w-5" />}
+        title="当前筛选条件下没有匹配的收藏"
+        description="试试切换关键词、清空筛选符，或开启「全文检索」搜索离线正文。"
+      />
+    );
+  }
   return (
     <EmptyState
       compact
       className="rounded-xl border border-dashed border-[var(--border-strong)]"
       icon={<BookOpen className="h-5 w-5" />}
-      title="当前视图还没有收藏"
-      description="打开任意 Linux.do 帖子，点击楼层旁的「☆ 收藏」即可零延迟入库并自动保存离线快照。"
+      title="开始使用 DoKeep"
+      description="在 Linux.do 帖子旁点「☆ 收藏」即可自动留存防删帖快照；快捷键 Alt+K 侧栏 / Alt+Shift+V 大屏。"
       action={
-        <Button variant="primary" size="sm" onClick={onOpenOptions}>
-          去设置大模型 / 导入旧书签
-        </Button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <a
+            href="https://linux.do"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="empty-goto-linuxdo-link"
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />去 Linux.do 逛逛
+          </a>
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="empty-open-onboarding-btn"
+            onClick={onOpenOnboarding ?? onOpenOptions}
+          >
+            {onOpenOnboarding ? '30 秒引导 / 导入书签' : '去设置大模型 / 导入旧书签'}
+          </Button>
+        </div>
       }
     />
   );

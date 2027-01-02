@@ -95,23 +95,42 @@ import {
   updateFolder,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
+import { SEARCH_MATCH_FIELD_LABELS } from '@/core/search/engine';
+import {
+  clearSearchHistory,
+  getSearchHistory,
+  pushSearchHistory,
+  removeSearchHistory,
+} from '@/core/search/history';
+import { parseSearchQuery } from '@/core/search/query-parser';
 import {
   appendIgnoredNativeBookmarkIds,
   getDayNightToggleTarget,
   getReaderThemeClass,
+  isDayAppTheme,
   patchSettings,
   resolveEffectiveReaderTheme,
 } from '@/core/settings/store';
 import { exportBookmarksToObsidianMarkdown } from '@/core/sync/exporter';
 import { computeTagStats, getPromotableDiscourseTags } from '@/core/tags/normalize';
-import type { BookmarkRecord, BookmarkSortBy, ReaderPrefs, ReadStatus, SortOrder } from '@/types';
+import type {
+  BookmarkRecord,
+  BookmarkSortBy,
+  DayAppTheme,
+  NightAppTheme,
+  ReaderPrefs,
+  ReadStatus,
+  SortOrder,
+} from '@/types';
 import { AiReviewUndoBar, formatUndoAiReviewBatchSummary } from '@/ui/components/AiReviewUndoBar';
 import { BulkActionBar } from '@/ui/components/BulkActionBar';
 import { CardTags } from '@/ui/components/CardTags';
 import { CommandSearch } from '@/ui/components/CommandSearch';
+import { HighlightText } from '@/ui/components/HighlightText';
 import { extractMarkdownHeadings, MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { FloorTocMenu, MultiFloorReader } from '@/ui/components/MultiFloorReader';
 import { NativeTaskPanel } from '@/ui/components/NativeTaskPanel';
+import { OnboardingGuide } from '@/ui/components/OnboardingGuide';
 import { PendingDeleteCard } from '@/ui/components/PendingDeleteCard';
 import { type OutlineEntry, ReaderOutline } from '@/ui/components/ReaderOutline';
 import {
@@ -126,6 +145,7 @@ import {
   type ReviewSessionSummary,
   ReviewWorkspace,
 } from '@/ui/components/ReviewWorkspace';
+import { appendSearchToken, SearchAssistBar } from '@/ui/components/SearchAssistBar';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
 import { SnapshotRestoreModal, SnapshotUpdateModal } from '@/ui/components/SnapshotUpdateModal';
@@ -148,6 +168,7 @@ import {
   useVaultFolders,
   useVaultLibrary,
 } from '@/ui/hooks/useVaultData';
+import { useReaderBackNavigation } from '@/ui/lib/back-navigation';
 import {
   buildCombinedTopicMarkdown,
   buildFloorLabel,
@@ -334,6 +355,10 @@ export function VaultFullPageApp() {
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [fullTextSearch, setFullTextSearch] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchBlurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [searchHistory, setSearchHistory] = useState<string[]>(() => getSearchHistory());
+  const [useRelevanceSort, setUseRelevanceSort] = useState(true);
   const [sortBy, setSortBy] = useState<BookmarkSortBy>('createdAt');
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
   const [selectedId, setSelectedId] = useState<string | null>(() => readHashParam('id'));
@@ -341,6 +366,9 @@ export function VaultFullPageApp() {
   const [settingsOpen, setSettingsOpen] = useState(() => readInitialSettingsTab() !== null);
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>(
     () => readInitialSettingsTab() ?? 'general',
+  );
+  const [onboardingReplayOpen, setOnboardingReplayOpen] = useState(
+    () => readHashParam('onboarding') === '1',
   );
 
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -555,12 +583,20 @@ export function VaultFullPageApp() {
         setSettingsTab(targetSettings);
         setSettingsOpen(true);
       }
+      if (readHashParam('onboarding') === '1') {
+        setOnboardingReplayOpen(true);
+      }
     };
     window.addEventListener('hashchange', syncHash);
     return () => window.removeEventListener('hashchange', syncHash);
   }, []);
 
-  const searchEngine = useBookmarkIndex(isTrashView ? trashBookmarks : bookmarks, fullTextSearch);
+  const parsedSearchQuery = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);
+  const effectiveFullText = fullTextSearch || parsedSearchQuery.needsFullText;
+  const searchEngine = useBookmarkIndex(
+    isTrashView ? trashBookmarks : bookmarks,
+    effectiveFullText,
+  );
   const foldersMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
   // 若当前选中的分类在分类管理中被删除或合并，自动回落到全部收藏
@@ -602,9 +638,32 @@ export function VaultFullPageApp() {
     return { processing, queued, total: processing + queued };
   }, [bookmarks]);
 
-  const searchMatchedIds = useMemo(() => {
-    if (!searchQuery.trim()) return undefined;
-    return new Set(searchEngine?.searchIds(searchQuery));
+  const { searchMatchedIds, matchInfoById, searchRankById } = useMemo(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      return {
+        searchMatchedIds: undefined as Set<string> | undefined,
+        matchInfoById: undefined as
+          | Map<string, { fieldLabel: string; snippet: string }>
+          | undefined,
+        searchRankById: undefined as Map<string, number> | undefined,
+      };
+    }
+    const hits = searchEngine?.searchDetailed(trimmed) ?? [];
+    const idSet = new Set<string>();
+    const infoMap = new Map<string, { fieldLabel: string; snippet: string }>();
+    const rankMap = new Map<string, number>();
+    hits.forEach((hit, idx) => {
+      idSet.add(hit.id);
+      rankMap.set(hit.id, idx);
+      if (hit.snippet) {
+        infoMap.set(hit.id, {
+          fieldLabel: SEARCH_MATCH_FIELD_LABELS[hit.matchedField],
+          snippet: hit.snippet,
+        });
+      }
+    });
+    return { searchMatchedIds: idSet, matchInfoById: infoMap, searchRankById: rankMap };
   }, [searchQuery, searchEngine]);
 
   const reviewConfidenceStats = useMemo(() => {
@@ -731,11 +790,23 @@ export function VaultFullPageApp() {
         latestStarredAt: item.starred ? (item.starredAt ?? item.createdAt) : 0,
       }));
     }
-    return groupBookmarksByTopic(filteredBookmarks, {
+    const grouped = groupBookmarksByTopic(filteredBookmarks, {
       groupByTopic: effectiveGroupByTopic,
       sortBy,
       sortOrder,
       useStarredAt: !selectedFolderId && smartView === 'starred',
+    });
+    if (!useRelevanceSort || !searchRankById || searchRankById.size === 0) {
+      return grouped;
+    }
+    return [...grouped].sort((a, b) => {
+      const rankA = Math.min(
+        ...a.items.map((item) => searchRankById.get(item.id) ?? Number.MAX_SAFE_INTEGER),
+      );
+      const rankB = Math.min(
+        ...b.items.map((item) => searchRankById.get(item.id) ?? Number.MAX_SAFE_INTEGER),
+      );
+      return rankA - rankB;
     });
   }, [
     isTrashView,
@@ -746,6 +817,8 @@ export function VaultFullPageApp() {
     sortOrder,
     selectedFolderId,
     smartView,
+    useRelevanceSort,
+    searchRankById,
   ]);
 
   // 统计当前审核批量操作范围（多选时仅算所选，否则按当前筛选后逐条记录计，绝不按聚合卡片计数）
@@ -1193,9 +1266,10 @@ export function VaultFullPageApp() {
     (index: number) => {
       const group = displayGroups[index];
       if (group && !isTrashView && pendingDeleteKeys.has(group.key)) return 76;
+      if (group && matchInfoById && group.items.some((b) => matchInfoById.has(b.id))) return 132;
       return 105;
     },
-    [displayGroups, isTrashView, pendingDeleteKeys],
+    [displayGroups, isTrashView, pendingDeleteKeys, matchInfoById],
   );
 
   const virtualizer = useVirtualizer({
@@ -2931,6 +3005,92 @@ export function VaultFullPageApp() {
     setNarrowPane('list');
   }, []);
 
+  const showInlineOnboarding =
+    settingsLoaded &&
+    bookmarks.length === 0 &&
+    trashBookmarks.length === 0 &&
+    !settings.onboardingDismissed &&
+    !isTrashView &&
+    !isReviewView &&
+    !activeBookmark;
+  const showOverlayOnboarding = onboardingReplayOpen && (!showInlineOnboarding || isNarrowLayout);
+
+  useReaderBackNavigation({
+    active:
+      isNarrowLayout &&
+      narrowPane === 'reader' &&
+      !settingsOpen &&
+      !commandOpen &&
+      !updateModalOpen &&
+      !restoreModalOpen &&
+      !showOverlayOnboarding,
+    onBack: handleReturnToList,
+    stateKey: 'dokeepVaultReaderBack',
+  });
+
+  const clearOnboardingUrlMarker = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    let changed = false;
+    if (url.searchParams.has('onboarding')) {
+      url.searchParams.delete('onboarding');
+      changed = true;
+    }
+    if (url.hash.includes('onboarding=')) {
+      const rest = url.hash
+        .replace(/^#/, '')
+        .split('&')
+        .filter((part) => part && !part.startsWith('onboarding='));
+      url.hash = rest.length > 0 ? `#${rest.join('&')}` : '';
+      changed = true;
+    }
+    if (changed) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `${url.pathname}${url.search}${url.hash}`,
+      );
+    }
+  }, []);
+
+  const handleDismissOnboarding = useCallback(() => {
+    setOnboardingReplayOpen(false);
+    clearOnboardingUrlMarker();
+    if (!settings.onboardingDismissed) {
+      void patchSettings({
+        onboardingDismissed: true,
+        onboardingCompletedAt: Date.now(),
+      })
+        .then(setSettings)
+        .catch(() => undefined);
+    }
+  }, [clearOnboardingUrlMarker, settings.onboardingDismissed, setSettings]);
+
+  const handleOnboardingSelectTheme = useCallback(
+    async (theme: DayAppTheme | NightAppTheme) => {
+      const patch = isDayAppTheme(theme)
+        ? { dayTheme: theme, theme }
+        : { nightTheme: theme, theme };
+      const next = await patchSettings(patch);
+      setSettings(next);
+    },
+    [setSettings],
+  );
+
+  useEffect(() => {
+    if (!showOverlayOnboarding) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleDismissOnboarding();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [showOverlayOnboarding, handleDismissOnboarding]);
+
   const handleReaderScroll = () => {
     const el = readerScrollRef.current;
     if (!el) return;
@@ -3120,7 +3280,14 @@ export function VaultFullPageApp() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (commandOpen || settingsOpen || drawerSidebarOpen || anyReaderMenuOpen || bulkMode) {
+      if (
+        commandOpen ||
+        settingsOpen ||
+        drawerSidebarOpen ||
+        anyReaderMenuOpen ||
+        bulkMode ||
+        showOverlayOnboarding
+      ) {
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -3228,6 +3395,7 @@ export function VaultFullPageApp() {
     drawerSidebarOpen,
     anyReaderMenuOpen,
     bulkMode,
+    showOverlayOnboarding,
     focusMode,
     isNarrowLayout,
     narrowPane,
@@ -3944,23 +4112,66 @@ export function VaultFullPageApp() {
                 data-testid="vault-search-input"
                 aria-label="搜索收藏"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onFocus={() => {
+                  if (searchBlurTimerRef.current) {
+                    clearTimeout(searchBlurTimerRef.current);
+                    searchBlurTimerRef.current = null;
+                  }
+                  setSearchHistory(getSearchHistory());
+                  setSearchFocused(true);
+                }}
+                onClick={() => {
+                  if (searchBlurTimerRef.current) {
+                    clearTimeout(searchBlurTimerRef.current);
+                    searchBlurTimerRef.current = null;
+                  }
+                  setSearchHistory(getSearchHistory());
+                  setSearchFocused(true);
+                }}
+                onBlur={() => {
+                  if (searchQuery.trim()) {
+                    setSearchHistory(pushSearchHistory(searchQuery));
+                  }
+                  if (searchBlurTimerRef.current) clearTimeout(searchBlurTimerRef.current);
+                  searchBlurTimerRef.current = setTimeout(() => {
+                    searchBlurTimerRef.current = null;
+                    setSearchFocused(false);
+                  }, 120);
+                }}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSearchQuery(next);
+                  if (!next.trim()) {
+                    setUseRelevanceSort(true);
+                    setSearchHistory(getSearchHistory());
+                    setSearchFocused(true);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === 'Escape') {
+                  if (e.key === 'Enter' && searchQuery.trim()) {
+                    setSearchHistory(pushSearchHistory(searchQuery));
+                    setSearchFocused(false);
+                  } else if (e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
+                    setSearchFocused(false);
                     e.currentTarget.blur();
                   }
                 }}
                 placeholder="搜标题、摘要、标签…"
+                title="搜标题、摘要、标签，或使用 #标签、@作者、has:note、is:unread、in:body 等语法"
                 className="h-8 bg-[var(--bg-control)] pl-8 pr-8 text-[13px]"
               />
               {searchQuery ? (
                 <button
                   type="button"
                   aria-label="清空搜索"
-                  onClick={() => setSearchQuery('')}
+                  onClick={() => {
+                    setSearchQuery('');
+                    setUseRelevanceSort(true);
+                    setSearchFocused(false);
+                  }}
                   className="absolute top-1.5 right-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -3972,10 +4183,10 @@ export function VaultFullPageApp() {
               )}
             </div>
             <Button
-              variant={fullTextSearch ? 'primary' : 'outline'}
+              variant={effectiveFullText ? 'primary' : 'outline'}
               size="icon"
               aria-label="切换全文检索"
-              aria-pressed={fullTextSearch}
+              aria-pressed={effectiveFullText}
               title="按需解压快照参与全文检索"
               onClick={() => setFullTextSearch((v) => !v)}
             >
@@ -3991,6 +4202,36 @@ export function VaultFullPageApp() {
               <CommandIcon className="h-4 w-4" />
             </Button>
           </div>
+
+          {searchFocused && (
+            <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
+              <SearchAssistBar
+                compact
+                query={searchQuery}
+                history={searchHistory}
+                onInsertToken={(token) => {
+                  if (searchBlurTimerRef.current) {
+                    clearTimeout(searchBlurTimerRef.current);
+                    searchBlurTimerRef.current = null;
+                  }
+                  const next = appendSearchToken(searchQuery, token);
+                  setSearchQuery(next);
+                  searchInputRef.current?.focus();
+                }}
+                onSelectHistory={(term) => {
+                  setSearchQuery(term);
+                  setSearchHistory(pushSearchHistory(term));
+                  setSearchFocused(false);
+                }}
+                onRemoveHistory={(term) => setSearchHistory(removeSearchHistory(term))}
+                onClearHistory={() => {
+                  clearSearchHistory();
+                  setSearchHistory([]);
+                }}
+                className="border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-none"
+              />
+            </div>
+          )}
 
           <div className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
             {bulkMode ? (
@@ -4162,11 +4403,35 @@ export function VaultFullPageApp() {
                   )}
                   {!isTrashView && (
                     <div className="inline-flex items-center gap-1">
+                      {searchQuery.trim() && (
+                        <button
+                          type="button"
+                          data-testid="vault-relevance-sort-toggle"
+                          aria-pressed={useRelevanceSort}
+                          title={
+                            useRelevanceSort
+                              ? '当前按搜索相关度优先排序，点击切回时间排序'
+                              : '点击切换为按搜索相关度优先排序'
+                          }
+                          onClick={() => setUseRelevanceSort((v) => !v)}
+                          className={cn(
+                            'inline-flex h-6 items-center rounded-[var(--radius-chip)] border px-1.5 text-[11px] font-medium transition-colors cursor-pointer',
+                            useRelevanceSort
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                              : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-text)]',
+                          )}
+                        >
+                          相关度
+                        </button>
+                      )}
                       <select
                         data-testid="vault-sort-select"
                         aria-label="排序方式"
                         value={sortBy}
-                        onChange={(e) => setSortBy(e.target.value as BookmarkSortBy)}
+                        onChange={(e) => {
+                          setSortBy(e.target.value as BookmarkSortBy);
+                          if (searchQuery.trim()) setUseRelevanceSort(false);
+                        }}
                         className="h-6 rounded-[var(--radius-chip)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-secondary)]"
                       >
                         <option value="createdAt">按收藏时间</option>
@@ -4624,6 +4889,12 @@ export function VaultFullPageApp() {
                         .filter((floor) => searchMatchedIds?.has(floor.id))
                         .map((floor) => buildFloorLabel(floor.postNumber))
                     : [];
+                  const cardMatchInfo = matchInfoById
+                    ? (matchInfoById.get(item.id) ??
+                      group.items
+                        .map((floor) => matchInfoById.get(floor.id))
+                        .find((info) => Boolean(info)))
+                    : undefined;
 
                   const isGroupRead = !group.hasUnread;
 
@@ -4701,13 +4972,36 @@ export function VaultFullPageApp() {
                                   </>
                                 )}
                                 <span className="dokeep-card-title line-clamp-2 wrap-anywhere text-[15px] font-semibold leading-snug">
-                                  {item.title}
+                                  <HighlightText
+                                    text={item.title}
+                                    terms={parsedSearchQuery.highlightTerms}
+                                  />
                                 </span>
                               </div>
 
                               {(item.summary || item.excerpt || item.legacySummary) && (
                                 <p className="dokeep-card-gutter mt-1.5 line-clamp-2 text-[13px] leading-[1.6] text-[var(--text-secondary)]">
-                                  {item.summary || item.excerpt || item.legacySummary}
+                                  <HighlightText
+                                    text={item.summary || item.excerpt || item.legacySummary || ''}
+                                    terms={parsedSearchQuery.highlightTerms}
+                                  />
+                                </p>
+                              )}
+
+                              {cardMatchInfo?.snippet && (
+                                <p
+                                  data-testid="card-search-snippet"
+                                  className="dokeep-card-gutter mt-1.5 flex items-baseline gap-1.5 rounded-md bg-[var(--bg-control)] px-2 py-1 text-[11.5px] leading-snug text-[var(--text-secondary)]"
+                                >
+                                  <span className="shrink-0 font-medium text-[var(--accent-text)]">
+                                    {cardMatchInfo.fieldLabel}
+                                  </span>
+                                  <span className="min-w-0 truncate">
+                                    <HighlightText
+                                      text={cardMatchInfo.snippet}
+                                      terms={parsedSearchQuery.highlightTerms}
+                                    />
+                                  </span>
                                 </p>
                               )}
                             </div>
@@ -5097,30 +5391,42 @@ export function VaultFullPageApp() {
                   </Button>
                 </header>
               )}
-              <div className="flex flex-1 items-center justify-center">
-                <EmptyState
-                  icon={<BookOpen className="h-6 w-6" />}
-                  title="选择左侧任意收藏开始精读"
-                  description="在 Linux.do 帖子任意楼层点击「☆ 收藏」即可自动保存离线 Markdown 快照与 AI 摘要，在这里享受宽屏沉浸式阅读。"
-                  action={
-                    <Button variant="primary" size="md" onClick={() => openSettingsModal('llm')}>
-                      前往设置模型 / 导入历史书签
-                    </Button>
-                  }
-                />
+              <div className="flex flex-1 items-center justify-center overflow-y-auto p-4 sm:p-6">
+                {showInlineOnboarding ? (
+                  <OnboardingGuide
+                    settings={settings}
+                    bookmarkCount={bookmarks.length}
+                    onSelectTheme={handleOnboardingSelectTheme}
+                    onOpenNativeImport={() => {
+                      handleDismissOnboarding();
+                      openSettingsModal('import');
+                    }}
+                    onOpenAiSettings={() => {
+                      handleDismissOnboarding();
+                      openSettingsModal('llm');
+                    }}
+                    onOpenSyncSettings={() => {
+                      handleDismissOnboarding();
+                      openSettingsModal('sync');
+                    }}
+                    onDismiss={handleDismissOnboarding}
+                  />
+                ) : (
+                  <EmptyState
+                    icon={<BookOpen className="h-6 w-6" />}
+                    title="选择左侧任意收藏开始精读"
+                    description="在 Linux.do 帖子任意楼层点击「☆ 收藏」即可自动保存离线 Markdown 快照与 AI 摘要，在这里享受宽屏沉浸式阅读。"
+                    action={
+                      <Button variant="primary" size="md" onClick={() => openSettingsModal('llm')}>
+                        前往设置模型 / 导入历史书签
+                      </Button>
+                    }
+                  />
+                )}
               </div>
             </div>
           ) : (
             <>
-              {/* 顶部 2px 精读进度条（纯 GPU scaleX，零布局回流） */}
-              <div className="h-[2px] w-full shrink-0 bg-transparent">
-                <div
-                  data-testid="reader-progress-bar"
-                  className="h-full w-full origin-left dokeep-reader-progress transition-transform duration-75 ease-out"
-                  style={{ transform: `scaleX(${readProgress})` }}
-                />
-              </div>
-
               <header className="flex h-[46px] shrink-0 items-center justify-between gap-1 border-b border-[var(--border-subtle)] px-2 sm:px-4">
                 <div className="flex min-w-0 items-center gap-1.5">
                   {isNarrowLayout && !focusMode && (
@@ -5749,6 +6055,15 @@ export function VaultFullPageApp() {
                 </div>
               </header>
 
+              {/* 顶栏正下方 2.5px 精读进度条（纯 GPU scaleX，顶部 0% 自动隐形） */}
+              <div className="h-[2.5px] w-full shrink-0 bg-transparent">
+                <div
+                  data-testid="reader-progress-bar"
+                  className="h-full w-full origin-left dokeep-reader-progress transition-transform duration-75 ease-out"
+                  style={{ transform: `scaleX(${readProgress})` }}
+                />
+              </div>
+
               {/* 正文滚动容器 + 右侧分级大纲（阅读区 >=960px 停靠，否则覆盖抽屉） */}
               <div className="relative flex min-h-0 flex-1 overflow-hidden">
                 <div
@@ -6345,7 +6660,49 @@ export function VaultFullPageApp() {
         initialTab={settingsTab}
         onClose={closeSettingsModal}
         onSettingsSaved={(next) => setSettings(next)}
+        onReplayOnboarding={() => {
+          closeSettingsModal();
+          setOnboardingReplayOpen(true);
+        }}
       />
+
+      {showOverlayOnboarding && (
+        <div
+          data-testid="onboarding-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="DoKeep 30 秒开箱上手引导"
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5"
+        >
+          <button
+            type="button"
+            aria-label="关闭新手引导遮罩"
+            onClick={handleDismissOnboarding}
+            className="fixed inset-0 bg-slate-950/55 backdrop-blur-[2px]"
+          />
+          <div className="relative z-10 max-h-[90dvh] w-full max-w-2xl overflow-y-auto">
+            <OnboardingGuide
+              settings={settings}
+              bookmarkCount={bookmarks.length}
+              isReplay={bookmarks.length > 0 || Boolean(settings.onboardingDismissed)}
+              onSelectTheme={handleOnboardingSelectTheme}
+              onOpenNativeImport={() => {
+                handleDismissOnboarding();
+                openSettingsModal('import');
+              }}
+              onOpenAiSettings={() => {
+                handleDismissOnboarding();
+                openSettingsModal('llm');
+              }}
+              onOpenSyncSettings={() => {
+                handleDismissOnboarding();
+                openSettingsModal('sync');
+              }}
+              onDismiss={handleDismissOnboarding}
+            />
+          </div>
+        </div>
+      )}
 
       {activeGroup && activeBookmark && (
         <>

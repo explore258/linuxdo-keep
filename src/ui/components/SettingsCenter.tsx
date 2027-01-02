@@ -142,6 +142,7 @@ export interface SettingsCenterProps {
   onClose?: () => void;
   requestCloseRef?: MutableRefObject<(() => void) | null>;
   onSettingsSaved?: (next: AppSettings) => void;
+  onReplayOnboarding?: () => void;
 }
 
 interface LlmSectionDraft {
@@ -322,6 +323,7 @@ export function SettingsCenter({
   onClose,
   requestCloseRef,
   onSettingsSaved,
+  onReplayOnboarding,
 }: SettingsCenterProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabKey>(initialTab);
   const {
@@ -3949,6 +3951,7 @@ export function SettingsCenter({
                   <HelpCenterPanel
                     appVersion={appVersion}
                     onJumpTab={(target) => handleRequestTabChange(target)}
+                    onReplayOnboarding={onReplayOnboarding}
                   />
                 </section>
               )}

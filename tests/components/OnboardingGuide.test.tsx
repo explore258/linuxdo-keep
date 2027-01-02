@@ -82,7 +82,7 @@ describe('OnboardingGuide 30 秒开箱新手引导组件', () => {
     expect(screen.queryByTestId('onboarding-import-btn')).not.toBeInTheDocument();
   });
 
-  it('后台 runtime.onInstalled 仅在首次 install 时打开 /vault.html?onboarding=1，update 不触发且异常静默', async () => {
+  it('后台安装事件保持零打扰：不自动劫持新建标签页，首次打开大屏或侧边栏时再自然展示引导', async () => {
     const setPanelSpy = vi
       .spyOn(fakeBrowser.sidePanel, 'setPanelBehavior')
       .mockResolvedValue(undefined);
@@ -90,41 +90,16 @@ describe('OnboardingGuide 30 秒开箱新手引导组件', () => {
       .spyOn(fakeBrowser.commands.onCommand, 'addListener')
       .mockImplementation(() => undefined);
     const createTabSpy = vi.spyOn(fakeBrowser.tabs, 'create').mockResolvedValue({} as never);
-    const getUrlSpy = vi
-      .spyOn(fakeBrowser.runtime, 'getURL')
-      .mockImplementation((path) => `chrome-extension://test-id${path}`);
 
     const bgMod = await import('@/entrypoints/background/index');
     bgMod.default.main();
 
-    // 更新安装绝不触发引导页
-    await fakeBrowser.runtime.onInstalled.trigger({ reason: 'update', previousVersion: '1.7.0' });
-    await fakeBrowser.runtime.onInstalled.trigger({ reason: 'chrome_update' });
-    expect(createTabSpy).not.toHaveBeenCalled();
-
-    // 全新安装触发 /vault.html?onboarding=1
     await fakeBrowser.runtime.onInstalled.trigger({ reason: 'install' });
-    expect(createTabSpy).toHaveBeenCalledTimes(1);
-    expect(createTabSpy).toHaveBeenCalledWith({
-      url: 'chrome-extension://test-id/vault.html?onboarding=1',
-    });
-
-    // 异步拒绝与同步抛错均静默捕获，不影响后台运行
-    createTabSpy.mockRejectedValueOnce(new Error('tabs unavailable'));
-    await expect(
-      fakeBrowser.runtime.onInstalled.trigger({ reason: 'install' }),
-    ).resolves.toBeDefined();
-
-    getUrlSpy.mockImplementationOnce(() => {
-      throw new Error('runtime getURL unavailable');
-    });
-    await expect(
-      fakeBrowser.runtime.onInstalled.trigger({ reason: 'install' }),
-    ).resolves.toBeDefined();
+    await fakeBrowser.runtime.onInstalled.trigger({ reason: 'update', previousVersion: '1.8.0' });
+    expect(createTabSpy).not.toHaveBeenCalled();
 
     setPanelSpy.mockRestore();
     onCommandSpy.mockRestore();
-    getUrlSpy.mockRestore();
     createTabSpy.mockRestore();
   });
 });

@@ -36,6 +36,8 @@ export interface VirtualBookmarkListProps {
   onCommitDeleteNow?: (keyOrBookmarkId: string) => void;
   onTagClick: (tag: string) => void;
   onOpenOptions: () => void;
+  onOpenOnboarding?: () => void;
+  hasActiveFilter?: boolean;
 }
 
 export function VirtualBookmarkList({
@@ -60,6 +62,8 @@ export function VirtualBookmarkList({
   onCommitDeleteNow,
   onTagClick,
   onOpenOptions,
+  onOpenOnboarding,
+  hasActiveFilter = false,
 }: VirtualBookmarkListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
 
@@ -125,7 +129,11 @@ export function VirtualBookmarkList({
   if (effectiveGroups.length === 0) {
     return (
       <div className="p-3">
-        <EmptyBookmarksState onOpenOptions={onOpenOptions} />
+        <EmptyBookmarksState
+          onOpenOptions={onOpenOptions}
+          onOpenOnboarding={onOpenOnboarding}
+          hasActiveFilter={hasActiveFilter}
+        />
       </div>
     );
   }
