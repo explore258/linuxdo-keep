@@ -5,6 +5,8 @@ import { SettingsCenter, type SettingsTabKey } from './SettingsCenter';
 export interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTabKey;
+  initialSection?: 'conflicts';
+  sectionRequestNonce?: number;
   onClose: () => void;
   onSettingsSaved?: (next: AppSettings) => void;
   onReplayOnboarding?: () => void;
@@ -13,6 +15,8 @@ export interface SettingsModalProps {
 export function SettingsModal({
   open,
   initialTab = 'general',
+  initialSection,
+  sectionRequestNonce,
   onClose,
   onSettingsSaved,
   onReplayOnboarding,
@@ -82,6 +86,8 @@ export function SettingsModal({
         <SettingsCenter
           mode="modal"
           initialTab={initialTab}
+          initialSection={initialSection}
+          sectionRequestNonce={sectionRequestNonce}
           onClose={onClose}
           requestCloseRef={requestCloseRef}
           onSettingsSaved={onSettingsSaved}

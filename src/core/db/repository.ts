@@ -2731,28 +2731,37 @@ export async function resolveMergeConflict(
           ];
           if (scalarFields.includes(conflict.field as BookmarkFieldGroup)) {
             const field = conflict.field as BookmarkFieldGroup;
-            const currentFieldTs = existing.fieldTimestamps?.[field] ?? existing.updatedAt;
+            const explicitFieldTs = existing.fieldTimestamps?.[field];
+            const currentFieldTs = explicitFieldTs ?? existing.updatedAt;
             if (options?.expectedFieldUpdatedAt !== undefined) {
               if (currentFieldTs !== options.expectedFieldUpdatedAt) return null;
             } else {
               const currentVal = getBookmarkFieldGroupValue(existing, field);
+              const tsChanged =
+                explicitFieldTs !== undefined
+                  ? conflict.keptUpdatedAt !== undefined &&
+                    explicitFieldTs !== conflict.keptUpdatedAt
+                  : existing.updatedAt > Math.max(conflict.keptUpdatedAt ?? 0, conflict.detectedAt);
               if (
-                (conflict.keptUpdatedAt !== undefined &&
-                  currentFieldTs !== conflict.keptUpdatedAt) ||
+                tsChanged ||
                 stableStringify(currentVal) !== stableStringify(conflict.keptValue)
               ) {
                 return null;
               }
             }
           } else if (conflict.field === 'tags') {
-            const currentFieldTs = existing.fieldTimestamps?.tags ?? existing.updatedAt;
+            const explicitFieldTs = existing.fieldTimestamps?.tags;
+            const currentFieldTs = explicitFieldTs ?? existing.updatedAt;
             if (options?.expectedFieldUpdatedAt !== undefined) {
               if (currentFieldTs !== options.expectedFieldUpdatedAt) return null;
-            } else if (
-              conflict.keptUpdatedAt !== undefined &&
-              currentFieldTs > conflict.keptUpdatedAt
-            ) {
-              return null;
+            } else {
+              const tsChanged =
+                explicitFieldTs !== undefined
+                  ? conflict.keptUpdatedAt !== undefined && explicitFieldTs > conflict.keptUpdatedAt
+                  : existing.updatedAt > Math.max(conflict.keptUpdatedAt ?? 0, conflict.detectedAt);
+              if (tsChanged) {
+                return null;
+              }
             }
           } else if (
             conflict.field === 'lifecycle' &&
@@ -2781,15 +2790,20 @@ export async function resolveMergeConflict(
           ];
           if (folderFields.includes(conflict.field as FolderFieldGroup)) {
             const field = conflict.field as FolderFieldGroup;
-            const currentFieldTs =
-              existing.fieldTimestamps?.[field] ?? existing.updatedAt ?? existing.createdAt;
+            const explicitFieldTs = existing.fieldTimestamps?.[field];
+            const fallbackTs = existing.updatedAt ?? existing.createdAt ?? 0;
+            const currentFieldTs = explicitFieldTs ?? fallbackTs;
             if (options?.expectedFieldUpdatedAt !== undefined) {
               if (currentFieldTs !== options.expectedFieldUpdatedAt) return null;
             } else {
               const currentVal = getFolderFieldGroupValue(existing, field);
+              const tsChanged =
+                explicitFieldTs !== undefined
+                  ? conflict.keptUpdatedAt !== undefined &&
+                    explicitFieldTs !== conflict.keptUpdatedAt
+                  : fallbackTs > Math.max(conflict.keptUpdatedAt ?? 0, conflict.detectedAt);
               if (
-                (conflict.keptUpdatedAt !== undefined &&
-                  currentFieldTs !== conflict.keptUpdatedAt) ||
+                tsChanged ||
                 stableStringify(currentVal) !== stableStringify(conflict.keptValue)
               ) {
                 return null;

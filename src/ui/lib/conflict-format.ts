@@ -786,10 +786,13 @@ export function detectConflictStale(
 
     if (BOOKMARK_SCALAR_FIELDS.includes(conflict.field as BookmarkFieldGroup)) {
       const field = conflict.field as BookmarkFieldGroup;
-      const currentFieldTs = existing.fieldTimestamps?.[field] ?? existing.updatedAt;
+      const explicitFieldTs = existing.fieldTimestamps?.[field];
+      const currentFieldTs = explicitFieldTs ?? existing.updatedAt;
       const currentValue = getBookmarkFieldGroupValue(existing, field);
       const tsChanged =
-        conflict.keptUpdatedAt !== undefined && currentFieldTs !== conflict.keptUpdatedAt;
+        explicitFieldTs !== undefined
+          ? conflict.keptUpdatedAt !== undefined && explicitFieldTs !== conflict.keptUpdatedAt
+          : existing.updatedAt > Math.max(conflict.keptUpdatedAt ?? 0, conflict.detectedAt);
       const valChanged = stableStringify(currentValue) !== stableStringify(conflict.keptValue);
       if (tsChanged || valChanged) {
         return {
@@ -804,9 +807,14 @@ export function detectConflictStale(
     }
 
     if (conflict.field === 'tags') {
-      const currentFieldTs = existing.fieldTimestamps?.tags ?? existing.updatedAt;
+      const explicitFieldTs = existing.fieldTimestamps?.tags;
+      const currentFieldTs = explicitFieldTs ?? existing.updatedAt;
       const currentValue = existing.tags;
-      if (conflict.keptUpdatedAt !== undefined && currentFieldTs > conflict.keptUpdatedAt) {
+      const tsChanged =
+        explicitFieldTs !== undefined
+          ? conflict.keptUpdatedAt !== undefined && explicitFieldTs > conflict.keptUpdatedAt
+          : existing.updatedAt > Math.max(conflict.keptUpdatedAt ?? 0, conflict.detectedAt);
+      if (tsChanged) {
         return {
           isStale: true,
           entityMissing: false,
@@ -836,11 +844,14 @@ export function detectConflictStale(
 
   if (FOLDER_SCALAR_FIELDS.includes(conflict.field as FolderFieldGroup)) {
     const field = conflict.field as FolderFieldGroup;
-    const currentFieldTs =
-      existing.fieldTimestamps?.[field] ?? existing.updatedAt ?? existing.createdAt;
+    const explicitFieldTs = existing.fieldTimestamps?.[field];
+    const fallbackTs = existing.updatedAt ?? existing.createdAt ?? 0;
+    const currentFieldTs = explicitFieldTs ?? fallbackTs;
     const currentValue = getFolderFieldGroupValue(existing, field);
     const tsChanged =
-      conflict.keptUpdatedAt !== undefined && currentFieldTs !== conflict.keptUpdatedAt;
+      explicitFieldTs !== undefined
+        ? conflict.keptUpdatedAt !== undefined && explicitFieldTs !== conflict.keptUpdatedAt
+        : fallbackTs > Math.max(conflict.keptUpdatedAt ?? 0, conflict.detectedAt);
     const valChanged = stableStringify(currentValue) !== stableStringify(conflict.keptValue);
     if (tsChanged || valChanged) {
       return {

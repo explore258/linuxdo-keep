@@ -436,4 +436,37 @@ describe('CloudSyncPanel 无服务器多端云同步控制面板', () => {
     expect(screen.getByTestId('sync-run-push-btn')).toBeDisabled();
     expect(screen.getByTestId('sync-run-pull-btn')).toBeDisabled();
   });
+
+  it('已配置且完成过同步时，连接与自动同步配置默认折叠为紧凑摘要条，点击可随时展开', async () => {
+    const user = userEvent.setup();
+    render(
+      <CloudSyncPanel
+        draft={createBaseDraft({
+          provider: 'webdav',
+          webdavUrl: 'https://dav.jianguoyun.com/dav',
+          webdavPath: '/dokeep/backup.json',
+          autoSyncEnabled: true,
+          autoSyncIntervalMinutes: 15,
+          syncSnapshots: true,
+          lastSyncedAt: Date.now() - 60_000,
+        })}
+        onChange={vi.fn()}
+        onSave={vi.fn()}
+        onRunSync={vi.fn()}
+      />,
+    );
+
+    // 默认折叠，表单输入框暂隐藏但摘要与折叠开关清晰可见
+    expect(screen.getByTestId('sync-connection-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('sync-automation-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('sync-webdav-url')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sync-auto-enabled-toggle')).not.toBeInTheDocument();
+
+    // 点击展开连接配置卡与自动同步卡
+    await user.click(screen.getByTestId('sync-connection-toggle'));
+    expect(screen.getByTestId('sync-webdav-url')).toHaveValue('https://dav.jianguoyun.com/dav');
+
+    await user.click(screen.getByTestId('sync-automation-toggle'));
+    expect(screen.getByTestId('sync-auto-enabled-toggle')).toBeChecked();
+  });
 });

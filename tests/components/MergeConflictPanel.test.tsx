@@ -323,4 +323,67 @@ describe('MergeConflictPanel 可视化冲突恢复面板', () => {
     await user.click(screen.getByTestId('conflict-keep-c_old'));
     expect(onResolve).toHaveBeenCalledWith('c_old', 'keep', undefined);
   });
+
+  it('无字段时钟的首次同步遗留冲突不会被误判为已过期，且支持「全部采纳候选版本」一键批量处理', async () => {
+    const user = userEvent.setup();
+    const onResolve = vi.fn().mockImplementation(async (id: string, resolution: string) => ({
+      id,
+      entityType: 'folder',
+      entityId: 'guides',
+      field: 'description',
+      reason: 'ambiguous-legacy',
+      status: 'resolved',
+      resolution,
+      detectedAt: 1_700_000_020_000,
+      resolvedAt: Date.now(),
+      updatedAt: Date.now(),
+    }));
+
+    // 模拟首次同步合并后，实体总 updatedAt = Math.max(本地, 远端) > keptUpdatedAt，但并无 fieldTimestamps 且值未变
+    const folders: FolderRecord[] = [
+      {
+        id: 'guides',
+        name: '教程攻略',
+        description: '本地说明',
+        order: 1,
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_015_000,
+      },
+    ];
+    const conflict: MergeConflictRecord = {
+      id: 'c_legacy_fresh',
+      entityType: 'folder',
+      entityId: 'guides',
+      field: 'description',
+      reason: 'ambiguous-legacy',
+      status: 'open',
+      keptValue: '本地说明',
+      discardedValue: '远端设备说明',
+      keptUpdatedAt: 1_700_000_010_000,
+      discardedUpdatedAt: 1_700_000_015_000,
+      detectedAt: 1_700_000_020_000,
+      updatedAt: 1_700_000_020_000,
+    };
+
+    render(
+      <MergeConflictPanel
+        conflicts={[conflict]}
+        bookmarks={[]}
+        folders={folders}
+        onResolveConflict={onResolve}
+      />,
+    );
+
+    // 不应误报「本机主值已更新」，两个批量按钮均应可用
+    expect(screen.queryByTestId('conflict-stale-badge-c_legacy_fresh')).not.toBeInTheDocument();
+    expect(screen.getByTestId('conflict-batch-keep-trigger')).toBeEnabled();
+    expect(screen.getByTestId('conflict-batch-restore-trigger')).toBeEnabled();
+
+    await user.click(screen.getByTestId('conflict-batch-restore-trigger'));
+    expect(screen.getByTestId('batch-restore-confirm-bar')).toBeInTheDocument();
+    await user.click(screen.getByTestId('batch-restore-confirm-btn'));
+
+    expect(onResolve).toHaveBeenCalledTimes(1);
+    expect(onResolve).toHaveBeenCalledWith('c_legacy_fresh', 'restore');
+  });
 });

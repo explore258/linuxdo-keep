@@ -241,6 +241,7 @@ export interface ProtocolMap {
       | 'import'
       | 'sync'
       | 'help';
+    settingsSection?: 'conflicts';
     onboarding?: boolean;
   }): { ok: boolean };
   fetchImageProxy(data: { url: string }): {

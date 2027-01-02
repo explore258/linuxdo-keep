@@ -225,4 +225,28 @@ describe('SyncStatusPill 极简云同步状态胶囊', () => {
     fireEvent.click(pill);
     expect(onTriggerSync).toHaveBeenCalledTimes(1);
   });
+
+  it('存在冲突且传入 onOpenConflicts 时，点击冲突胶囊直达冲突恢复区而非普通设置顶部', () => {
+    const onOpenSyncSettings = vi.fn();
+    const onOpenConflicts = vi.fn();
+
+    render(
+      <SyncStatusPill
+        provider="webdav"
+        status="conflict"
+        openConflictCount={2}
+        onTriggerSync={vi.fn()}
+        onOpenSyncSettings={onOpenSyncSettings}
+        onOpenConflicts={onOpenConflicts}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('sync-status-pill'));
+    expect(onOpenConflicts).toHaveBeenCalledTimes(1);
+    expect(onOpenSyncSettings).not.toHaveBeenCalled();
+
+    // 右侧齿轮图标仍打开普通同步设置
+    fireEvent.click(screen.getByTestId('sync-status-settings-btn'));
+    expect(onOpenSyncSettings).toHaveBeenCalledTimes(1);
+  });
 });

@@ -23,6 +23,8 @@ export interface SyncStatusPillProps {
   className?: string;
   onTriggerSync: () => void;
   onOpenSyncSettings: () => void;
+  /** 存在同步冲突时点击胶囊优先跳转到冲突恢复区（未传时回退至 onOpenSyncSettings） */
+  onOpenConflicts?: () => void;
 }
 
 function getProviderShortLabel(provider: 'webdav' | 'gist'): string {
@@ -48,6 +50,7 @@ export function SyncStatusPill({
   className,
   onTriggerSync,
   onOpenSyncSettings,
+  onOpenConflicts,
 }: SyncStatusPillProps) {
   if (provider === 'none') {
     return null;
@@ -158,7 +161,7 @@ export function SyncStatusPill({
   const handlePillClick = () => {
     if (isSyncing) return;
     if (effectiveStatus === 'conflict') {
-      onOpenSyncSettings();
+      (onOpenConflicts ?? onOpenSyncSettings)();
       return;
     }
     onTriggerSync();

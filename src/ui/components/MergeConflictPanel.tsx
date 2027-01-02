@@ -399,8 +399,8 @@ export function MergeConflictPanel({
   const [entityFilter, setEntityFilter] = useState<'all' | MergeConflictEntityType>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
-  const [confirmBatchKeep, setConfirmBatchKeep] = useState(false);
-  const [batchKeeping, setBatchKeeping] = useState(false);
+  const [confirmBatchAction, setConfirmBatchAction] = useState<'keep' | 'restore' | null>(null);
+  const [batchProcessing, setBatchProcessing] = useState(false);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
 
   const viewItems = useMemo(
@@ -424,6 +424,14 @@ export function MergeConflictPanel({
   const staleOpenItems = useMemo(() => openItems.filter((item) => item.stale.isStale), [openItems]);
   const freshOpenItems = useMemo(
     () => openItems.filter((item) => !item.stale.isStale && item.actions.canKeep),
+    [openItems],
+  );
+  const freshRestorableItems = useMemo(
+    () =>
+      openItems.filter(
+        (item) =>
+          !item.stale.isStale && item.actions.canRestore && item.conflict.field !== 'lifecycle',
+      ),
     [openItems],
   );
 
@@ -482,7 +490,7 @@ export function MergeConflictPanel({
 
   const handleBatchKeepFresh = async () => {
     if (freshOpenItems.length === 0) {
-      setConfirmBatchKeep(false);
+      setConfirmBatchAction(null);
       report(
         staleOpenItems.length > 0
           ? `全部 ${staleOpenItems.length} 条待处理冲突均已过期，请逐项核对确认`
@@ -491,7 +499,7 @@ export function MergeConflictPanel({
       return;
     }
 
-    setBatchKeeping(true);
+    setBatchProcessing(true);
     let resolvedCount = 0;
     let skippedCount = staleOpenItems.length;
     try {
@@ -504,7 +512,7 @@ export function MergeConflictPanel({
           skippedCount += 1;
         }
       }
-      setConfirmBatchKeep(false);
+      setConfirmBatchAction(null);
       const summary =
         skippedCount > 0
           ? `已批量保留 ${resolvedCount} 条当前值，已跳过 ${skippedCount} 条已过期或状态变更的冲突（请逐项确认）`
@@ -513,7 +521,40 @@ export function MergeConflictPanel({
     } catch (err) {
       report(`批量保留过程中出现异常：${(err as Error).message || '请稍后重试'}`);
     } finally {
-      setBatchKeeping(false);
+      setBatchProcessing(false);
+    }
+  };
+
+  const handleBatchRestoreFresh = async () => {
+    if (freshRestorableItems.length === 0) {
+      setConfirmBatchAction(null);
+      report('当前没有可一键采纳候选版本的常规字段冲突（删除隔离或已过期冲突需逐项确认）');
+      return;
+    }
+
+    setBatchProcessing(true);
+    let resolvedCount = 0;
+    let skippedCount = openItems.length - freshRestorableItems.length;
+    try {
+      for (const item of freshRestorableItems) {
+        // 批量采纳候选严格走无 options 默认校验，绝不越过过期版本保护
+        const res = await onResolveConflict(item.conflict.id, 'restore');
+        if (res && res.status === 'resolved') {
+          resolvedCount += 1;
+        } else {
+          skippedCount += 1;
+        }
+      }
+      setConfirmBatchAction(null);
+      const summary =
+        skippedCount > 0
+          ? `已批量采纳 ${resolvedCount} 条候选版本，已跳过 ${skippedCount} 条已过期或需人工核对的冲突`
+          : `已批量采纳 ${resolvedCount} 条冲突的候选版本`;
+      report(summary);
+    } catch (err) {
+      report(`批量采纳过程中出现异常：${(err as Error).message || '请稍后重试'}`);
+    } finally {
+      setBatchProcessing(false);
     }
   };
 
@@ -539,26 +580,41 @@ export function MergeConflictPanel({
           )}
         </div>
 
-        {openItems.length > 0 && !confirmBatchKeep && (
-          <Button
-            data-testid="conflict-batch-keep-trigger"
-            variant="outline"
-            size="xs"
-            disabled={batchKeeping || freshOpenItems.length === 0}
-            title={
-              freshOpenItems.length === 0
-                ? '当前待处理冲突均已过期，请逐项核对处理'
-                : '批量保留所有未过期冲突的当前值'
-            }
-            onClick={() => setConfirmBatchKeep(true)}
-          >
-            全部保留当前值
-          </Button>
+        {openItems.length > 0 && !confirmBatchAction && (
+          <div className="flex flex-wrap items-center gap-2">
+            {freshRestorableItems.length > 0 && (
+              <Button
+                data-testid="conflict-batch-restore-trigger"
+                variant="outline"
+                size="xs"
+                disabled={batchProcessing}
+                title="批量采纳所有未过期常规字段冲突的候选（对端）版本"
+                onClick={() => setConfirmBatchAction('restore')}
+              >
+                <RotateCcw className="h-3 w-3" />
+                全部采纳候选版本
+              </Button>
+            )}
+            <Button
+              data-testid="conflict-batch-keep-trigger"
+              variant="outline"
+              size="xs"
+              disabled={batchProcessing || freshOpenItems.length === 0}
+              title={
+                freshOpenItems.length === 0
+                  ? '当前待处理冲突均已过期，请逐项核对处理'
+                  : '批量保留所有未过期冲突的当前值'
+              }
+              onClick={() => setConfirmBatchAction('keep')}
+            >
+              全部保留当前值
+            </Button>
+          </div>
         )}
       </div>
 
       {/* 批量保留内联二次确认条 */}
-      {confirmBatchKeep && (
+      {confirmBatchAction === 'keep' && (
         <div
           data-testid="batch-keep-confirm-bar"
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--warning-soft)] px-3.5 py-2.5 text-xs text-[var(--warning-text)]"
@@ -578,8 +634,8 @@ export function MergeConflictPanel({
               data-testid="batch-keep-cancel-btn"
               variant="outline"
               size="xs"
-              disabled={batchKeeping}
-              onClick={() => setConfirmBatchKeep(false)}
+              disabled={batchProcessing}
+              onClick={() => setConfirmBatchAction(null)}
             >
               取消
             </Button>
@@ -587,11 +643,51 @@ export function MergeConflictPanel({
               data-testid="batch-keep-confirm-btn"
               variant="primary"
               size="xs"
-              disabled={batchKeeping}
+              disabled={batchProcessing}
               onClick={() => void handleBatchKeepFresh()}
             >
-              {batchKeeping ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+              {batchProcessing ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
               确认全部保留当前值
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* 批量采纳候选内联二次确认条 */}
+      {confirmBatchAction === 'restore' && (
+        <div
+          data-testid="batch-restore-confirm-bar"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--warning-soft)] px-3.5 py-2.5 text-xs text-[var(--warning-text)]"
+        >
+          <span className="leading-relaxed">
+            确认以候选版本覆盖 <strong>{freshRestorableItems.length}</strong> 条未过期常规冲突？
+            {openItems.length - freshRestorableItems.length > 0 && (
+              <>
+                {' '}
+                另有 <strong>{openItems.length - freshRestorableItems.length}</strong>{' '}
+                条已过期或删除隔离类冲突将被自动跳过，留待你逐项确认。
+              </>
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              data-testid="batch-restore-cancel-btn"
+              variant="outline"
+              size="xs"
+              disabled={batchProcessing}
+              onClick={() => setConfirmBatchAction(null)}
+            >
+              取消
+            </Button>
+            <Button
+              data-testid="batch-restore-confirm-btn"
+              variant="primary"
+              size="xs"
+              disabled={batchProcessing}
+              onClick={() => void handleBatchRestoreFresh()}
+            >
+              {batchProcessing ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+              确认全部采纳候选
             </Button>
           </div>
         </div>
@@ -748,7 +844,7 @@ export function MergeConflictPanel({
                   <ConflictItemCard
                     key={item.conflict.id}
                     item={item}
-                    busy={busyIds.has(item.conflict.id) || batchKeeping}
+                    busy={busyIds.has(item.conflict.id) || batchProcessing}
                     onResolve={handleResolveSingle}
                     onExportWithSnapshots={onExportWithSnapshots}
                   />

@@ -886,6 +886,12 @@ export function SidePanelApp() {
                   .catch(() => undefined);
               }}
               onOpenSyncSettings={() => void sendMessage('openFullPage', { settingsTab: 'sync' })}
+              onOpenConflicts={() =>
+                void sendMessage('openFullPage', {
+                  settingsTab: 'sync',
+                  settingsSection: 'conflicts',
+                })
+              }
             />
           )}
           <Button variant="ghost" size="xs" onClick={() => void handleBatchClassifyInbox()}>

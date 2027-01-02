@@ -295,6 +295,10 @@ function readInitialSettingsTab(): SettingsTabKey | null {
   return null;
 }
 
+function readInitialSettingsSection(): 'conflicts' | undefined {
+  return readHashParam('section') === 'conflicts' ? 'conflicts' : undefined;
+}
+
 const WIDE_LAYOUT_MIN_WIDTH = 1040;
 const MEDIUM_LAYOUT_MIN_WIDTH = 820;
 
@@ -374,6 +378,10 @@ export function VaultFullPageApp() {
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>(
     () => readInitialSettingsTab() ?? 'general',
   );
+  const [settingsSection, setSettingsSection] = useState<'conflicts' | undefined>(() =>
+    readInitialSettingsSection(),
+  );
+  const [settingsSectionNonce, setSettingsSectionNonce] = useState(0);
   const [onboardingReplayOpen, setOnboardingReplayOpen] = useState(
     () => readHashParam('onboarding') === '1',
   );
@@ -597,6 +605,9 @@ export function VaultFullPageApp() {
       }
       if (targetSettings) {
         setSettingsTab(targetSettings);
+        const targetSection = readInitialSettingsSection();
+        setSettingsSection(targetSection);
+        if (targetSection) setSettingsSectionNonce((n) => n + 1);
         setSettingsOpen(true);
       }
       if (readHashParam('onboarding') === '1') {
@@ -1632,19 +1643,22 @@ export function VaultFullPageApp() {
     }
   };
 
-  const openSettingsModal = (tab: SettingsTabKey = 'general') => {
+  const openSettingsModal = (tab: SettingsTabKey = 'general', section?: 'conflicts') => {
     setSettingsTab(tab);
+    setSettingsSection(section);
+    if (section) setSettingsSectionNonce((n) => n + 1);
     setSettingsOpen(true);
   };
 
   const closeSettingsModal = () => {
     setSettingsOpen(false);
-    // 清理 hash 中的 settings=...，保证下次从侧边栏再点设置时能再次触发 hashchange
-    if (window.location.hash.includes('settings=')) {
+    setSettingsSection(undefined);
+    // 清理 hash 中的 settings=... / section=...，保证下次从侧边栏再点设置时能再次触发 hashchange
+    if (window.location.hash.includes('settings=') || window.location.hash.includes('section=')) {
       const rest = window.location.hash
         .replace(/^#/, '')
         .split('&')
-        .filter((part) => part && !part.startsWith('settings='));
+        .filter((part) => part && !part.startsWith('settings=') && !part.startsWith('section='));
       const nextUrl =
         rest.length > 0
           ? `${window.location.pathname}#${rest.join('&')}`
@@ -3997,6 +4011,10 @@ export function VaultFullPageApp() {
             onOpenSyncSettings={() => {
               if (isDrawer) closeDrawerSidebar('modal');
               openSettingsModal('sync');
+            }}
+            onOpenConflicts={() => {
+              if (isDrawer) closeDrawerSidebar('modal');
+              openSettingsModal('sync', 'conflicts');
             }}
           />
         )}
@@ -6698,6 +6716,8 @@ export function VaultFullPageApp() {
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsTab}
+        initialSection={settingsSection}
+        sectionRequestNonce={settingsSectionNonce}
         onClose={closeSettingsModal}
         onSettingsSaved={(next) => setSettings(next)}
         onReplayOnboarding={() => {
