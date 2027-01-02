@@ -25,18 +25,26 @@ export interface MediaManifestMapping {
   createdAt: number;
 }
 
+export interface MediaManifestRemoval {
+  bookmarkId: string;
+  normalizedUrl: string;
+  removedAt: number;
+}
+
 export interface MediaSyncManifest {
   version: 1;
   exportedAt: number;
   digest: string;
   assets: MediaManifestAssetMeta[];
   mappings: MediaManifestMapping[];
+  removals?: MediaManifestRemoval[];
 }
 
 export interface LocalMediaDigestInfo {
   digest: string;
   assetCount: number;
   mappingCount: number;
+  removalCount: number;
 }
 
 export async function computeLocalMediaDigest(
@@ -79,11 +87,32 @@ export async function computeLocalMediaDigest(
 
   const usedHashes = new Set(validMappings.map((m) => m.assetHash));
   const validAssets = [...usedHashes].sort();
+  const validRemovals = mappings
+    .filter((m) => m.status === 'removed' && liveBookmarkIds.has(m.bookmarkId))
+    .map((m) => ({
+      bookmarkId: m.bookmarkId,
+      normalizedUrl: m.normalizedUrl,
+      removedAt: m.updatedAt,
+    }))
+    .sort((a, b) =>
+      a.bookmarkId !== b.bookmarkId
+        ? a.bookmarkId < b.bookmarkId
+          ? -1
+          : 1
+        : a.normalizedUrl < b.normalizedUrl
+          ? -1
+          : a.normalizedUrl > b.normalizedUrl
+            ? 1
+            : 0,
+    );
 
   return {
-    digest: stableHash(stableStringify({ assets: validAssets, mappings: validMappings })),
+    digest: stableHash(
+      stableStringify({ assets: validAssets, mappings: validMappings, removals: validRemovals }),
+    ),
     assetCount: validAssets.length,
     mappingCount: validMappings.length,
+    removalCount: validRemovals.length,
   };
 }
 
@@ -143,6 +172,25 @@ export async function buildMediaSyncManifest(
       };
     });
 
+  const manifestRemovals: MediaManifestRemoval[] = mappings
+    .filter((m) => m.status === 'removed' && liveBookmarkIds.has(m.bookmarkId))
+    .map((m) => ({
+      bookmarkId: m.bookmarkId,
+      normalizedUrl: m.normalizedUrl,
+      removedAt: m.updatedAt,
+    }))
+    .sort((a, b) =>
+      a.bookmarkId !== b.bookmarkId
+        ? a.bookmarkId < b.bookmarkId
+          ? -1
+          : 1
+        : a.normalizedUrl < b.normalizedUrl
+          ? -1
+          : a.normalizedUrl > b.normalizedUrl
+            ? 1
+            : 0,
+    );
+
   const digest = stableHash(
     stableStringify({
       assets: manifestAssets.map((a) => a.hash),
@@ -152,6 +200,7 @@ export async function buildMediaSyncManifest(
         assetHash: m.assetHash,
         order: m.order,
       })),
+      removals: manifestRemovals,
     }),
   );
 
@@ -161,6 +210,7 @@ export async function buildMediaSyncManifest(
     digest,
     assets: manifestAssets,
     mappings: manifestMappings,
+    ...(manifestRemovals.length > 0 ? { removals: manifestRemovals } : {}),
   };
 }
 
@@ -204,18 +254,72 @@ export async function syncWebdavMediaPull(params: {
     return { pulledAssets, importedMappings, warnings };
   }
 
-  const [bookmarks, tombstones, existingAssets] = await Promise.all([
+  const [bookmarks, tombstones, existingAssets, existingMappings] = await Promise.all([
     db.bookmarks.toArray(),
     db.tombstones.toArray(),
     db.mediaAssets.toArray(),
+    db.bookmarkMedia.toArray(),
   ]);
 
   const bookmarkById = new Map(bookmarks.map((b) => [b.id, b]));
   const tombById = new Map(tombstones.map((t) => [t.id, t]));
   const localAssetHashes = new Set(existingAssets.map((a) => a.hash));
+  const localMappingById = new Map(existingMappings.map((m) => [m.id, m]));
   const remoteAssetMeta = new Map(params.manifest.assets.map((a) => [a.hash, a]));
 
-  // 过滤合法可落库映射：尊重本地墓碑与 purgedBefore
+  // 先应用远端 removals 墓碑（释放本地较早保存的映射并回收引用归零的资产）
+  const remoteRemovals = params.manifest.removals ?? [];
+  if (remoteRemovals.length > 0) {
+    await db.transaction('rw', [db.bookmarkMedia, db.mediaAssets, db.bookmarks], async () => {
+      const candidateHashes = new Set<string>();
+      const affectedBookmarkIds = new Set<string>();
+      for (const rem of remoteRemovals) {
+        const bookmark = bookmarkById.get(rem.bookmarkId);
+        if (!bookmark || bookmark.deletedAt) continue;
+        const id = makeBookmarkMediaId(rem.bookmarkId, rem.normalizedUrl);
+        const local = localMappingById.get(id);
+        if (local && local.status === 'saved' && rem.removedAt > local.updatedAt) {
+          if (local.assetHash) candidateHashes.add(local.assetHash);
+          const nextRow = {
+            ...local,
+            status: 'removed' as const,
+            assetHash: '',
+            error: undefined,
+            updatedAt: rem.removedAt,
+          };
+          await db.bookmarkMedia.put(nextRow);
+          localMappingById.set(id, nextRow);
+          affectedBookmarkIds.add(rem.bookmarkId);
+        } else if (!local) {
+          const nextRow = {
+            id,
+            bookmarkId: rem.bookmarkId,
+            originalUrl: rem.normalizedUrl,
+            normalizedUrl: rem.normalizedUrl,
+            assetHash: '',
+            order: 0,
+            status: 'removed' as const,
+            createdAt: rem.removedAt,
+            updatedAt: rem.removedAt,
+          };
+          await db.bookmarkMedia.put(nextRow);
+          localMappingById.set(id, nextRow);
+        }
+      }
+      for (const hash of candidateHashes) {
+        const remaining = await db.bookmarkMedia.where('assetHash').equals(hash).count();
+        if (remaining === 0) {
+          await db.mediaAssets.delete(hash);
+          localAssetHashes.delete(hash);
+        }
+      }
+      for (const bookmarkId of affectedBookmarkIds) {
+        await recomputeBookmarkMediaStatsInTx(bookmarkId, db);
+      }
+    });
+  }
+
+  // 过滤合法可落库映射：尊重本地墓碑、purgedBefore 与本地 removed 墓碑
   const eligibleMappings = params.manifest.mappings.filter((mapping) => {
     const tomb = tombById.get(makeTombstoneId('bookmark', mapping.bookmarkId));
     if (tomb && mapping.createdAt <= tomb.deletedAt) {
@@ -226,6 +330,11 @@ export async function syncWebdavMediaPull(params: {
       return false;
     }
     if (bookmark.purgedBefore && mapping.createdAt <= bookmark.purgedBefore) {
+      return false;
+    }
+    const id = makeBookmarkMediaId(mapping.bookmarkId, mapping.normalizedUrl);
+    const local = localMappingById.get(id);
+    if (local && local.status === 'removed' && local.updatedAt >= mapping.createdAt) {
       return false;
     }
     return remoteAssetMeta.has(mapping.assetHash);
@@ -338,7 +447,9 @@ export async function syncWebdavMediaPush(params: {
   let skippedAssets = 0;
 
   const localManifest = await buildMediaSyncManifest(db);
-  if (localManifest.assets.length === 0) {
+  const hasRemovalsToPush = (localManifest.removals?.length ?? 0) > 0;
+  const remoteHasMappings = (params.remoteManifest?.mappings.length ?? 0) > 0;
+  if (localManifest.assets.length === 0 && !hasRemovalsToPush && !remoteHasMappings) {
     return {
       pushedAssets: 0,
       skippedAssets: 0,
@@ -404,5 +515,145 @@ export async function syncWebdavMediaPush(params: {
     manifest: localManifest,
     manifestUploaded,
     warnings,
+  };
+}
+
+/** 清空 WebDAV 远端全部已同步媒体文件与清单，并清除主备份 mediaManifestDigest */
+export async function clearRemoteWebdavMedia(params: {
+  adapter: SyncAdapter;
+}): Promise<{ remoteDeleted: number; remoteFailed: number; remoteError?: string }> {
+  let remoteDeleted = 0;
+  let remoteFailed = 0;
+
+  try {
+    const targets = new Map<string, { hash: string; ext: string }>();
+    if (params.adapter.pullMediaManifest) {
+      const manifest = await params.adapter.pullMediaManifest().catch(() => null);
+      if (manifest) {
+        for (const meta of manifest.assets) {
+          const ext = mimeTypeToExt(meta.mimeType);
+          targets.set(`${meta.hash}.${ext}`, { hash: meta.hash, ext });
+        }
+      }
+    }
+    if (params.adapter.listRemoteMediaFiles) {
+      const listed = await params.adapter.listRemoteMediaFiles().catch(() => ({
+        supported: false,
+        files: [] as Array<{ name: string; hash: string; ext: string }>,
+      }));
+      if (listed.supported) {
+        for (const file of listed.files) {
+          targets.set(file.name, { hash: file.hash, ext: file.ext });
+        }
+      }
+    }
+
+    if (params.adapter.deleteMediaAsset && targets.size > 0) {
+      await runWithConcurrency([...targets.values()], 2, async (item) => {
+        try {
+          await params.adapter.deleteMediaAsset!(item.hash, item.ext);
+          remoteDeleted += 1;
+        } catch {
+          remoteFailed += 1;
+        }
+      });
+    }
+
+    if (params.adapter.deleteMediaManifest) {
+      await params.adapter.deleteMediaManifest().catch(() => {
+        remoteFailed += 1;
+      });
+    }
+
+    // 清除主备份中的 mediaManifestDigest，避免后续同步误拉回旧图
+    if (params.adapter.pullWithMeta && params.adapter.pushWithMeta) {
+      const remotePull = await params.adapter.pullWithMeta().catch(() => null);
+      if (remotePull?.payload && remotePull.payload.mediaManifestDigest) {
+        const nextPayload = { ...remotePull.payload };
+        delete nextPayload.mediaManifestDigest;
+        await params.adapter
+          .pushWithMeta(nextPayload, {
+            expectedEtag: remotePull.etag,
+            expectedRevision: remotePull.revision,
+          })
+          .catch(() => undefined);
+      }
+    }
+
+    return {
+      remoteDeleted,
+      remoteFailed,
+      ...(remoteFailed > 0 ? { remoteError: `有 ${remoteFailed} 个远端文件未能删除` } : {}),
+    };
+  } catch (err) {
+    return {
+      remoteDeleted,
+      remoteFailed: remoteFailed + 1,
+      remoteError: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/** 扫描并删除 WebDAV /dokeep/media 中未在最新清单 assets 引用的闲置文件 */
+export async function pruneRemoteUnreferencedMediaFiles(params: {
+  adapter: SyncAdapter;
+  db?: VaultDatabase;
+}): Promise<{ ok: boolean; unsupported?: boolean; deleted: number; failed: number; error?: string }> {
+  if (!params.adapter.listRemoteMediaFiles || !params.adapter.deleteMediaAsset) {
+    return {
+      ok: false,
+      unsupported: true,
+      deleted: 0,
+      failed: 0,
+      error: '当前 WebDAV 服务不支持目录列举（PROPFIND），请手动到网盘清理 /dokeep/media 目录',
+    };
+  }
+
+  const listed = await params.adapter.listRemoteMediaFiles();
+  if (!listed.supported) {
+    return {
+      ok: false,
+      unsupported: true,
+      deleted: 0,
+      failed: 0,
+      error: '当前 WebDAV 服务不支持目录列举（PROPFIND），请手动到网盘清理 /dokeep/media 目录',
+    };
+  }
+
+  const activeHashes = new Set<string>();
+  const db = params.db ?? vaultDb;
+  const localManifest = await buildMediaSyncManifest(db);
+  for (const meta of localManifest.assets) {
+    activeHashes.add(meta.hash);
+  }
+  if (params.adapter.pullMediaManifest) {
+    const remoteManifest = await params.adapter.pullMediaManifest().catch(() => null);
+    if (remoteManifest) {
+      for (const meta of remoteManifest.assets) {
+        activeHashes.add(meta.hash);
+      }
+    }
+  }
+
+  const orphans = listed.files.filter((file) => !activeHashes.has(file.hash));
+  let deleted = 0;
+  let failed = 0;
+
+  if (orphans.length > 0) {
+    await runWithConcurrency(orphans, 2, async (file) => {
+      try {
+        await params.adapter.deleteMediaAsset!(file.hash, file.ext);
+        deleted += 1;
+      } catch {
+        failed += 1;
+      }
+    });
+  }
+
+  return {
+    ok: failed === 0,
+    deleted,
+    failed,
+    ...(failed > 0 ? { error: `有 ${failed} 个云端冗余文件删除失败` } : {}),
   };
 }

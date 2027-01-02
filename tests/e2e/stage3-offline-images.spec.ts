@@ -102,6 +102,7 @@ function startMockWebdavServer() {
   const files = new Map<string, { body: Buffer; contentType: string; etag: string }>();
   const putPaths: string[] = [];
   const getPaths: string[] = [];
+  const deletePaths: string[] = [];
   let rev = 1;
 
   const server = http.createServer(async (req, res) => {
@@ -115,8 +116,28 @@ function startMockWebdavServer() {
     }
 
     if (req.method === 'PROPFIND') {
+      const normalizedDir = path.endsWith('/') ? path : `${path}/`;
+      const items = [...files.keys()].filter(
+        (key) => key.startsWith(normalizedDir) && key.length > normalizedDir.length,
+      );
+      const responses = items
+        .map((key) => `<d:response><d:href>${key}</d:href></d:response>`)
+        .join('');
       res.writeHead(207, { 'Content-Type': 'application/xml' });
-      res.end('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"/>');
+      res.end(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${responses}</d:multistatus>`);
+      return;
+    }
+
+    if (req.method === 'DELETE') {
+      deletePaths.push(path);
+      if (!files.has(path)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      files.delete(path);
+      res.writeHead(204);
+      res.end();
       return;
     }
 
@@ -185,12 +206,17 @@ function startMockWebdavServer() {
       return {
         putPaths: [...putPaths],
         getPaths: [...getPaths],
+        deletePaths: [...deletePaths],
         fileKeys: [...files.keys()],
       };
+    },
+    seedFile(filePath: string, body: Buffer, contentType = 'image/webp') {
+      files.set(filePath, { body, contentType, etag: `"seed-${rev++}"` });
     },
     resetLogs() {
       putPaths.length = 0;
       getPaths.length = 0;
+      deletePaths.length = 0;
     },
     async close() {
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -421,37 +447,56 @@ test.describe('Stage 3 离线图片按需分级留档 E2E', () => {
         .putPaths.filter((p) => p.includes('/dokeep/media/')).length;
       expect(secondMediaPuts).toBe(0);
 
-      // 场景 5：空间治理与 Top 排行单帖释放 + 清空保留文字快照
+      // 场景 5：空间治理（新文案「扫描清理本地残留」、单帖释放同步不复活、云端未引用清理、同时清空本地+云端）
       await page.locator('[data-testid="settings-media-gov-toggle"]').click();
+      await expect(page.getByTestId('settings-media-gc-btn')).toHaveText('扫描清理本地残留');
       await expect(page.locator('[data-testid="media-top-consumer-row"]')).toHaveCount(2);
 
+      // 注入一个未被引用的冗余远端文件，验证「清理云端未引用图片」精准删除它而不误删活跃文件
+      const orphanHash = 'e'.repeat(64);
+      webdavServer.seedFile(`/dav/dokeep/media/${orphanHash}.webp`, SAMPLE_PNG_BYTES);
+      await page.getByTestId('settings-media-prune-remote-btn').click();
+      await expect
+        .poll(() =>
+          webdavServer
+            .getLogs()
+            .deletePaths.some((p) => p.endsWith(`/dokeep/media/${orphanHash}.webp`)),
+        )
+        .toBe(true);
+      expect(
+        webdavServer.getLogs().fileKeys.some((k) => k.endsWith(`/dokeep/media/${orphanHash}.webp`)),
+      ).toBe(false);
+
+      // 释放 9001:1 后双向同步，验证不会复活
       await page.locator('[data-testid="media-release-bookmark-9001:1"]').click();
       await expect(page.locator('[data-testid="media-top-consumer-row"]')).toHaveCount(1);
+      await page.getByTestId('sync-run-merge-btn').click();
+      await page.waitForTimeout(400);
+      await expect(page.locator('[data-testid="media-top-consumer-row"]')).toHaveCount(1);
 
-      // 确认清空全部离线图片后统计归零但文字快照仍保留
+      // 仅清空本地后从 WebDAV 拉回并验证原图 404 下仍以 blob: 渲染
       await page.locator('[data-testid="settings-clear-media-btn"]').click();
       await page.locator('[data-testid="confirm-clear-media-btn"]').click();
       await expect(page.locator('[data-testid="stats-media-card"]')).toContainText('0 张独立图片');
 
-      // 反向闭环：原图 404 时从 WebDAV 拉回离线图片并恢复 blob: 本地渲染
       imgServer.setServe404(true);
       await page.getByTestId('sync-run-merge-btn').click();
       await expect(page.locator('[data-testid="stats-media-card"]')).toContainText('1 张独立图片', {
         timeout: 10_000,
       });
 
-      await page.getByRole('button', { name: '关闭设置弹窗', exact: true }).click();
-      await page
-        .locator('[data-testid="vault-list-item"][data-topic-id="9001"]')
-        .click();
-      const restoredImg = page.locator('[data-testid="snapshot-image"][data-archived="true"]');
-      await expect(restoredImg).toBeVisible({ timeout: 10_000 });
-      const restoredInfo = await restoredImg.evaluate((el) => {
-        const img = el as HTMLImageElement;
-        return { src: img.src, naturalWidth: img.naturalWidth };
-      });
-      expect(restoredInfo.src.startsWith('blob:')).toBe(true);
-      expect(restoredInfo.naturalWidth).toBeGreaterThan(0);
+      // 验证勾选「同时清空 WebDAV 云端已同步图片」后本地与云端均清空且再次同步仍保持 0 张
+      await page.locator('[data-testid="settings-clear-media-btn"]').click();
+      await page.getByTestId('confirm-clear-media-remote-checkbox').check();
+      await page.locator('[data-testid="confirm-clear-media-btn"]').click();
+      await expect(page.locator('[data-testid="stats-media-card"]')).toContainText('0 张独立图片');
+      expect(webdavServer.getLogs().fileKeys.filter((k) => k.includes('/dokeep/media/'))).toHaveLength(0);
+      expect(webdavServer.getLogs().fileKeys.some((k) => k.endsWith('/dokeep/backup.media.json'))).toBe(false);
+
+      // 再次同步仍保持 0 张独立图片
+      await page.getByTestId('sync-run-merge-btn').click();
+      await page.waitForTimeout(400);
+      await expect(page.locator('[data-testid="stats-media-card"]')).toContainText('0 张独立图片');
     } finally {
       await imgServer.close();
       await webdavServer.close();

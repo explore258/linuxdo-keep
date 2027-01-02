@@ -626,7 +626,7 @@ export interface BookmarkMediaRecord {
   assetHash: string;
   /** 图片在正文中的顺序索引（0-based） */
   order: number;
-  status: 'saved' | 'failed';
+  status: 'saved' | 'failed' | 'removed';
   error?: string;
   createdAt: number;
   updatedAt: number;

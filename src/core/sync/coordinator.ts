@@ -220,7 +220,10 @@ export async function executeSmartCloudSync(params: {
             if (shouldPullMedia) {
               const remoteManifest = await adapter.pullMediaManifest();
               cachedRemoteMediaManifest = remoteManifest;
-              if (remoteManifest && remoteManifest.mappings.length > 0) {
+              if (
+                remoteManifest &&
+                (remoteManifest.mappings.length > 0 || (remoteManifest.removals?.length ?? 0) > 0)
+              ) {
                 const mediaRes = await withSuppressedSyncMutation(() =>
                   syncWebdavMediaPull({ manifest: remoteManifest, adapter, db }),
                 );
@@ -296,11 +299,12 @@ export async function executeSmartCloudSync(params: {
           } else {
             try {
               const localMediaInfo = await computeLocalMediaDigest(db);
-              localMediaDigestForSkip =
-                localMediaInfo.assetCount > 0 ? localMediaInfo.digest : undefined;
+              const hasLocalMediaState =
+                localMediaInfo.assetCount > 0 || localMediaInfo.removalCount > 0;
+              localMediaDigestForSkip = hasLocalMediaState ? localMediaInfo.digest : undefined;
               const remoteMediaDigest = remotePull.payload?.mediaManifestDigest;
               if (
-                localMediaInfo.assetCount > 0 &&
+                hasLocalMediaState &&
                 (params.direction === 'push' || localMediaInfo.digest !== remoteMediaDigest)
               ) {
                 if (cachedRemoteMediaManifest === undefined && adapter.pullMediaManifest) {

@@ -273,7 +273,21 @@ export interface ProtocolMap {
     bookmarkId: string;
     normalizedUrl?: string;
   }): { ok: boolean; removedMappings: number; freedAssets: number; freedBytes: number };
-  clearAllMediaAssets(): { ok: boolean; freedAssets: number; freedBytes: number };
+  clearAllMediaAssets(data?: { alsoClearRemote?: boolean }): {
+    ok: boolean;
+    freedAssets: number;
+    freedBytes: number;
+    remoteDeleted?: number;
+    remoteFailed?: number;
+    remoteError?: string;
+  };
+  pruneRemoteUnreferencedMedia(): {
+    ok: boolean;
+    unsupported?: boolean;
+    deleted: number;
+    failed?: number;
+    error?: string;
+  };
   gcOrphanMedia(): { ok: boolean; removedMappings: number; removedAssets: number; freedBytes: number };
 }
 

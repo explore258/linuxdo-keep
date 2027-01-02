@@ -6244,7 +6244,7 @@ export function VaultFullPageApp() {
                           setReaderMoreOpen(false);
                           void handleReleaseActiveImages();
                         }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)] cursor-pointer"
                       >
                         <HardDrive className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                         <span>释放本文离线图片</span>

@@ -12,7 +12,7 @@ import { checkBookmarkAlive } from '@/core/discourse/api';
 import { parsePostContent } from '@/core/discourse/markdown';
 import { DiscourseRateLimiter } from '@/core/discourse/rate-limiter';
 import { onMessage, type SyncRunResponse } from '@/core/messaging/protocol';
-import { getSettings } from '@/core/settings/store';
+import { getSettings, patchSettings } from '@/core/settings/store';
 import {
   createSyncAdapter,
   discoverExistingDoKeepGists,
@@ -20,6 +20,10 @@ import {
 } from '@/core/sync/adapter';
 import { executeSmartCloudSync } from '@/core/sync/coordinator';
 import { bytesToBase64 } from '@/core/sync/exporter';
+import {
+  clearRemoteWebdavMedia,
+  pruneRemoteUnreferencedMediaFiles,
+} from '@/core/sync/media-sync';
 import { getSyncRuntimeState } from '@/core/sync/runtime-state';
 import type { AliveStatus, AppSettings } from '@/types';
 import { defaultAiWorker } from './ai-worker';
@@ -468,9 +472,39 @@ export function registerBackgroundHandlers(): void {
     return { ok: true, ...res };
   });
 
-  onMessage('clearAllMediaAssets', async () => {
+  onMessage('clearAllMediaAssets', async ({ data }) => {
     const res = await clearAllArchivedMedia();
-    return { ok: true, ...res };
+    if (!data?.alsoClearRemote) {
+      return { ok: true, ...res };
+    }
+    const settings = await getSettings();
+    if (settings.sync.provider !== 'webdav' || !settings.sync.webdavUrl.trim()) {
+      return { ok: true, ...res };
+    }
+    const adapter = createSyncAdapter(settings.sync);
+    const remoteRes = await clearRemoteWebdavMedia({ adapter });
+    await patchSettings({ sync: { lastMediaManifestDigest: undefined } });
+    return {
+      ok: true,
+      ...res,
+      remoteDeleted: remoteRes.remoteDeleted,
+      remoteFailed: remoteRes.remoteFailed,
+      ...(remoteRes.remoteError ? { remoteError: remoteRes.remoteError } : {}),
+    };
+  });
+
+  onMessage('pruneRemoteUnreferencedMedia', async () => {
+    const settings = await getSettings();
+    if (settings.sync.provider !== 'webdav' || !settings.sync.webdavUrl.trim()) {
+      return {
+        ok: false,
+        unsupported: true,
+        deleted: 0,
+        error: '请先配置并启用 WebDAV 云同步',
+      };
+    }
+    const adapter = createSyncAdapter(settings.sync);
+    return pruneRemoteUnreferencedMediaFiles({ adapter });
   });
 
   onMessage('gcOrphanMedia', async () => {

@@ -56,6 +56,12 @@ export interface SyncAdapter {
   hasMediaAsset?(hash: string, ext: string): Promise<boolean>;
   pullMediaAsset?(hash: string, ext: string): Promise<Uint8Array | null>;
   pushMediaAsset?(hash: string, ext: string, bytes: Uint8Array, mimeType: string): Promise<void>;
+  deleteMediaAsset?(hash: string, ext: string): Promise<boolean>;
+  deleteMediaManifest?(): Promise<boolean>;
+  listRemoteMediaFiles?(): Promise<{
+    supported: boolean;
+    files: Array<{ name: string; hash: string; ext: string }>;
+  }>;
 }
 
 export interface SyncAdapterWithMeta extends SyncAdapter {
@@ -439,6 +445,76 @@ export class WebDavSyncAdapter implements SyncAdapterWithMeta {
     if (!res.ok) {
       throw new Error(`WebDAV 上传媒体文件失败 (HTTP ${res.status})`);
     }
+  }
+
+  async deleteMediaAsset(hash: string, ext: string): Promise<boolean> {
+    const path = this.mediaAssetPath(hash, ext);
+    const res = await this.fetchFn(`${this.baseUrl}${path}`, {
+      method: 'DELETE',
+      headers: { Authorization: this.authHeader },
+    });
+    if (res.status === 404 || res.ok) return true;
+    throw new Error(`WebDAV 删除媒体文件失败 (HTTP ${res.status})`);
+  }
+
+  async deleteMediaManifest(): Promise<boolean> {
+    const res = await this.fetchFn(this.mediaManifestUrl, {
+      method: 'DELETE',
+      headers: { Authorization: this.authHeader },
+    });
+    if (res.status === 404 || res.ok) return true;
+    throw new Error(`WebDAV 删除媒体清单失败 (HTTP ${res.status})`);
+  }
+
+  async listRemoteMediaFiles(): Promise<{
+    supported: boolean;
+    files: Array<{ name: string; hash: string; ext: string }>;
+  }> {
+    const dirUrl = `${this.baseUrl}${this.mediaDirPath}/`;
+    const res = await this.fetchFn(dirUrl, {
+      method: 'PROPFIND',
+      headers: {
+        Authorization: this.authHeader,
+        Depth: '1',
+      },
+    });
+    if (res.status === 404) {
+      return { supported: true, files: [] };
+    }
+    if (res.status === 405 || res.status === 501) {
+      return { supported: false, files: [] };
+    }
+    if (!res.ok) {
+      return { supported: false, files: [] };
+    }
+    const xml = await res.text();
+    const hrefRe = /<[^:>]*:?href[^>]*>([^<]+)<\/[^:>]*:?href>/gi;
+    const fileRe = /^([0-9a-f]{64})\.(webp|png|jpg|jpeg|gif)$/i;
+    const seen = new Set<string>();
+    const files: Array<{ name: string; hash: string; ext: string }> = [];
+
+    for (const match of xml.matchAll(hrefRe)) {
+      const rawHref = (match[1] ?? '').trim();
+      if (!rawHref) continue;
+      const cleaned = rawHref.split('?')[0]?.split('#')[0]?.replace(/\/+$/, '') ?? '';
+      const lastSeg = cleaned.slice(cleaned.lastIndexOf('/') + 1);
+      let decoded = lastSeg;
+      try {
+        decoded = decodeURIComponent(lastSeg);
+      } catch {
+        // keep raw segment
+      }
+      const fm = decoded.match(fileRe);
+      if (!fm) continue;
+      const hash = fm[1]!.toLowerCase();
+      const ext = fm[2]!.toLowerCase();
+      const name = `${hash}.${ext}`;
+      if (seen.has(name)) continue;
+      seen.add(name);
+      files.push({ name, hash, ext });
+    }
+
+    return { supported: true, files };
   }
 
   async testConnection(): Promise<SyncConnectionTestResult> {

@@ -7,6 +7,11 @@ import type { SyncAdapter } from '@/core/sync/adapter';
 import { executeSmartCloudSync } from '@/core/sync/coordinator';
 import type { VaultBackupPayload } from '@/core/sync/exporter';
 import type { MediaSyncManifest } from '@/core/sync/media-sync';
+import {
+  clearRemoteWebdavMedia,
+  pruneRemoteUnreferencedMediaFiles,
+} from '@/core/sync/media-sync';
+import { removeMediaForBookmark } from '@/core/media/repository';
 import { deriveWebdavMediaDirPath, deriveWebdavMediaManifestPath } from '@/core/sync/presets';
 import { DEFAULT_SETTINGS, type AppSettings } from '@/types';
 
@@ -445,5 +450,291 @@ describe('WebDAV immutable media sync', () => {
     expect(resB.ok).toBe(true);
     expect(remote.pushManifestSpy).not.toHaveBeenCalled();
     expect(resB.mediaWarnings?.some((w) => w.includes('跳过推送媒体清单'))).toBe(true);
+  });
+
+  it('单帖释放图片后双向同步不再复活，并从远端 backup.media.json 移除该帖', async () => {
+    const remote = createInMemoryWebdavAdapter();
+    const { bookmark } = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 3001,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/3001',
+        title: '单帖释放防复活测试',
+        author: 'alice',
+        discourseCategory: '开发',
+        discourseTags: [],
+        snapshotMarkdown: '![img](https://cdn.example.com/r1.png)',
+      },
+      dbA,
+    );
+    const bytes = makeImageBytes(91, 240);
+    await saveArchivedMediaForBookmark(
+      {
+        bookmarkId: bookmark.id,
+        originalUrl: 'https://cdn.example.com/r1.png',
+        normalizedUrl: 'https://cdn.example.com/r1.png',
+        order: 0,
+        assetHash: await sha256Hex(bytes),
+        mimeType: 'image/webp',
+        bytes,
+        originalSizeBytes: 600,
+        width: 200,
+        height: 200,
+      },
+      dbA,
+    );
+
+    // A 上传 → B 拉取
+    await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbA,
+    });
+    await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbB,
+    });
+    expect((await dbB.bookmarks.get(bookmark.id))?.archivedImageCount).toBe(1);
+
+    // A 主动释放该帖图片 → 产生 removed 墓碑并回收资产
+    await new Promise((r) => setTimeout(r, 10));
+    await removeMediaForBookmark(bookmark.id, undefined, dbA);
+    expect(await dbA.mediaAssets.count()).toBe(0);
+
+    // A 再次双向同步：不复活，且远端清单中移除映射并携带 removals
+    await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbA,
+    });
+    expect(await dbA.mediaAssets.count()).toBe(0);
+    expect(remote.getManifest()?.mappings).toHaveLength(0);
+    expect(remote.getManifest()?.removals).toHaveLength(1);
+
+    // B 同步后也同步释放该帖图片
+    await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbB,
+    });
+    expect(await dbB.mediaAssets.count()).toBe(0);
+    expect((await dbB.bookmarks.get(bookmark.id))?.archivedImageCount).toBe(0);
+  });
+
+  it('单图移除后双向同步不复活，重新留档后可恢复', async () => {
+    const remote = createInMemoryWebdavAdapter();
+    const { bookmark } = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 3002,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/3002',
+        title: '单图移除与恢复测试',
+        author: 'alice',
+        discourseCategory: '开发',
+        discourseTags: [],
+        snapshotMarkdown: '![a](https://cdn.example.com/1.png) ![b](https://cdn.example.com/2.png)',
+      },
+      dbA,
+    );
+    const bytes1 = makeImageBytes(1, 200);
+    const bytes2 = makeImageBytes(2, 200);
+    await saveArchivedMediaForBookmark(
+      {
+        bookmarkId: bookmark.id,
+        originalUrl: 'https://cdn.example.com/1.png',
+        normalizedUrl: 'https://cdn.example.com/1.png',
+        order: 0,
+        assetHash: await sha256Hex(bytes1),
+        mimeType: 'image/webp',
+        bytes: bytes1,
+        originalSizeBytes: 500,
+        width: 100,
+        height: 100,
+      },
+      dbA,
+    );
+    await saveArchivedMediaForBookmark(
+      {
+        bookmarkId: bookmark.id,
+        originalUrl: 'https://cdn.example.com/2.png',
+        normalizedUrl: 'https://cdn.example.com/2.png',
+        order: 1,
+        assetHash: await sha256Hex(bytes2),
+        mimeType: 'image/webp',
+        bytes: bytes2,
+        originalSizeBytes: 500,
+        width: 100,
+        height: 100,
+      },
+      dbA,
+    );
+    await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbA,
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    await removeMediaForBookmark(bookmark.id, 'https://cdn.example.com/1.png', dbA);
+    await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbA,
+    });
+    expect(remote.getManifest()?.mappings.map((m) => m.normalizedUrl)).toEqual([
+      'https://cdn.example.com/2.png',
+    ]);
+
+    // 重新留档 1.png 后，恢复为 saved 并重新同步回远端清单
+    await new Promise((r) => setTimeout(r, 10));
+    await saveArchivedMediaForBookmark(
+      {
+        bookmarkId: bookmark.id,
+        originalUrl: 'https://cdn.example.com/1.png',
+        normalizedUrl: 'https://cdn.example.com/1.png',
+        order: 0,
+        assetHash: await sha256Hex(bytes1),
+        mimeType: 'image/webp',
+        bytes: bytes1,
+        originalSizeBytes: 500,
+        width: 100,
+        height: 100,
+      },
+      dbA,
+    );
+    await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbA,
+    });
+    expect(remote.getManifest()?.mappings).toHaveLength(2);
+    expect(remote.getManifest()?.removals ?? []).toHaveLength(0);
+  });
+
+  it('clearRemoteWebdavMedia 彻底清空远端文件、清单并清除 mediaManifestDigest', async () => {
+    const remote = createInMemoryWebdavAdapter();
+    const deleteAssetSpy = vi.fn(async (hash: string, ext: string) => {
+      remote.blobs.delete(`${hash}.${ext}`);
+      return true;
+    });
+    const deleteManifestSpy = vi.fn(async () => {
+      remote.setManifest(null);
+      return true;
+    });
+    remote.adapter.deleteMediaAsset = deleteAssetSpy;
+    remote.adapter.deleteMediaManifest = deleteManifestSpy;
+    remote.adapter.listRemoteMediaFiles = async () => ({
+      supported: true,
+      files: [...remote.blobs.keys()].map((name) => {
+        const [hash, ext] = name.split('.');
+        return { name, hash: hash!, ext: ext! };
+      }),
+    });
+
+    const { bookmark } = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 3003,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/3003',
+        title: '清空云端测试',
+        author: 'alice',
+        discourseCategory: '开发',
+        discourseTags: [],
+        snapshotMarkdown: '![img](https://cdn.example.com/c.png)',
+      },
+      dbA,
+    );
+    const bytes = makeImageBytes(3, 180);
+    await saveArchivedMediaForBookmark(
+      {
+        bookmarkId: bookmark.id,
+        originalUrl: 'https://cdn.example.com/c.png',
+        normalizedUrl: 'https://cdn.example.com/c.png',
+        order: 0,
+        assetHash: await sha256Hex(bytes),
+        mimeType: 'image/webp',
+        bytes,
+        originalSizeBytes: 500,
+        width: 100,
+        height: 100,
+      },
+      dbA,
+    );
+    await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbA,
+    });
+    expect(remote.blobs.size).toBe(1);
+    expect(remote.getPayload()?.mediaManifestDigest).toBeTruthy();
+
+    const clearRes = await clearRemoteWebdavMedia({ adapter: remote.adapter });
+    expect(clearRes.remoteDeleted).toBe(1);
+    expect(clearRes.remoteFailed).toBe(0);
+    expect(remote.blobs.size).toBe(0);
+    expect(remote.getManifest()).toBeNull();
+    expect(remote.getPayload()?.mediaManifestDigest).toBeUndefined();
+  });
+
+  it('pruneRemoteUnreferencedMediaFiles 仅删除未引用冗余文件，并在不支持 PROPFIND 时友好返回', async () => {
+    const remote = createInMemoryWebdavAdapter();
+    const keepBytes = makeImageBytes(10, 120);
+    const keepHash = await sha256Hex(keepBytes);
+    const orphanHash = 'f'.repeat(64);
+    remote.blobs.set(`${keepHash}.webp`, keepBytes);
+    remote.blobs.set(`${orphanHash}.webp`, makeImageBytes(99, 120));
+    remote.setManifest({
+      version: 1,
+      exportedAt: Date.now(),
+      digest: 'abc',
+      assets: [
+        {
+          hash: keepHash,
+          mimeType: 'image/webp',
+          sizeBytes: 120,
+          originalSizeBytes: 240,
+          width: 100,
+          height: 100,
+        },
+      ],
+      mappings: [],
+    });
+
+    remote.adapter.deleteMediaAsset = vi.fn(async (hash: string, ext: string) => {
+      remote.blobs.delete(`${hash}.${ext}`);
+      return true;
+    });
+    remote.adapter.listRemoteMediaFiles = async () => ({
+      supported: true,
+      files: [
+        { name: `${keepHash}.webp`, hash: keepHash, ext: 'webp' },
+        { name: `${orphanHash}.webp`, hash: orphanHash, ext: 'webp' },
+      ],
+    });
+
+    const pruneRes = await pruneRemoteUnreferencedMediaFiles({ adapter: remote.adapter, db: dbA });
+    expect(pruneRes.ok).toBe(true);
+    expect(pruneRes.deleted).toBe(1);
+    expect(remote.blobs.has(`${keepHash}.webp`)).toBe(true);
+    expect(remote.blobs.has(`${orphanHash}.webp`)).toBe(false);
+
+    // 不支持 PROPFIND 时返回友好提示
+    remote.adapter.listRemoteMediaFiles = async () => ({ supported: false, files: [] });
+    const unsupportedRes = await pruneRemoteUnreferencedMediaFiles({
+      adapter: remote.adapter,
+      db: dbA,
+    });
+    expect(unsupportedRes.ok).toBe(false);
+    expect(unsupportedRes.unsupported).toBe(true);
+    expect(unsupportedRes.error).toContain('PROPFIND');
   });
 });

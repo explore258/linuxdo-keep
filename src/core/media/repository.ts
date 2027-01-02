@@ -224,43 +224,69 @@ export async function removeMediaForBookmarksInTx(
   bookmarkIds: readonly string[],
   db: VaultDatabase,
   normalizedUrl?: string,
+  options?: { hardDelete?: boolean },
 ): Promise<{ removedMappings: number; freedAssets: number; freedBytes: number }> {
   const uniqueIds = Array.from(new Set(bookmarkIds.filter(Boolean)));
   if (uniqueIds.length === 0) {
     return { removedMappings: 0, freedAssets: 0, freedBytes: 0 };
   }
 
-  let toDelete: BookmarkMediaRecord[];
+  let toRemove: BookmarkMediaRecord[];
   if (normalizedUrl && uniqueIds.length === 1) {
     const targetBookmarkId = uniqueIds[0]!;
     const rows = await db.bookmarkMedia
       .where('[bookmarkId+normalizedUrl]')
       .equals([targetBookmarkId, normalizedUrl])
       .toArray();
-    // 若同时存在指向同一 assetHash 的别名行，一并清理确保彻底释放
+    // 若同时存在指向同一 assetHash 的别名行，一并处理确保彻底释放
     const targetHashes = new Set(rows.map((r) => r.assetHash).filter(Boolean));
     if (targetHashes.size > 0) {
       const allForBookmark = await db.bookmarkMedia
         .where('bookmarkId')
         .equals(targetBookmarkId)
         .toArray();
-      toDelete = allForBookmark.filter(
+      toRemove = allForBookmark.filter(
         (r) => r.normalizedUrl === normalizedUrl || targetHashes.has(r.assetHash),
       );
     } else {
-      toDelete = rows;
+      toRemove = rows;
     }
   } else {
-    toDelete = await db.bookmarkMedia.where('bookmarkId').anyOf(uniqueIds).toArray();
+    toRemove = await db.bookmarkMedia.where('bookmarkId').anyOf(uniqueIds).toArray();
   }
 
-  if (toDelete.length === 0) {
+  if (toRemove.length === 0) {
     return { removedMappings: 0, freedAssets: 0, freedBytes: 0 };
   }
 
-  const candidateHashes = new Set(toDelete.map((r) => r.assetHash).filter(Boolean));
-  const deleteIds = toDelete.map((r) => r.id);
-  await db.bookmarkMedia.bulkDelete(deleteIds);
+  const candidateHashes = new Set(toRemove.map((r) => r.assetHash).filter(Boolean));
+  const targetIds = toRemove.map((r) => r.id);
+
+  if (options?.hardDelete) {
+    await db.bookmarkMedia.bulkDelete(targetIds);
+  } else {
+    // 用户主动释放单帖/单图时写入 removed 墓碑行并清空 assetHash（防止多端同步复活）
+    const now = Date.now();
+    const tombstones: BookmarkMediaRecord[] = [];
+    let removedCount = 0;
+    for (const row of toRemove) {
+      if (row.status === 'removed' && !row.assetHash) continue;
+      removedCount += 1;
+      tombstones.push({
+        ...row,
+        status: 'removed',
+        assetHash: '',
+        error: undefined,
+        updatedAt: Math.max(now, row.updatedAt + 1),
+      });
+    }
+    if (tombstones.length > 0) {
+      await db.bookmarkMedia.bulkPut(tombstones);
+    }
+    if (removedCount === 0 && candidateHashes.size === 0) {
+      return { removedMappings: 0, freedAssets: 0, freedBytes: 0 };
+    }
+  }
 
   let freedAssets = 0;
   let freedBytes = 0;
@@ -281,7 +307,9 @@ export async function removeMediaForBookmarksInTx(
   }
 
   return {
-    removedMappings: deleteIds.length,
+    removedMappings: options?.hardDelete
+      ? targetIds.length
+      : toRemove.filter((r) => r.status !== 'removed' || Boolean(r.assetHash)).length,
     freedAssets,
     freedBytes,
   };
@@ -289,15 +317,17 @@ export async function removeMediaForBookmarksInTx(
 
 /**
  * 移除指定收藏的图片留档（若传 normalizedUrl 仅移除单图，否则移除该收藏全部图片）。
- * 引用计数归零时同步删除 mediaAssets 并刷新热表统计。
+ * - 默认写入 status='removed' 墓碑行（用于跨设备同步防复活），引用计数归零时同步删除 mediaAssets；
+ * - 永久删除书签时传 hardDelete=true 物理删除映射行。
  */
 export async function removeMediaForBookmark(
   bookmarkId: string,
   normalizedUrl?: string,
   db: VaultDatabase = vaultDb,
+  options?: { hardDelete?: boolean },
 ): Promise<{ removedMappings: number; freedAssets: number; freedBytes: number }> {
   return db.transaction('rw', [db.bookmarkMedia, db.mediaAssets, db.bookmarks], async () => {
-    return removeMediaForBookmarksInTx([bookmarkId], db, normalizedUrl);
+    return removeMediaForBookmarksInTx([bookmarkId], db, normalizedUrl, options);
   });
 }
 

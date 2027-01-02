@@ -427,6 +427,9 @@ export function SettingsCenter({
 
   const [confirmClearSnapshots, setConfirmClearSnapshots] = useState(false);
   const [confirmClearMedia, setConfirmClearMedia] = useState(false);
+  const [clearMediaAlsoRemote, setClearMediaAlsoRemote] = useState(false);
+  const [pruningRemoteMedia, setPruningRemoteMedia] = useState(false);
+  const [clearingMediaBusy, setClearingMediaBusy] = useState(false);
   const [mediaGovExpanded, setMediaGovExpanded] = useState(false);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const topMediaConsumers = useLiveQuery(
@@ -3875,65 +3878,166 @@ export function SettingsCenter({
                             </div>
                           )}
 
-                          <div className="flex flex-wrap items-center gap-2 pt-1">
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              data-testid="settings-media-gc-btn"
-                              onClick={async () => {
-                                const res = await gcOrphanMediaAssets();
-                                flash(
-                                  res.removedAssets > 0 || res.removedMappings > 0
-                                    ? `已清理 ${res.removedMappings} 条孤儿索引与 ${res.removedAssets} 份孤儿资产（释放 ${formatBytes(res.freedBytes)}）`
-                                    : '未发现孤儿图片缓存，存储健康',
-                                );
-                              }}
-                            >
-                              清理孤儿缓存（GC）
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              data-testid="settings-clear-media-btn"
-                              disabled={stats.mediaAssetCount === 0}
-                              onClick={() => setConfirmClearMedia(true)}
-                            >
-                              清空全部离线图片
-                            </Button>
+                          <div className="space-y-1.5 pt-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                data-testid="settings-media-gc-btn"
+                                title="仅清理异常中断遗留的无主图片缓存，正常删帖会自动清理"
+                                onClick={async () => {
+                                  const res = await gcOrphanMediaAssets();
+                                  flash(
+                                    res.removedAssets > 0 || res.removedMappings > 0
+                                      ? `已清理 ${res.removedMappings} 条无主索引与 ${res.removedAssets} 份残留资产（释放 ${formatBytes(res.freedBytes)}）`
+                                      : '未发现残留图片缓存，存储健康',
+                                  );
+                                }}
+                              >
+                                扫描清理本地残留
+                              </Button>
+
+                              {syncDraft.provider === 'webdav' &&
+                                syncDraft.webdavUrl.trim().length > 0 && (
+                                  <Button
+                                    variant="outline"
+                                    size="xs"
+                                    data-testid="settings-media-prune-remote-btn"
+                                    disabled={pruningRemoteMedia}
+                                    onClick={async () => {
+                                      setPruningRemoteMedia(true);
+                                      try {
+                                        const res = await sendMessage(
+                                          'pruneRemoteUnreferencedMedia',
+                                        );
+                                        if (res.unsupported) {
+                                          flash(
+                                            res.error ||
+                                              '当前 WebDAV 服务不支持目录列举（PROPFIND），请手动到网盘清理 /dokeep/media 目录',
+                                          );
+                                        } else if (res.ok) {
+                                          flash(
+                                            res.deleted > 0
+                                              ? `已清理 ${res.deleted} 个云端未引用图片文件`
+                                              : '云端 /dokeep/media 无未引用冗余文件',
+                                          );
+                                        } else {
+                                          flash(res.error || '清理云端未引用图片失败');
+                                        }
+                                      } catch (err) {
+                                        flash(
+                                          err instanceof Error
+                                            ? err.message
+                                            : '清理云端未引用图片失败',
+                                        );
+                                      } finally {
+                                        setPruningRemoteMedia(false);
+                                      }
+                                    }}
+                                  >
+                                    {pruningRemoteMedia ? (
+                                      <RefreshCw className="h-3 w-3 animate-spin" />
+                                    ) : null}
+                                    {pruningRemoteMedia ? '扫描中…' : '清理云端未引用图片'}
+                                  </Button>
+                                )}
+
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                data-testid="settings-clear-media-btn"
+                                disabled={stats.mediaAssetCount === 0}
+                                onClick={() => {
+                                  setClearMediaAlsoRemote(false);
+                                  setConfirmClearMedia(true);
+                                }}
+                              >
+                                清空全部离线图片
+                              </Button>
+                            </div>
+                            <p className="text-[11px] text-[var(--text-muted)]">
+                              仅清理异常中断遗留的无主图片缓存，正常删帖会自动清理。
+                            </p>
                           </div>
 
                           {confirmClearMedia && (
                             <div
                               data-testid="confirm-clear-media-bar"
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+                              className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
                             >
-                              <span>
-                                确认清空全部 <strong>{stats.mediaAssetCount}</strong> 张离线图片（
-                                {formatBytes(stats.mediaTotalBytes)}）？全部收藏与文字快照均会完整保留。
-                              </span>
-                              <div className="flex items-center gap-2">
-                                <Button
-                                  variant="outline"
-                                  size="xs"
-                                  onClick={() => setConfirmClearMedia(false)}
-                                >
-                                  取消
-                                </Button>
-                                <Button
-                                  variant="danger"
-                                  size="xs"
-                                  data-testid="confirm-clear-media-btn"
-                                  onClick={async () => {
-                                    const res = await clearAllArchivedMedia();
-                                    setConfirmClearMedia(false);
-                                    flash(
-                                      `已清空 ${res.freedAssets} 张离线图片（释放 ${formatBytes(res.freedBytes)}），保留全部收藏与文字快照`,
-                                    );
-                                  }}
-                                >
-                                  确认清空
-                                </Button>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  确认清空全部 <strong>{stats.mediaAssetCount}</strong> 张离线图片（
+                                  {formatBytes(stats.mediaTotalBytes)}）？全部收藏与文字快照均会完整保留。
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <Button
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={clearingMediaBusy}
+                                    onClick={() => {
+                                      setConfirmClearMedia(false);
+                                      setClearMediaAlsoRemote(false);
+                                    }}
+                                  >
+                                    取消
+                                  </Button>
+                                  <Button
+                                    variant="danger"
+                                    size="xs"
+                                    data-testid="confirm-clear-media-btn"
+                                    disabled={clearingMediaBusy}
+                                    onClick={async () => {
+                                      setClearingMediaBusy(true);
+                                      try {
+                                        const alsoRemote =
+                                          clearMediaAlsoRemote &&
+                                          syncDraft.provider === 'webdav' &&
+                                          syncDraft.webdavUrl.trim().length > 0;
+                                        if (alsoRemote) {
+                                          const res = await sendMessage('clearAllMediaAssets', {
+                                            alsoClearRemote: true,
+                                          });
+                                          const remoteMsg =
+                                            res.remoteFailed && res.remoteFailed > 0
+                                              ? `，云端删除 ${res.remoteDeleted ?? 0} 个、失败 ${res.remoteFailed} 个`
+                                              : `，并同步清空云端 ${res.remoteDeleted ?? 0} 个图片文件`;
+                                          flash(
+                                            `已清空本地 ${res.freedAssets} 张离线图片（释放 ${formatBytes(res.freedBytes)}）${remoteMsg}`,
+                                          );
+                                        } else {
+                                          const res = await clearAllArchivedMedia();
+                                          flash(
+                                            `已清空 ${res.freedAssets} 张离线图片（释放 ${formatBytes(res.freedBytes)}），保留全部收藏与文字快照`,
+                                          );
+                                        }
+                                        setConfirmClearMedia(false);
+                                        setClearMediaAlsoRemote(false);
+                                      } finally {
+                                        setClearingMediaBusy(false);
+                                      }
+                                    }}
+                                  >
+                                    {clearingMediaBusy ? '清空中…' : '确认清空'}
+                                  </Button>
+                                </div>
                               </div>
+
+                              {syncDraft.provider === 'webdav' &&
+                                syncDraft.webdavUrl.trim().length > 0 && (
+                                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--text-primary)]">
+                                    <input
+                                      type="checkbox"
+                                      data-testid="confirm-clear-media-remote-checkbox"
+                                      checked={clearMediaAlsoRemote}
+                                      onChange={(e) => setClearMediaAlsoRemote(e.target.checked)}
+                                      className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
+                                    />
+                                    <span>
+                                      同时清空 WebDAV 云端已同步图片（删除 /dokeep/media 与清单，防止下次同步拉回）
+                                    </span>
+                                  </label>
+                                )}
                             </div>
                           )}
                         </div>

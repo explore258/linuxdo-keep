@@ -698,7 +698,7 @@ export async function deleteBookmark(
       const wasNative = existing?.source === 'native-import' || existing?.source === 'native-sync';
       if (wasNative) await db.nativeIgnored.put({ id: bookmarkId });
       await recordBookmarkTombstonesInTx(db, [bookmarkId], now);
-      await removeMediaForBookmarksInTx([bookmarkId], db);
+      await removeMediaForBookmarksInTx([bookmarkId], db, undefined, { hardDelete: true });
       await db.bookmarks.delete(bookmarkId);
       await db.snapshots.delete(bookmarkId);
       await db.snapshotHistory.delete(bookmarkId);
@@ -792,7 +792,7 @@ export async function permanentlyDeleteBookmarksBatch(
       const freedSnapshotBytes = records.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
       await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
       await recordBookmarkTombstonesInTx(db, ids, now);
-      await removeMediaForBookmarksInTx(ids, db);
+      await removeMediaForBookmarksInTx(ids, db, undefined, { hardDelete: true });
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
       await db.snapshotHistory.bulkDelete(ids);
@@ -1068,7 +1068,7 @@ export async function emptyTrash(db: VaultDatabase = vaultDb): Promise<TrashPurg
       const freedSnapshotBytes = trashed.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
       await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
       await recordBookmarkTombstonesInTx(db, ids, now);
-      await removeMediaForBookmarksInTx(ids, db);
+      await removeMediaForBookmarksInTx(ids, db, undefined, { hardDelete: true });
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
       await db.snapshotHistory.bulkDelete(ids);
@@ -1118,7 +1118,7 @@ export async function purgeExpiredTrash(
       const freedSnapshotBytes = expired.reduce((sum, b) => sum + b.snapshotSizeBytes, 0);
       await db.nativeIgnored.bulkPut(deletedNativeIds.map((id) => ({ id })));
       await recordBookmarkTombstonesInTx(db, ids, now);
-      await removeMediaForBookmarksInTx(ids, db);
+      await removeMediaForBookmarksInTx(ids, db, undefined, { hardDelete: true });
       await db.bookmarks.bulkDelete(ids);
       await db.snapshots.bulkDelete(ids);
       await db.snapshotHistory.bulkDelete(ids);
