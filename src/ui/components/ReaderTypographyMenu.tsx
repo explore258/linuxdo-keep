@@ -1,5 +1,6 @@
 import { RotateCcw, X } from 'lucide-react';
 import type { RefObject } from 'react';
+import { getThemeDisplayName } from '@/core/settings/store';
 import {
   DEFAULT_READER_PREFS,
   READER_LONG_PARAGRAPH_MIN,
@@ -111,11 +112,17 @@ export const READER_WIDTH_OPTIONS: Array<{ value: ReaderWidth; label: string }> 
 
 export const READER_THEME_OPTIONS: Array<{ value: ReaderTheme; label: string; swatch: string }> = [
   { value: 'follow', label: '跟随', swatch: 'bg-gradient-to-br from-[#1c1e20] to-[#fafaf9]' },
+  { value: 'light', label: '浅色', swatch: 'bg-[#fafaf9]' },
+  { value: 'paper', label: '暖纸', swatch: 'bg-[#f1ead9]' },
+  { value: 'sage', label: '青瓷', swatch: 'bg-[#edf4ef]' },
+  { value: 'mist', label: '晨雾', swatch: 'bg-[#eef3f9]' },
   { value: 'charcoal', label: '炭灰', swatch: 'bg-[#1c1e20]' },
   { value: 'classic-dark', label: '经典', swatch: 'bg-[#141b24]' },
   { value: 'warm-night', label: '暖夜', swatch: 'bg-[#292621]' },
-  { value: 'paper', label: '暖纸', swatch: 'bg-[#f1ead9]' },
-  { value: 'light', label: '浅色', swatch: 'bg-[#fafaf9]' },
+  { value: 'forest', label: '墨松', swatch: 'bg-[#1a2420]' },
+  { value: 'oled', label: '墨砚', swatch: 'bg-[#0b0d0f]' },
+  { value: 'nord', label: '极夜', swatch: 'bg-[#2b313e]' },
+  { value: 'dusk', label: '暮紫', swatch: 'bg-[#242133]' },
 ];
 
 const FONT_OPTIONS = READER_FONT_OPTIONS;
@@ -324,8 +331,8 @@ export function ReaderTypographyMenu({
               data-testid="reader-theme-follow-hint"
               className="mb-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1 text-[11px] text-[var(--text-secondary)]"
             >
-              当前沿用旧版「跟随应用」模式（当前生效：
-              {effectiveTheme === 'light' ? '浅色' : '炭灰'}），点击下方任一主题可固定。
+              当前沿用「跟随应用」模式（当前生效：
+              {getThemeDisplayName(effectiveTheme ?? 'charcoal')}），点击下方任一主题可固定。
             </div>
           )}
           <div className="grid grid-cols-4 gap-1 rounded-lg bg-[var(--bg-control)] p-1">

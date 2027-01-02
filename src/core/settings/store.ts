@@ -20,8 +20,16 @@ import {
 
 const SETTINGS_KEY = 'dokeep_settings_v1';
 
-const VALID_DAY_THEMES: readonly DayAppTheme[] = ['light', 'paper'];
-const VALID_NIGHT_THEMES: readonly NightAppTheme[] = ['charcoal', 'classic-dark', 'warm-night'];
+const VALID_DAY_THEMES: readonly DayAppTheme[] = ['light', 'paper', 'sage', 'mist'];
+const VALID_NIGHT_THEMES: readonly NightAppTheme[] = [
+  'charcoal',
+  'classic-dark',
+  'warm-night',
+  'forest',
+  'oled',
+  'nord',
+  'dusk',
+];
 const VALID_APP_THEMES: readonly AppTheme[] = [
   'system',
   ...VALID_DAY_THEMES,
@@ -32,14 +40,7 @@ const VALID_FONT_SIZES: readonly ReaderFontSize[] = [15, 17, 19, 21];
 const VALID_LINE_HEIGHTS: readonly ReaderLineHeight[] = [1.5, 1.65, 1.78, 2];
 const VALID_PARA_GAPS: readonly ReaderParagraphGap[] = [6, 12, 15, 19];
 const VALID_WIDTHS: readonly ReaderWidth[] = [580, 720, 820, 860, 'full'];
-const VALID_THEMES: readonly ReaderTheme[] = [
-  'follow',
-  'charcoal',
-  'classic-dark',
-  'warm-night',
-  'paper',
-  'light',
-];
+const VALID_THEMES: readonly ReaderTheme[] = ['follow', ...VALID_NIGHT_THEMES, ...VALID_DAY_THEMES];
 
 /** 规范化全局插件主题：旧版明确 'dark' 保留为 v1.5.0 经典深色，避免升级突变用户外观 */
 export function normalizeAppTheme(raw: unknown): AppTheme {
@@ -72,16 +73,28 @@ export function getThemeDisplayName(theme: ResolvedAppTheme): string {
       return '浅色';
     case 'paper':
       return '暖纸';
+    case 'sage':
+      return '青瓷护眼';
+    case 'mist':
+      return '晨雾浅蓝';
     case 'classic-dark':
       return '经典深色';
     case 'warm-night':
       return '暖夜';
+    case 'forest':
+      return '墨松暗绿';
+    case 'oled':
+      return '墨砚深黑';
+    case 'nord':
+      return '极夜冰蓝';
+    case 'dusk':
+      return '暮紫夜色';
     default:
       return '炭灰';
   }
 }
 
-/** 将全局主题解析为实际生效的 5 套色板之一（支持日/夜自选预设） */
+/** 将全局主题解析为实际生效的色板之一（支持日/夜自选预设） */
 export function resolveEffectiveAppTheme(
   appTheme: AppTheme | 'dark',
   systemPrefersDark: boolean,
@@ -95,8 +108,16 @@ export function resolveEffectiveAppTheme(
   return normalized;
 }
 
+export function isDayAppTheme(theme: AppTheme | 'dark'): theme is DayAppTheme {
+  return VALID_DAY_THEMES.includes(theme as DayAppTheme);
+}
+
+export function isNightAppTheme(theme: AppTheme | 'dark'): theme is NightAppTheme {
+  return VALID_NIGHT_THEMES.includes(theme as NightAppTheme);
+}
+
 export function isAppThemeDark(theme: ResolvedAppTheme): boolean {
-  return theme === 'charcoal' || theme === 'classic-dark' || theme === 'warm-night';
+  return VALID_NIGHT_THEMES.includes(theme as NightAppTheme);
 }
 
 /** 计算日/夜两档快捷切换的目标主题与可读提示 */
@@ -146,8 +167,20 @@ export function getReaderThemeClass(theme: ResolvedReaderTheme): string {
       return 'dokeep-reader-theme-paper';
     case 'light':
       return 'dokeep-reader-theme-light';
+    case 'sage':
+      return 'dokeep-reader-theme-sage';
+    case 'mist':
+      return 'dokeep-reader-theme-mist';
     case 'warm-night':
       return 'dokeep-reader-theme-warm-night';
+    case 'forest':
+      return 'dokeep-reader-theme-forest';
+    case 'oled':
+      return 'dokeep-reader-theme-oled';
+    case 'nord':
+      return 'dokeep-reader-theme-nord';
+    case 'dusk':
+      return 'dokeep-reader-theme-dusk';
     default:
       return 'dokeep-reader-theme-charcoal';
   }
@@ -210,15 +243,13 @@ export function mergeSettings(partial?: Partial<AppSettings> | null): AppSetting
   // 若旧配置是固定主题且尚未显式保存对应档位预设，自动迁移到对应档以保留用户当前色板
   const dayTheme: DayAppTheme = VALID_DAY_THEMES.includes(rawDay as DayAppTheme)
     ? (rawDay as DayAppTheme)
-    : normalizedTheme === 'paper' || normalizedTheme === 'light'
-      ? normalizedTheme
+    : VALID_DAY_THEMES.includes(normalizedTheme as DayAppTheme)
+      ? (normalizedTheme as DayAppTheme)
       : DEFAULT_SETTINGS.dayTheme;
   const nightTheme: NightAppTheme = VALID_NIGHT_THEMES.includes(rawNight as NightAppTheme)
     ? (rawNight as NightAppTheme)
-    : normalizedTheme === 'classic-dark' ||
-        normalizedTheme === 'warm-night' ||
-        normalizedTheme === 'charcoal'
-      ? normalizedTheme
+    : VALID_NIGHT_THEMES.includes(normalizedTheme as NightAppTheme)
+      ? (normalizedTheme as NightAppTheme)
       : DEFAULT_SETTINGS.nightTheme;
   return {
     ...DEFAULT_SETTINGS,

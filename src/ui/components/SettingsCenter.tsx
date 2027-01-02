@@ -58,6 +58,10 @@ import {
 import { sendMessage } from '@/core/messaging/protocol';
 import {
   appendIgnoredNativeBookmarkIds,
+  getReaderThemeClass,
+  getThemeDisplayName,
+  isDayAppTheme,
+  isNightAppTheme,
   patchSettings,
   resolveEffectiveReaderTheme,
   type SettingsPatch,
@@ -1215,8 +1219,8 @@ export function SettingsCenter({
     { key: 'general', label: '通用设置', icon: SlidersHorizontal },
     { key: 'reading', label: '阅读与收藏', icon: BookOpenText },
     { key: 'llm', label: 'AI 助手', icon: Sparkles, dirty: isLlmDirty },
-    { key: 'rules', label: '自动整理规则', icon: Filter },
     { key: 'import', label: '原站同步', icon: Activity },
+    { key: 'rules', label: '自动整理规则', icon: Filter },
     {
       key: 'sync',
       label: '数据与备份',
@@ -1275,14 +1279,10 @@ export function SettingsCenter({
     settings.reader.autoShowOutline === DEFAULT_READER_PREFS.autoShowOutline &&
     settings.reader.rememberReadingPosition === DEFAULT_READER_PREFS.rememberReadingPosition;
 
-  const readerPreviewSurfaceClass =
-    effectiveReaderTheme === 'paper'
-      ? 'bg-[#f1ead9] text-[#473f32] border-[#d4c8ae]'
-      : effectiveReaderTheme === 'light'
-        ? 'bg-[#fafaf9] text-[#383c3d] border-[#d8dddc]'
-        : effectiveReaderTheme === 'warm-night'
-          ? 'bg-[#292621] text-[#e1dbcc] border-[#484237]'
-          : 'bg-[#1c1e20] text-[#dbdddb] border-[#3c3e3e]';
+  const readerPreviewSurfaceClass = cn(
+    getReaderThemeClass(effectiveReaderTheme),
+    'bg-[var(--bg-surface)] text-[var(--text-body)] border-[var(--border-subtle)]',
+  );
 
   const renderNavButton = (tab: {
     key: SettingsTabKey;
@@ -1624,12 +1624,8 @@ export function SettingsCenter({
                               },
                             ] as const
                           ).map((opt) => {
-                            const isDayMode =
-                              settings.theme === 'light' || settings.theme === 'paper';
-                            const isNightMode =
-                              settings.theme === 'charcoal' ||
-                              settings.theme === 'classic-dark' ||
-                              settings.theme === 'warm-night';
+                            const isDayMode = isDayAppTheme(settings.theme);
+                            const isNightMode = isNightAppTheme(settings.theme);
                             const active =
                               opt.value === 'system'
                                 ? settings.theme === 'system'
@@ -1691,11 +1687,22 @@ export function SettingsCenter({
                                 desc: '柔和纸张米色长文界面',
                                 swatch: 'bg-[#f1ead9] ring-[#735121]/40',
                               },
+                              {
+                                value: 'sage',
+                                label: '青瓷护眼',
+                                desc: '淡鼠尾草青灰与深松绿',
+                                swatch: 'bg-[#edf4ef] ring-[#1d6b50]/45',
+                              },
+                              {
+                                value: 'mist',
+                                label: '晨雾浅蓝',
+                                desc: '克制冷雾灰蓝与靛蓝',
+                                swatch: 'bg-[#eef3f9] ring-[#2b5ba8]/45',
+                              },
                             ] as const
                           ).map((opt) => {
                             const active = settings.dayTheme === opt.value;
-                            const isCurrentlyDay =
-                              settings.theme === 'light' || settings.theme === 'paper';
+                            const isCurrentlyDay = isDayAppTheme(settings.theme);
                             return (
                               <button
                                 key={opt.value}
@@ -1740,7 +1747,7 @@ export function SettingsCenter({
                         </div>
                         <fieldset
                           aria-label="夜间主题"
-                          className="grid grid-cols-1 gap-2 border-0 p-0 sm:grid-cols-3"
+                          className="grid grid-cols-1 gap-2 border-0 p-0 sm:grid-cols-2 lg:grid-cols-3"
                         >
                           {(
                             [
@@ -1762,13 +1769,34 @@ export function SettingsCenter({
                                 desc: '偏暖低蓝光夜间阅读',
                                 swatch: 'bg-[#292621] ring-[#ead094]/60',
                               },
+                              {
+                                value: 'forest',
+                                label: '墨松暗绿',
+                                desc: '深松炭绿与柔和薄荷青',
+                                swatch: 'bg-[#1a2420] ring-[#7cd4b7]/55',
+                              },
+                              {
+                                value: 'oled',
+                                label: '墨砚深黑',
+                                desc: '深曜黑低眩光 OLED 层次',
+                                swatch: 'bg-[#0b0d0f] ring-[#6fd4c4]/55',
+                              },
+                              {
+                                value: 'nord',
+                                label: '极夜冰蓝',
+                                desc: '经典 Nordic 冰蓝暗色调',
+                                swatch: 'bg-[#2b313e] ring-[#88c0d0]/55',
+                              },
+                              {
+                                value: 'dusk',
+                                label: '暮紫夜色',
+                                desc: '低饱和暮紫暗灰与柔紫点缀',
+                                swatch: 'bg-[#242133] ring-[#c4a7e7]/55',
+                              },
                             ] as const
                           ).map((opt) => {
                             const active = settings.nightTheme === opt.value;
-                            const isCurrentlyNight =
-                              settings.theme === 'charcoal' ||
-                              settings.theme === 'classic-dark' ||
-                              settings.theme === 'warm-night';
+                            const isCurrentlyNight = isNightAppTheme(settings.theme);
                             return (
                               <button
                                 key={opt.value}
@@ -2088,8 +2116,8 @@ export function SettingsCenter({
                               data-testid="setting-reader-theme-follow-hint"
                               className="mb-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]"
                             >
-                              当前沿用旧版「跟随应用」模式（当前生效：
-                              {effectiveReaderTheme === 'light' ? '浅色' : '炭灰'}
+                              当前沿用「跟随应用」模式（当前生效：
+                              {getThemeDisplayName(effectiveReaderTheme)}
                               ），点击下方任一主题可固定。
                             </div>
                           )}
@@ -2247,7 +2275,7 @@ export function SettingsCenter({
                               llm: { ...llmDraft.llm, providerName: e.target.value },
                             })
                           }
-                          placeholder="OpenAI 兼容接口"
+                          placeholder="DeepSeek"
                         />
                       </label>
 
@@ -2264,7 +2292,7 @@ export function SettingsCenter({
                               llm: { ...llmDraft.llm, model: e.target.value },
                             })
                           }
-                          placeholder="gpt-4o-mini / deepseek-chat / qwen2.5:7b"
+                          placeholder="deepseek-flash / deepseek-chat / qwen2.5:7b"
                         />
                       </label>
 
@@ -2279,7 +2307,7 @@ export function SettingsCenter({
                               llm: { ...llmDraft.llm, baseUrl: e.target.value },
                             })
                           }
-                          placeholder="https://api.openai.com/v1"
+                          placeholder="https://api.deepseek.com"
                         />
                       </label>
 

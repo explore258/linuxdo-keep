@@ -232,7 +232,7 @@ describe('SettingsCenter 七页设置中心（阶段 4）', () => {
     // 取消保留修改并停留在当前页
     await user.click(screen.getByTestId('dirty-guard-cancel-btn'));
     expect(screen.queryByTestId('settings-dirty-guard')).not.toBeInTheDocument();
-    expect(screen.getByTestId('llm-provider-name')).toHaveValue('OpenAI 兼容接口 备用');
+    expect(screen.getByTestId('llm-provider-name')).toHaveValue('DeepSeek 备用');
 
     // 放弃修改后允许切页且不落库
     await user.click(screen.getByTestId('tab-general'));
@@ -397,6 +397,43 @@ describe('SettingsCenter 七页设置中心（阶段 4）', () => {
     await user.type(userInput, 'bob');
     await waitFor(() => {
       expect(screen.queryByTestId('native-cleanup-confirmation')).not.toBeInTheDocument();
+    });
+  });
+
+  it('设置导航中「原站同步」位于「AI 助手」下方，且支持选择新增 6 套护眼主题', async () => {
+    const user = userEvent.setup();
+    render(<SettingsCenter mode="page" initialTab="general" />);
+
+    const navOrder = [
+      'tab-general',
+      'tab-reading',
+      'tab-llm',
+      'tab-import',
+      'tab-rules',
+      'tab-sync',
+      'tab-help',
+    ];
+    const navButtons = navOrder.map((id) => screen.getByTestId(id));
+    for (let i = 0; i < navButtons.length - 1; i++) {
+      expect(
+        navButtons[i]!.compareDocumentPosition(navButtons[i + 1]!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+
+    await user.click(screen.getByTestId('setting-day-theme-sage'));
+    await waitFor(() => {
+      expect(mockState.patchSettings).toHaveBeenCalledWith({ dayTheme: 'sage' });
+    });
+
+    await user.click(screen.getByTestId('setting-night-theme-nord'));
+    await waitFor(() => {
+      expect(mockState.patchSettings).toHaveBeenCalledWith({ nightTheme: 'nord', theme: 'nord' });
+    });
+
+    await user.click(screen.getByTestId('setting-night-theme-dusk'));
+    await waitFor(() => {
+      expect(mockState.patchSettings).toHaveBeenCalledWith({ nightTheme: 'dusk', theme: 'dusk' });
     });
   });
 });

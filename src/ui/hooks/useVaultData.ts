@@ -29,8 +29,14 @@ const THEME_BG_MAP: Record<ResolvedAppTheme, string> = {
   charcoal: '#1c1e20',
   'classic-dark': '#10161e',
   'warm-night': '#221f1a',
+  forest: '#141d1a',
+  oled: '#0b0d0f',
+  nord: '#2b313e',
+  dusk: '#1d1b29',
   paper: '#e9dfca',
   light: '#f8fafc',
+  sage: '#edf4ef',
+  mist: '#eef3f9',
 };
 
 function readSyncThemeCache(): AppSettings['theme'] | null {

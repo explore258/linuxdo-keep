@@ -651,4 +651,78 @@ test.describe('Stage 4 七页设置中心 E2E 与脱敏截图验收', () => {
       fullPage: false,
     });
   });
+
+  test('新增 6 套护眼主题零闪烁持久、DeepSeek 默认模型、原站同步顺序与手动检查更新', async ({
+    context,
+    extensionId,
+  }) => {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.goto(`chrome-extension://${extensionId}/options.html#llm`);
+
+    // 1. 默认模型为 DeepSeek / deepseek-flash
+    await expect(page.getByTestId('llm-provider-name')).toHaveValue('DeepSeek');
+    await expect(page.getByTestId('llm-base-url')).toHaveValue('https://api.deepseek.com');
+    await expect(page.getByTestId('llm-model')).toHaveValue('deepseek-flash');
+
+    // 2. 原站同步紧跟在 AI 助手下方
+    const tabIds = await page
+      .locator('aside button[data-testid^="tab-"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
+    const llmIdx = tabIds.indexOf('tab-llm');
+    const importIdx = tabIds.indexOf('tab-import');
+    const rulesIdx = tabIds.indexOf('tab-rules');
+    expect(llmIdx).toBeGreaterThanOrEqual(0);
+    expect(importIdx).toBe(llmIdx + 1);
+    expect(rulesIdx).toBeGreaterThan(importIdx);
+
+    // 3. 切换新增主题（极夜冰蓝 nord、暮紫夜色 dusk、青瓷护眼 sage）并验证刷新首帧持久化
+    await page.getByTestId('tab-general').click();
+    await page.getByTestId('setting-night-theme-nord').click();
+    await expect(page.locator('html')).toHaveAttribute('data-app-theme', 'nord');
+    await expect(page.locator('html')).toHaveClass(/dark/);
+
+    await page.getByTestId('setting-night-theme-dusk').click();
+    await expect(page.locator('html')).toHaveAttribute('data-app-theme', 'dusk');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator('html')).toHaveAttribute('data-app-theme', 'dusk');
+
+    await page.getByTestId('tab-general').click();
+    await page.getByTestId('setting-theme-mode-day').click();
+    await page.getByTestId('setting-day-theme-sage').click();
+    await expect(page.locator('html')).toHaveAttribute('data-app-theme', 'sage');
+    await expect(page.locator('html')).not.toHaveClass(/dark/);
+
+    // 4. 帮助与关于：版本卡置顶且手动点击「检查更新」展示新版下载入口
+    await page.route(
+      'https://api.github.com/repos/explore258/linuxdo-keep/releases/latest',
+      (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            tag_name: 'v9.9.0',
+            html_url: 'https://github.com/explore258/linuxdo-keep/releases/tag/v9.9.0',
+            body: '- 新增自定义测试版本说明',
+            assets: [
+              {
+                name: 'linuxdo-keep-9.9.0-chrome.zip',
+                browser_download_url:
+                  'https://github.com/explore258/linuxdo-keep/releases/download/v9.9.0/linuxdo-keep-9.9.0-chrome.zip',
+              },
+            ],
+          }),
+        }),
+    );
+
+    await page.getByTestId('tab-help').click();
+    const firstCard = page.getByTestId('help-center-panel').locator(':scope > section').first();
+    await expect(firstCard).toHaveAttribute('data-testid', 'help-version-card');
+    await page.getByTestId('help-check-update-btn').click();
+    await expect(page.getByTestId('help-update-status')).toContainText('发现新版本 v9.9.0');
+    await expect(page.getByTestId('help-update-download-primary')).toHaveAttribute(
+      'href',
+      'https://github.com/explore258/linuxdo-keep/releases/download/v9.9.0/linuxdo-keep-9.9.0-chrome.zip',
+    );
+  });
 });

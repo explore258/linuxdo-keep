@@ -1,18 +1,30 @@
 import {
   Activity,
+  AlertCircle,
   BookOpen,
   BookOpenText,
+  CheckCircle2,
   Cloud,
+  Download,
   ExternalLink,
   Filter,
   FolderCog,
   HelpCircle,
   Keyboard,
+  Loader2,
+  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { useState } from 'react';
+import {
+  checkLatestGithubRelease,
+  DOKEEP_RELEASES_PAGE_URL,
+  detectBrowserFlavor,
+  type UpdateCheckResult,
+} from '@/core/update/check-release';
 import { Badge, Button } from '@/ui/components/ui/primitives';
 
 export type HelpJumpTarget =
@@ -21,6 +33,8 @@ export type HelpJumpTarget =
 export interface HelpCenterPanelProps {
   appVersion: string;
   onJumpTab?: (tab: HelpJumpTarget) => void;
+  /** 可选注入，便于测试自定义检查更新行为 */
+  onCheckUpdate?: (currentVersion: string) => Promise<UpdateCheckResult>;
 }
 
 const SHORTCUT_GROUPS = [
@@ -56,18 +70,18 @@ const SHORTCUT_GROUPS = [
 const FEATURE_CARDS = [
   {
     icon: BookOpen,
-    title: '离线快照、Aa 排版与分级大纲',
-    desc: 'gzip 压缩正文存入本地冷表，原帖 404 后仍可离线精读；阅读栏提供 Aa 排版（字体/字号/行距/段距/版宽/暖纸主题）与多级目录大纲，并持久化到「阅读与收藏」。',
+    title: '离线快照、Aa 排版与多套护眼主题',
+    desc: 'gzip 压缩正文存入本地冷表，原帖 404 后仍可离线精读；阅读栏提供 Aa 排版（字体/字号/行距/段距/智能首行缩进/版宽/多套日夜主题）与分级目录大纲，并持久化到「阅读与收藏」。',
   },
   {
     icon: Sparkles,
-    title: '三栏 AI 审核工作台与批改保护',
-    desc: '左栏「AI 待审核」直达免弹窗三栏对照视图，支持逐字段改后采纳、仅采纳已有分类、目录去重预告、并发校验与未提交草稿保护；原有表格审核入口继续保留。',
+    title: '三栏 AI 审核工作台与批次撤销',
+    desc: '左栏「AI 待审核」直达免弹窗三栏对照视图，支持逐字段改后采纳、仅采纳已有分类、目录去重预告、并发校验与批次撤销（保留后续手工编辑与跨端变更）。',
   },
   {
     icon: ShieldCheck,
-    title: '隐私板块脱敏与前置规则',
-    desc: '命中深海 / 搞七捻三 / 内板等隐私板块时，严格按仅发标题、完全跳过或仅走本机 Ollama 策略执行，绝不回退上传敏感正文；所有导出与云同步强制剔除密钥。',
+    title: '隐私板块脱敏与可视化冲突恢复',
+    desc: '命中深海 / 搞七捻三 / 内板等隐私板块时，严格按仅发标题、完全跳过或仅走本机 Ollama 策略执行；导出与云同步强制剔除密钥，多端合并冲突支持双栏可视化对比恢复。',
   },
   {
     icon: Trash2,
@@ -78,16 +92,16 @@ const FEATURE_CARDS = [
 
 const RELEASE_HIGHLIGHTS = [
   {
-    tag: '界面重构',
-    text: '全新深浅外观、清晰分组的设置中心，支持未保存提醒与失败重试。',
-  },
-  {
-    tag: '精读体验',
-    text: '阅读区独立暖纸/浅色/夜间主题、Aa 排版调节、分级目录大纲、专注模式与位置记忆。',
+    tag: '精读排版',
+    text: '多套日夜护眼主题、阅读区独立色板、Aa 排版与智能首行缩进、分级目录大纲、专注模式与单楼层更新。',
   },
   {
     tag: 'AI 审核',
-    text: '三栏审核工作台支持当前与建议对照、改后采纳及未提交修改保护；审核本身不额外调用模型。',
+    text: '三栏审核对照工作台、改后采纳与草稿保护，支持批量采纳/忽略精准撤销并保留后续手工与跨端编辑。',
+  },
+  {
+    tag: '同步安全',
+    text: '原站书签三步迁移与顺风车增量同步、可选完整保存后清理原站书签、多端备份可视化冲突恢复。',
   },
 ];
 
@@ -103,16 +117,16 @@ const SETTINGS_GUIDE_ROWS = [
     desc: '快照抓取、显图/无图模式、自动已读与 Aa 排版',
   },
   { key: 'llm' as const, label: 'AI 助手', desc: '接口参数、连通测试、标签策略与隐私板块防线' },
+  { key: 'import' as const, label: '原站同步', desc: '三步历史书签导入、正文补抓、增量同步与巡检' },
   {
     key: 'rules' as const,
     label: '自动整理规则',
     desc: '零 Token 本地预分类规则、启用顺序与隐私关系',
   },
-  { key: 'import' as const, label: '原站同步', desc: '三步历史书签导入、正文补抓、增量同步与巡检' },
   {
     key: 'sync' as const,
     label: '数据与备份',
-    desc: '冷热空间统计、回收站、WebDAV/Gist 与脱敏导出',
+    desc: '冷热空间统计、回收站、WebDAV/Gist、导出与冲突恢复',
   },
 ];
 
@@ -122,8 +136,8 @@ const FAQ_ITEMS = [
     a: '为避免静默发送无效请求，远程大模型端点需在「AI 助手」填写 API Key 后才启用自动分类；若使用本机 Ollama（localhost / 127.0.0.1），API Key 可留空。',
   },
   {
-    q: '阅读区「暖纸主题」和全局「深浅主题」有什么区别？',
-    a: '「通用设置」里的应用主题控制整个界面的深浅外观；「阅读与收藏」或工具栏 Aa 面板里的阅读主题（跟随/夜间/暖纸/浅色）仅作用于正文阅读区，互不覆盖。',
+    q: '阅读区独立主题和全局「日夜主题」有什么区别？',
+    a: '「通用设置」里的白天/夜间主题控制整个界面的外观；「阅读与收藏」或工具栏 Aa 面板里的阅读主题（跟随或指定色板）仅作用于正文阅读区，互不覆盖。',
   },
   {
     q: '「显图模式」和「无图极速模式」如何对应？',
@@ -143,10 +157,234 @@ const FAQ_ITEMS = [
   },
 ];
 
-export function HelpCenterPanel({ appVersion, onJumpTab }: HelpCenterPanelProps) {
+export function HelpCenterPanel({ appVersion, onJumpTab, onCheckUpdate }: HelpCenterPanelProps) {
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const browserFlavor = detectBrowserFlavor();
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const checker = onCheckUpdate ?? ((ver: string) => checkLatestGithubRelease(ver));
+      const res = await checker(appVersion);
+      setUpdateResult(res);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const primaryZipUrl =
+    browserFlavor === 'firefox'
+      ? (updateResult?.firefoxZipUrl ?? updateResult?.chromeZipUrl)
+      : (updateResult?.chromeZipUrl ?? updateResult?.firefoxZipUrl);
+  const primaryZipLabel =
+    browserFlavor === 'firefox' && updateResult?.firefoxZipUrl
+      ? '下载 Firefox 更新包 (.zip)'
+      : '下载 Chrome / Edge 更新包 (.zip)';
+  const secondaryZipUrl =
+    browserFlavor === 'firefox'
+      ? updateResult?.firefoxZipUrl
+        ? updateResult?.chromeZipUrl
+        : undefined
+      : updateResult?.chromeZipUrl
+        ? updateResult?.firefoxZipUrl
+        : undefined;
+  const secondaryZipLabel = browserFlavor === 'firefox' ? 'Chrome / Edge 包' : 'Firefox 包';
+
   return (
     <div data-testid="help-center-panel" className="space-y-4 text-xs">
-      {/* 1. 三步快速上手 */}
+      {/* 1. 版本信息、手动检查更新与开源链接（置顶） */}
+      <section
+        data-testid="help-version-card"
+        className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-[var(--text-primary)]">
+              DoKeep v{appVersion}
+            </span>
+            <Badge tone="teal">本地优先 · 轻量开源</Badge>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+            <Button
+              data-testid="help-check-update-btn"
+              variant="outline"
+              size="xs"
+              disabled={checkingUpdate}
+              onClick={() => void handleCheckUpdate()}
+            >
+              {checkingUpdate ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+              {checkingUpdate ? '检查中…' : updateResult ? '重新检查更新' : '检查更新'}
+            </Button>
+            <a
+              href="https://github.com/explore258/linuxdo-keep"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-medium text-[var(--accent-text)] hover:underline"
+            >
+              GitHub 仓库
+              <ExternalLink className="h-3 w-3" />
+            </a>
+            <a
+              href="https://github.com/explore258/linuxdo-keep/issues"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-medium text-[var(--accent-text)] hover:underline"
+            >
+              反馈建议
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+        </div>
+
+        {/* 手动检查更新结果卡片（按需请求 GitHub Releases API，零后台静默联网） */}
+        {updateResult?.status === 'up-to-date' && (
+          <div
+            data-testid="help-update-status"
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--emerald-soft)] px-3 py-2 text-[11px] text-[var(--emerald-text)]"
+          >
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              当前已是最新版本（v{updateResult.currentVersion}）
+            </span>
+            <a
+              href={updateResult.releaseUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 hover:underline"
+            >
+              查看发布记录
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+        )}
+
+        {updateResult?.status === 'update-available' && (
+          <div
+            data-testid="help-update-status"
+            role="status"
+            className="space-y-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 text-[11px]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--accent-text)]">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                发现新版本 v{updateResult.latestVersion}
+                <span className="font-normal text-[var(--text-muted)]">
+                  （当前 v{updateResult.currentVersion}）
+                </span>
+              </span>
+              <a
+                href={updateResult.releaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline"
+              >
+                查看完整发布页
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+
+            {updateResult.notesLines && updateResult.notesLines.length > 0 && (
+              <ul className="space-y-1 text-[var(--text-secondary)]">
+                {updateResult.notesLines.map((line) => (
+                  <li key={line} className="leading-relaxed">
+                    · {line}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {primaryZipUrl ? (
+                <a
+                  href={primaryZipUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="help-update-download-primary"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent)] px-2.5 text-xs font-medium text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {primaryZipLabel}
+                </a>
+              ) : (
+                <a
+                  href={updateResult.releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="help-update-download-primary"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-control)] bg-[var(--accent)] px-2.5 text-xs font-medium text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  前往 GitHub 下载新版
+                </a>
+              )}
+              {secondaryZipUrl && (
+                <a
+                  href={secondaryZipUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Download className="h-3 w-3" />
+                  {secondaryZipLabel}
+                </a>
+              )}
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+              浏览器安全限制不支持扩展静默改写本地目录：下载后解压覆盖原目录，并在浏览器扩展管理页点刷新即可完成升级，本地收藏与离线快照不会丢失。
+            </p>
+          </div>
+        )}
+
+        {updateResult?.status === 'error' && (
+          <div
+            data-testid="help-update-status"
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--warning-soft)] px-3 py-2 text-[11px] text-[var(--warning-text)]"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              {updateResult.error}
+            </span>
+            <a
+              href={DOKEEP_RELEASES_PAGE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-medium hover:underline"
+            >
+              前往 GitHub Releases
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          {RELEASE_HIGHLIGHTS.map((item) => (
+            <div
+              key={item.tag}
+              className="flex items-start gap-2 text-[11px] leading-relaxed text-[var(--text-secondary)]"
+            >
+              <Badge tone="neutral" className="mt-0.5 shrink-0">
+                {item.tag}
+              </Badge>
+              <span>{item.text}</span>
+            </div>
+          ))}
+        </div>
+        <p className="border-t border-[var(--border-subtle)] pt-2.5 text-[11px] text-[var(--text-muted)]">
+          MIT 开源协议 · 非 Linux.do
+          官方扩展，所有收藏、快照与密钥默认仅保存在本地浏览器，不设远端收集服务；点击「检查更新」时仅向
+          GitHub 公开 Releases 接口查询一次版本号。
+        </p>
+      </section>
+
+      {/* 2. 三步快速上手 */}
       <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -155,7 +393,7 @@ export function HelpCenterPanel({ appVersion, onJumpTab }: HelpCenterPanelProps)
               3 步快速上手 DoKeep
             </h2>
           </div>
-          <Badge tone="teal">本地优先 · 轻量开源</Badge>
+          <Badge tone="neutral">快速指引</Badge>
         </div>
 
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -182,8 +420,8 @@ export function HelpCenterPanel({ appVersion, onJumpTab }: HelpCenterPanelProps)
               03 · AI 审核与多端备份
             </div>
             <p className="mt-1 leading-relaxed text-[var(--text-secondary)]">
-              在「AI 助手」配置 OpenAI 兼容模型或本地 Ollama，建议统一进入三栏「AI 待审核」把关；
-              「数据与备份」支持脱敏导出与 WebDAV / Gist 合并同步。
+              在「AI 助手」配置 DeepSeek、其他 OpenAI 兼容模型或本地 Ollama，建议统一进入三栏「AI
+              待审核」把关；「数据与备份」支持脱敏导出、冲突恢复与 WebDAV / Gist 合并同步。
             </p>
           </div>
         </div>
@@ -218,7 +456,7 @@ export function HelpCenterPanel({ appVersion, onJumpTab }: HelpCenterPanelProps)
         )}
       </section>
 
-      {/* 2. 七页设置导航说明 */}
+      {/* 3. 七页设置导航说明 */}
       <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
         <div className="flex items-center gap-2">
           <Filter className="h-4 w-4 text-[var(--accent-text)]" />
@@ -242,7 +480,7 @@ export function HelpCenterPanel({ appVersion, onJumpTab }: HelpCenterPanelProps)
         </div>
       </section>
 
-      {/* 3. 快捷键速查 */}
+      {/* 4. 快捷键速查 */}
       <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
         <div className="flex items-center gap-2">
           <Keyboard className="h-4 w-4 text-[var(--accent-text)]" />
@@ -275,7 +513,7 @@ export function HelpCenterPanel({ appVersion, onJumpTab }: HelpCenterPanelProps)
         </div>
       </section>
 
-      {/* 4. 核心机制一览 */}
+      {/* 5. 核心机制一览 */}
       <section className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {FEATURE_CARDS.map((card) => {
           const Icon = card.icon;
@@ -294,7 +532,7 @@ export function HelpCenterPanel({ appVersion, onJumpTab }: HelpCenterPanelProps)
         })}
       </section>
 
-      {/* 5. 常见问题 FAQ */}
+      {/* 6. 常见问题 FAQ */}
       <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
         <h2 className="text-sm font-semibold text-[var(--text-primary)]">常见问题 (FAQ)</h2>
         <div className="mt-3 divide-y divide-[var(--border-subtle)]">
@@ -305,55 +543,6 @@ export function HelpCenterPanel({ appVersion, onJumpTab }: HelpCenterPanelProps)
             </div>
           ))}
         </div>
-      </section>
-
-      {/* 6. 当前版本亮点与开源信息 */}
-      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-[var(--text-primary)]">
-              DoKeep v{appVersion}
-            </span>
-            <Badge tone="indigo">v1.5.0 阶段预览（当前包版本 {appVersion}）</Badge>
-          </div>
-          <div className="flex items-center gap-3 text-[11px]">
-            <a
-              href="https://github.com/explore258/linuxdo-keep"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-medium text-[var(--accent-text)] hover:underline"
-            >
-              GitHub 仓库
-              <ExternalLink className="h-3 w-3" />
-            </a>
-            <a
-              href="https://github.com/explore258/linuxdo-keep/issues"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-medium text-[var(--accent-text)] hover:underline"
-            >
-              反馈建议
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          {RELEASE_HIGHLIGHTS.map((item) => (
-            <div
-              key={item.tag}
-              className="flex items-start gap-2 text-[11px] leading-relaxed text-[var(--text-secondary)]"
-            >
-              <Badge tone="neutral" className="mt-0.5 shrink-0">
-                {item.tag}
-              </Badge>
-              <span>{item.text}</span>
-            </div>
-          ))}
-        </div>
-        <p className="border-t border-[var(--border-subtle)] pt-2.5 text-[11px] text-[var(--text-muted)]">
-          MIT 开源协议 · 非 Linux.do
-          官方扩展，所有收藏、快照与密钥默认仅保存在本地浏览器，不设远端收集服务。
-        </p>
       </section>
     </div>
   );

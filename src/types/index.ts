@@ -496,11 +496,12 @@ export type ReaderParagraphGap = 6 | 12 | 15 | 19;
 export type ReaderParagraphIndent = 'off' | 'long' | 'all';
 export const READER_LONG_PARAGRAPH_MIN = 38;
 export type ReaderWidth = 580 | 720 | 820 | 860 | 'full';
-export type DayAppTheme = 'light' | 'paper';
-export type NightAppTheme = 'charcoal' | 'classic-dark' | 'warm-night';
+export type DayAppTheme = 'light' | 'paper' | 'sage' | 'mist';
+export type NightAppTheme =
+  'charcoal' | 'classic-dark' | 'warm-night' | 'forest' | 'oled' | 'nord' | 'dusk';
 export type AppTheme = 'system' | DayAppTheme | NightAppTheme;
 export type ResolvedAppTheme = DayAppTheme | NightAppTheme;
-export type ReaderTheme = 'follow' | 'charcoal' | 'classic-dark' | 'warm-night' | 'paper' | 'light';
+export type ReaderTheme = 'follow' | ResolvedAppTheme;
 export type ResolvedReaderTheme = Exclude<ReaderTheme, 'follow'>;
 
 export interface ReaderPrefs {
@@ -641,10 +642,10 @@ export const DEFAULT_READER_PREFS: ReaderPrefs = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   llm: {
-    providerName: 'OpenAI 兼容接口',
-    baseUrl: 'https://api.openai.com/v1',
+    providerName: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com',
     apiKey: '',
-    model: 'gpt-4o-mini',
+    model: 'deepseek-flash',
     timeoutMs: 45_000,
     maxInputChars: 1400,
     temperature: 0.2,

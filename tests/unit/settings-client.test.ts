@@ -11,7 +11,12 @@ import {
   testLlmConnection,
 } from '@/core/ai/client';
 import {
+  getReaderThemeClass,
   getSettings,
+  getThemeDisplayName,
+  isAppThemeDark,
+  isDayAppTheme,
+  isNightAppTheme,
   mergeSettings,
   patchSettings,
   resolveEffectiveReaderTheme,
@@ -43,7 +48,34 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
 
   it('Settings 读写、增量 patch 与导出脱敏准确', async () => {
     const initial = await getSettings();
+    expect(initial.llm.providerName).toBe('DeepSeek');
+    expect(initial.llm.baseUrl).toBe('https://api.deepseek.com');
+    expect(initial.llm.model).toBe('deepseek-flash');
     expect(initial.llm.model).toBe(DEFAULT_SETTINGS.llm.model);
+
+    // 新增 6 套护眼主题规范化、日夜归类、中文名称与阅读区类名映射
+    for (const day of ['light', 'paper', 'sage', 'mist'] as const) {
+      expect(isDayAppTheme(day)).toBe(true);
+      expect(isAppThemeDark(day)).toBe(false);
+      expect(mergeSettings({ theme: day }).dayTheme).toBe(day);
+      expect(getReaderThemeClass(day)).toBe(`dokeep-reader-theme-${day}`);
+      expect(getThemeDisplayName(day)).toBeTruthy();
+    }
+    for (const night of [
+      'charcoal',
+      'classic-dark',
+      'warm-night',
+      'forest',
+      'oled',
+      'nord',
+      'dusk',
+    ] as const) {
+      expect(isNightAppTheme(night)).toBe(true);
+      expect(isAppThemeDark(night)).toBe(true);
+      expect(mergeSettings({ theme: night }).nightTheme).toBe(night);
+      expect(getReaderThemeClass(night)).toBe(`dokeep-reader-theme-${night}`);
+      expect(getThemeDisplayName(night)).toBeTruthy();
+    }
 
     await saveSettings({
       ...initial,
