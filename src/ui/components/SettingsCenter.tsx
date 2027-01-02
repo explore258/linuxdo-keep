@@ -69,6 +69,7 @@ import {
   mergeBackupPayload,
   type VaultBackupPayload,
 } from '@/core/sync/exporter';
+import { clearReadyNativeCleanupQueue } from '@/core/sync/native-cleanup-state';
 import { nativeKey } from '@/core/sync/native-migration';
 import { nativeWork } from '@/core/sync/native-work';
 import {
@@ -688,10 +689,35 @@ export function SettingsCenter({
   const ignoredCount = new Set([...ignored, ...settings.nativeSync.ignoredBookmarkIds]).size;
   const nativeBusy = importing || backfilling || !!nativeProgress?.running;
   const cleanupGrant = useLiveQuery(() => vaultDb.nativeCleanupGrant.get('current'), []);
+  const cleanupPendingCount =
+    useLiveQuery(
+      () =>
+        cleanupGrant
+          ? vaultDb.nativeCleanupQueue
+              .where('state')
+              .equals('ready')
+              .filter((item) => item.grantId === cleanupGrant.id)
+              .count()
+          : 0,
+      [cleanupGrant?.id],
+    ) ?? 0;
   const [cleanupConfirm, setCleanupConfirm] = useState<{ origin: string; username: string } | null>(
     null,
   );
   const [cleanupSaving, setCleanupSaving] = useState(false);
+  const [cleanupClearing, setCleanupClearing] = useState(false);
+
+  useEffect(() => {
+    if (!cleanupConfirm) return;
+    const normOrigin = importOrigin.trim().replace(/\/+$/, '');
+    const normUser = importUsername.trim().toLowerCase();
+    if (
+      normOrigin !== cleanupConfirm.origin ||
+      normUser !== cleanupConfirm.username.toLowerCase()
+    ) {
+      setCleanupConfirm(null);
+    }
+  }, [cleanupConfirm, importOrigin, importUsername]);
   const pendingScan = !!scan && scan.phase !== 'done';
   const [batchSize, setBatchSize] = useState(10);
   const [scope, setScope] = useState('snapshots');
@@ -959,6 +985,23 @@ export function SettingsCenter({
       flash((err as Error).message || '无法更新原站书签清理设置');
     } finally {
       setCleanupSaving(false);
+    }
+  };
+
+  const handleClearCleanupQueue = async () => {
+    if (!cleanupGrant) return;
+    setCleanupClearing(true);
+    try {
+      const cleared = await clearReadyNativeCleanupQueue(cleanupGrant.id);
+      flash(
+        cleared > 0
+          ? `已清空 ${cleared} 条待核实清理队列，开关与生效起点保持不变`
+          : '当前没有待核实的清理候选',
+      );
+    } catch (err) {
+      flash((err as Error).message || '清空待核实队列失败');
+    } finally {
+      setCleanupClearing(false);
     }
   };
 
@@ -3118,6 +3161,42 @@ export function SettingsCenter({
                           });
                         }}
                       />
+                      {cleanupGrant && (
+                        <div
+                          data-testid="native-cleanup-status"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[11px] text-[var(--text-secondary)]"
+                        >
+                          <div className="space-y-0.5">
+                            <div>
+                              生效起点：{new Date(cleanupGrant.after).toLocaleString('zh-CN')} ·
+                              待核实队列{' '}
+                              <strong
+                                data-testid="native-cleanup-pending-count"
+                                className="text-[var(--text-primary)] tabular-nums"
+                              >
+                                {cleanupPendingCount}
+                              </strong>{' '}
+                              条
+                            </div>
+                            {cleanupPendingCount > 0 && (
+                              <div className="text-[var(--text-muted)]">
+                                清空队列仅移除当前待核实候选，保留开关开启状态与生效起点。
+                              </div>
+                            )}
+                          </div>
+                          {cleanupPendingCount > 0 && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              data-testid="native-cleanup-clear-queue-btn"
+                              disabled={cleanupClearing || cleanupSaving}
+                              onClick={() => void handleClearCleanupQueue()}
+                            >
+                              {cleanupClearing ? '清空中…' : '清空待核实队列'}
+                            </Button>
+                          )}
+                        </div>
+                      )}
                       {cleanupConfirm && (
                         <div
                           data-testid="native-cleanup-confirmation"

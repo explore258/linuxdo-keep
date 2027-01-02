@@ -45,3 +45,14 @@ export async function resetNativeCleanup(
     await db.nativeCleanupQueue.clear();
   });
 }
+
+export async function clearReadyNativeCleanupQueue(
+  grantId: string,
+  db: VaultDatabase = vaultDb,
+): Promise<number> {
+  return db.nativeCleanupQueue
+    .where('state')
+    .equals('ready')
+    .filter((item) => item.grantId === grantId)
+    .delete();
+}

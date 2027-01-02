@@ -14,7 +14,12 @@ const mockState = vi.hoisted(() => ({
   emptyTrash: vi.fn(),
   purgeExpiredTrash: vi.fn(),
   appendIgnoredNativeBookmarkIds: vi.fn(),
+  clearReadyNativeCleanupQueue: vi.fn(),
   setSettings: vi.fn(),
+  cleanupGrant: undefined as
+    | { key: 'current'; id: string; origin: string; username: string; after: number }
+    | undefined,
+  cleanupPendingCount: 0,
   stats: {
     bookmarkCount: 12,
     snapshotCount: 8,
@@ -29,8 +34,22 @@ const mockState = vi.hoisted(() => ({
 }));
 
 vi.mock('dexie-react-hooks', () => ({
-  useLiveQuery: () => undefined,
+  useLiveQuery: (querier?: () => unknown) => {
+    const src = querier?.toString() ?? '';
+    if (src.includes('nativeCleanupGrant')) return mockState.cleanupGrant;
+    if (src.includes('nativeCleanupQueue')) return mockState.cleanupPendingCount;
+    return undefined;
+  },
 }));
+
+vi.mock('@/core/sync/native-cleanup-state', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/core/sync/native-cleanup-state')>();
+  return {
+    ...actual,
+    clearReadyNativeCleanupQueue: (...args: unknown[]) =>
+      mockState.clearReadyNativeCleanupQueue(...args),
+  };
+});
 
 vi.mock('@/ui/hooks/useNativeProgress', () => ({
   useNativeProgress: () => null,
@@ -110,6 +129,9 @@ describe('SettingsCenter 七页设置中心（阶段 4）', () => {
     vi.clearAllMocks();
     mockState.loaded = true;
     mockState.loadError = null;
+    mockState.cleanupGrant = undefined;
+    mockState.cleanupPendingCount = 0;
+    mockState.clearReadyNativeCleanupQueue.mockResolvedValue(2);
     mockState.settings = structuredClone(DEFAULT_SETTINGS);
     mockState.settings.llm.apiKey = 'sk-existing-placeholder';
     mockState.settings.llm.maxInputChars = 2200;
@@ -140,11 +162,14 @@ describe('SettingsCenter 七页设置中心（阶段 4）', () => {
       mockState.settings = merged;
       return merged;
     });
-    mockState.sendMessage.mockResolvedValue({
-      ok: true,
-      latencyMs: 42,
-      endpoint: 'https://api.openai.com/v1/chat/completions',
-      thinkingDisabled: true,
+    mockState.sendMessage.mockImplementation(async (type: string) => {
+      if (type === 'getBatchSnapshotJobState') return null;
+      return {
+        ok: true,
+        latencyMs: 42,
+        endpoint: 'https://api.openai.com/v1/chat/completions',
+        thinkingDisabled: true,
+      };
     });
     mockState.clearAllSnapshots.mockResolvedValue(8);
     mockState.emptyTrash.mockResolvedValue({
@@ -331,5 +356,47 @@ describe('SettingsCenter 七页设置中心（阶段 4）', () => {
       expect(mockState.patchSettings).toHaveBeenCalledWith({ showSnapshotImages: false });
     });
     expect(screen.getByTestId('options-notice')).toHaveTextContent('无图极速模式');
+  });
+
+  it('原站同步页展示清理生效起点与待核实队列并支持清空，修改账号输入自动收起确认卡片', async () => {
+    const user = userEvent.setup();
+    mockState.settings.nativeSync.baseOrigin = 'https://linux.do';
+    mockState.settings.nativeSync.username = 'alice';
+    mockState.cleanupGrant = {
+      key: 'current',
+      id: 'grant-1',
+      origin: 'https://linux.do',
+      username: 'alice',
+      after: Date.parse('2026-12-29T12:00:00.999Z'),
+    };
+    mockState.cleanupPendingCount = 2;
+
+    const { rerender } = render(<SettingsCenter mode="page" initialTab="import" />);
+
+    expect(screen.getByTestId('native-cleanup-status')).toHaveTextContent('生效起点：');
+    expect(screen.getByTestId('native-cleanup-pending-count')).toHaveTextContent('2');
+    await user.click(screen.getByTestId('native-cleanup-clear-queue-btn'));
+    await waitFor(() => {
+      expect(mockState.clearReadyNativeCleanupQueue).toHaveBeenCalledWith('grant-1');
+    });
+    expect(screen.getByTestId('options-notice')).toHaveTextContent(
+      '已清空 2 条待核实清理队列，开关与生效起点保持不变',
+    );
+    expect(mockState.sendMessage).not.toHaveBeenCalledWith('setNativeCleanup', expect.anything());
+
+    // 关闭授权后点击开启弹出确认卡片，修改用户名不再匹配时自动收起
+    mockState.cleanupGrant = undefined;
+    mockState.cleanupPendingCount = 0;
+    rerender(<SettingsCenter mode="page" initialTab="import" />);
+
+    await user.click(screen.getByTestId('native-cleanup-toggle'));
+    expect(screen.getByTestId('native-cleanup-confirmation')).toHaveTextContent('@alice');
+
+    const userInput = screen.getByTestId('import-username');
+    await user.clear(userInput);
+    await user.type(userInput, 'bob');
+    await waitFor(() => {
+      expect(screen.queryByTestId('native-cleanup-confirmation')).not.toBeInTheDocument();
+    });
   });
 });

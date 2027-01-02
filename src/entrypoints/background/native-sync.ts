@@ -24,7 +24,11 @@ import {
   UnauthorizedDiscourseError,
   waitForForum,
 } from '@/core/discourse/rate-limiter';
-import type { BackfillSnapshotsResponse, ImportNativeResponse } from '@/core/messaging/protocol';
+import type {
+  BackfillSnapshotsResponse,
+  ImportNativeResponse,
+  NativeCleanupSummary,
+} from '@/core/messaging/protocol';
 import { getSettings, patchSettings } from '@/core/settings/store';
 import { matchesCleanupAccount, resetNativeCleanup } from '@/core/sync/native-cleanup-state';
 import { migrate, nativeKey } from '@/core/sync/native-migration';
@@ -280,6 +284,11 @@ export async function resumeNativeSyncFromProgress(): Promise<BackfillSnapshotsR
   };
 }
 
+export function appendCleanupSummary(summary: string, cleanup?: NativeCleanupSummary): string {
+  if (!cleanup || summary.includes('；清理队列已取消 ')) return summary;
+  return `${summary}；清理队列已取消 ${cleanup.cancelled} 条，保留 ${cleanup.retained} 条，待核实 ${cleanup.pending} 条${cleanup.stopped ? '，本轮清理已停止' : ''}`;
+}
+
 export async function handleDetectDiscourseUser(baseOrigin: string): Promise<{
   ok: boolean;
   username: string | null;
@@ -301,6 +310,11 @@ export async function handleDetectDiscourseUser(baseOrigin: string): Promise<{
             : {}),
         },
       });
+      const grant = await vaultDb.nativeCleanupGrant.get('current');
+      const grantId = grant?.id;
+      if (grant && !matchesCleanupAccount(grant, baseOrigin, res.username)) {
+        await resetNativeCleanup(vaultDb, grantId);
+      }
       return { ok: true, ...res };
     }
     return {
@@ -615,8 +629,7 @@ export async function runNativeBookmarkImport(
         await publish('正在复核可取消的原站书签…');
         const cleanup = await finishNativeCleanup(cleanupGrant, signal);
         res.cleanup = cleanup;
-        res.summary += `；清理队列中已取消 ${cleanup.cancelled} 条，跳过 ${cleanup.retained} 条，待核实 ${cleanup.pending} 条`;
-        if (cleanup.stopped) res.summary += '，本轮清理已停止';
+        res.summary = appendCleanupSummary(res.summary, cleanup);
         const latest = (await getSettings()).nativeSync;
         if (
           latest.baseOrigin === baseOrigin &&
@@ -673,9 +686,7 @@ export async function runNativeBookmarkImport(
         },
       );
     }
-    if (res.cleanup) {
-      res.summary += `；原站书签已取消 ${res.cleanup.cancelled} 条，保留 ${res.cleanup.retained} 条，待核实 ${res.cleanup.pending} 条`;
-    }
+    res.summary = appendCleanupSummary(res.summary, res.cleanup);
     return res;
   } finally {
     try {

@@ -1,14 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { vaultDb as db } from '@/core/db';
 import { getSnapshotMarkdown, saveBackfilledSnapshot } from '@/core/db/repository';
-import { type RawBookmarkItem, readNativeCleanupTarget } from '@/core/discourse/api';
+import {
+  fetchNativeBookmarksPaged,
+  type RawBookmarkItem,
+  readNativeCleanupTarget,
+} from '@/core/discourse/api';
 import { nativeCleanupForum } from '@/core/discourse/native-cleanup';
 import { DiscourseRateLimiter } from '@/core/discourse/rate-limiter';
 import { patchSettings } from '@/core/settings/store';
 import { buildSanitizedBackupPayload, mergeBackupPayload } from '@/core/sync/exporter';
-import { type NativeCleanupGrant, resetNativeCleanup } from '@/core/sync/native-cleanup-state';
+import {
+  clearReadyNativeCleanupQueue,
+  type NativeCleanupGrant,
+  resetNativeCleanup,
+} from '@/core/sync/native-cleanup-state';
 import { migrate, nativeKey } from '@/core/sync/native-migration';
 import { finishNativeCleanup } from '@/entrypoints/background/native-cleanup';
+import { appendCleanupSummary } from '@/entrypoints/background/native-sync';
 
 const origin = 'http://localhost:8080';
 const username = 'tester';
@@ -267,5 +276,160 @@ describe('原站书签清理', () => {
     await mergeBackupPayload(await buildSanitizedBackupPayload({ includeSnapshots: false }));
     expect(await db.nativeCleanupGrant.count()).toBe(0);
     expect(await db.nativeCleanupQueue.count()).toBe(0);
+  });
+
+  it('兼容 Discourse 空书签响应 { bookmarks: [] } 并继续拒绝异常载荷', async () => {
+    const limiter = new DiscourseRateLimiter({ minIntervalMs: 0, maxRetries: 0 });
+    const emptyFetch: typeof fetch = async () => Response.json({ bookmarks: [] });
+    const paged = await fetchNativeBookmarksPaged({
+      baseOrigin: origin,
+      username,
+      mode: 'incremental',
+      limiter,
+      fetchImpl: emptyFetch,
+    });
+    expect(paged.items).toEqual([]);
+    expect(paged.nextPath).toBeUndefined();
+    expect(paged.pagesFetched).toBe(1);
+
+    for (const badPayload of [
+      {},
+      { bookmarks: [{}] },
+      { bookmarks: 'bad' },
+      { user_bookmark_list: {} },
+    ]) {
+      await expect(
+        fetchNativeBookmarksPaged({
+          baseOrigin: origin,
+          username,
+          mode: 'incremental',
+          limiter,
+          fetchImpl: async () => Response.json(badPayload),
+        }),
+      ).rejects.toThrow('书签接口缺少列表');
+    }
+
+    const item = post(201, 1);
+    await migrate(feed([[item]]));
+    await saveBackfilledSnapshot('10:1', '完整正文');
+    const remove = vi.fn(() => Response.json({ success: 'OK' }));
+    const emptyRecheckFetch: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/session/current.json')
+        return Response.json({ current_user: { username } });
+      if (url.pathname === '/session/csrf')
+        return Response.json({ csrf: 'syntheticTokenForTesting==' });
+      return Response.json({ bookmarks: [] });
+    };
+    const emptyCleaner = nativeCleanupForum(origin, username, emptyRecheckFetch);
+    expect(await finishNativeCleanup(grant, signal(), emptyCleaner.remove)).toEqual({
+      cancelled: 0,
+      retained: 1,
+      pending: 0,
+    });
+    expect(remove).not.toHaveBeenCalled();
+
+    for (const badPayload of [{}, { bookmarks: [{}] }, { bookmarks: 'bad' }]) {
+      const badCleaner = nativeCleanupForum(origin, username, async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/session/current.json')
+          return Response.json({ current_user: { username } });
+        if (url.pathname === '/session/csrf')
+          return Response.json({ csrf: 'syntheticTokenForTesting==' });
+        return Response.json(badPayload);
+      });
+      await expect(
+        badCleaner.remove(readNativeCleanupTarget(item)!, async () => true),
+      ).rejects.toThrow('原站书签核查未返回列表');
+    }
+  });
+
+  it('支持 RFC 3339 时区偏移与微秒时间戳解析，拒绝非法日历日期，且 Date 头兼容首尾空白', async () => {
+    const withOffset = readNativeCleanupTarget(
+      post(301, 1, {
+        created_at: '2026-12-29T20:00:01.123456+08:00',
+        updated_at: '2026-12-29T07:00:02.5-05:00',
+      }),
+    );
+    expect(withOffset).toMatchObject({
+      nativeId: 301,
+      createdAt: Date.parse('2026-12-29T12:00:01.123Z'),
+      updatedAt: Date.parse('2026-12-29T12:00:02.500Z'),
+    });
+
+    const leapDay = readNativeCleanupTarget(
+      post(302, 1, {
+        created_at: '2024-02-29T00:00:00Z',
+        updated_at: '2024-02-29T00:00:00.000000Z',
+      }),
+    );
+    expect(leapDay?.createdAt).toBe(Date.parse('2024-02-29T00:00:00.000Z'));
+
+    for (const invalid of [
+      '2026-02-30T12:00:00Z',
+      '2026-02-29T12:00:00Z',
+      '2026-12-29T24:00:00Z',
+      '2026-12-29T12:00:00+24:00',
+      '2026-12-29T12:00:00+08:60',
+      '2026-12-29T12:00:00.1234567Z',
+      '2026-12-29 12:00:00Z',
+      'Tue, 29 Dec 2026 12:00:00 GMT',
+    ]) {
+      expect(
+        readNativeCleanupTarget(post(303, 1, { created_at: invalid, updated_at: invalid })),
+      ).toBeUndefined();
+    }
+
+    const paddedDateCleaner = nativeCleanupForum(origin, username, async () =>
+      Response.json(
+        { current_user: { username } },
+        { headers: { date: '  Tue, 29 Dec 2026 12:00:00 GMT  ' } },
+      ),
+    );
+    expect(await paddedDateCleaner.baseline()).toBe(grant.after);
+  });
+
+  it('清理摘要最多拼接一次且术语统一，清空待核实队列保留授权与暂存项', async () => {
+    const summaryOnce = appendCleanupSummary('增量同步完成，新增 1 篇', {
+      cancelled: 1,
+      retained: 2,
+      pending: 3,
+      stopped: true,
+    });
+    expect(summaryOnce).toBe(
+      '增量同步完成，新增 1 篇；清理队列已取消 1 条，保留 2 条，待核实 3 条，本轮清理已停止',
+    );
+    expect(
+      appendCleanupSummary(summaryOnce, {
+        cancelled: 1,
+        retained: 2,
+        pending: 3,
+        stopped: true,
+      }),
+    ).toBe(summaryOnce);
+
+    await db.nativeCleanupQueue.bulkPut([
+      {
+        ...readNativeCleanupTarget(post(401, 1))!,
+        key: `${grant.id}:401`,
+        grantId: grant.id,
+        batchId: 'b1',
+        importedAt: Date.now(),
+        state: 'ready',
+        attempts: 0,
+      },
+      {
+        ...readNativeCleanupTarget(post(402, 2))!,
+        key: `${grant.id}:402`,
+        grantId: grant.id,
+        batchId: 'b2',
+        importedAt: Date.now(),
+        state: 'staged',
+        attempts: 0,
+      },
+    ]);
+    expect(await clearReadyNativeCleanupQueue(grant.id)).toBe(1);
+    expect((await db.nativeCleanupQueue.toArray()).map((r) => r.nativeId)).toEqual([402]);
+    expect((await db.nativeCleanupGrant.get('current'))?.after).toBe(grant.after);
   });
 });

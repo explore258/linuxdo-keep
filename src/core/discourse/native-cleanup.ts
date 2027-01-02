@@ -91,7 +91,7 @@ export function nativeCleanupForum(
   return {
     async baseline() {
       const res = await verifyAccount();
-      const date = res.headers.get('date');
+      const date = res.headers.get('date')?.trim();
       const serverTime = date ? Date.parse(date) : NaN;
       if (!Number.isFinite(serverTime) || new Date(serverTime).toUTCString() !== date)
         throw new Error('无法确认论坛时间，清理开关保持关闭');
@@ -112,21 +112,28 @@ export function nativeCleanupForum(
       for (let page = 0; page < MAX_RECHECK_PAGES; page++) {
         if (seen.has(path)) throw new Error('原站书签核查遇到重复分页');
         seen.add(path);
-        const { user_bookmark_list: list } = (await (await request(path))!.json()) as {
+        const data = (await (await request(path))!.json()) as {
+          bookmarks?: unknown;
           user_bookmark_list?: { bookmarks?: RawBookmarkItem[]; more_bookmarks_url?: unknown };
         };
-        if (!Array.isArray(list?.bookmarks)) throw new Error('原站书签核查未返回列表');
-        const matches = list.bookmarks.filter((item) => item?.id === target.nativeId);
+        const list = data?.user_bookmark_list;
+        const empty =
+          !!data &&
+          typeof data === 'object' &&
+          list === undefined &&
+          Array.isArray(data.bookmarks) &&
+          !data.bookmarks.length;
+        if (!empty && !Array.isArray(list?.bookmarks)) throw new Error('原站书签核查未返回列表');
+        const matches = (empty ? [] : list!.bookmarks!).filter(
+          (item) => item?.id === target.nativeId,
+        );
         if (matches.length) {
           const current = matches.length === 1 && readNativeCleanupTarget(matches[0]!);
           if (
             !current ||
-            current.topicId !== target.topicId ||
-            current.postNumber !== target.postNumber ||
-            current.type !== target.type ||
-            current.targetId !== target.targetId ||
-            current.createdAt !== target.createdAt ||
-            current.updatedAt !== target.updatedAt
+            (['topicId', 'postNumber', 'type', 'targetId', 'createdAt', 'updatedAt'] as const).some(
+              (k) => current[k] !== target[k],
+            )
           )
             return 'retained';
           if (!(await sameSession())) return 'account-changed';
@@ -138,8 +145,8 @@ export function nativeCleanupForum(
           if (result?.success !== 'OK') throw new Error('论坛未明确确认取消结果');
           return 'cancelled';
         }
-        const more = list.more_bookmarks_url;
-        if (more === undefined || more === null || more === '') return 'retained';
+        const more = empty ? undefined : list?.more_bookmarks_url;
+        if (more == null || more === '') return 'retained';
         if (typeof more !== 'string') throw new Error('原站书签核查分页无效');
         const next = new URL(more, origin);
         if (

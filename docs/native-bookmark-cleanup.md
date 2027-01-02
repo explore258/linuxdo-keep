@@ -30,9 +30,21 @@
 
 使用合成论坛响应、隔离数据库与浏览器配置。覆盖开关确认、成功路径、拒绝路径、断点和回归，检查类型、静态规则与双端构建。禁止在真实账号上试删。发布前另行核对目标论坛字段和接口兼容性。
 
+## 上游 Discourse 接口与字段核对
+
+基于上游 `discourse/discourse`（`main`）源码核对相关控制器与序列化器：
+
+- **`UsersController#bookmarks` 空列表兼容**：当用户没有任何书签时，`GET /u/{username}/bookmarks.json` 直接返回 `{ "bookmarks": [] }`（不含 `user_bookmark_list` 字段）。`fetchNativeBookmarksPaged` 与 `nativeCleanupForum#remove` 均已显式兼容该标准空列表形态（仅在 `user_bookmark_list === undefined && Array.isArray(bookmarks) && bookmarks.length === 0` 时视为空列表且无下一页；对 `{}`、非数组或非空无包裹结构仍拒绝报错）。
+- **书签序列化字段**（`UserBookmarkBaseSerializer`、`UserPostTopicBookmarkBaseSerializer`、`UserPostBookmarkSerializer`、`UserTopicBookmarkSerializer`）：已核对 `id`、`created_at`、`updated_at`、`name`（`null` 或字符串）、`reminder_at`（`null` 或 ISO 时间）、`pinned`（默认 `false`）、`bookmarkable_id`、`bookmarkable_type`（`"Post"` / `"Topic"`）、`topic_id`、`linked_post_number`（`Post` 为 `post.post_number`，`Topic` 恒为 `1`）、`deleted`、`hidden`、`archetype`（`"regular"` / `"private_message"`）；`reminder_at_ics_start` 与 `reminder_at_ics_end` 仅在存在提醒时输出，无提醒时省略（`undefined`）；`more_bookmarks_url` 为 `/u/{username}/bookmarks.json?page={N}`（兼容省略 `.json` 及用户名大小写差异）。
+- **鉴权与取消写入接口**：`GET /session/csrf` 返回 `200 application/json` `{ "csrf": "..." }`；`DELETE /bookmarks/{id}.json` 路由至 `BookmarksController#destroy`，返回 `200 application/json` `{ "success": "OK", "topic_bookmarked": true|false }`。
+- **时间解析与响应头兼容**：书签时间戳解析兼容标准 RFC 3339 / ISO 8601（支持 `Z` 与 `[+-]HH:MM` 时区偏移及 0~6 位小数秒），并严格校验有效日历日期；`baseline()` 读取 HTTP `Date` 响应头前先 `.trim()` 防止代理首尾空白误判。
+
 ## 实现与验收记录
 
 - Dexie v6 在本机单独存放授权和候选，不通过备份传递。与每页入库一同暂存候选，最后一页提交时才转为待复核。若删除目标是当前增量边界，先清空边界，下次重新扫描。
-- 通过已打开的同账号论坛页面核对会话，以论坛 HTTP Date 所在秒的末尾作为授权起点。手动和自动增量共用同一队列。账号预检失败时不执行旧队列，新导入项也不进入队列。
-- 每轮复核最多 3 条，每条查找最多 5 页，候选保留 14 天，最多发起 2 次写请求。同一条复核的请求间隔至少 1.2 秒，候选间休息 5 秒。结果只统计清理队列，跳过不代表已确认书签仍在。
-- 隔离验证通过类型检查、改动文件静态检查、253 项单元与集成测试、Chrome MV3 与 Firefox MV2 构建。最终 Chromium 回归 62 项首轮通过，另 2 项等待同步按钮超时，单独重跑通过。Firefox 实机与真实论坛写入未验证。
+- 通过已打开的同账号论坛页面核对会话，以论坛 HTTP Date 所在秒的末尾作为授权起点。手动和自动增量共用同一队列。账号预检失败时不执行旧队列，新导入项也不进入队列；重新识别为其他账号时同步撤销旧授权。
+- 设置中心「原站同步」页在开启清理时展示授权生效起点与当前待核实队列条数，支持单独清空待核实队列（保留开关与生效起点）；修改站点或用户名输入框时自动收起旧确认卡片。
+- 每轮复核最多 3 条，每条查找最多 5 页，候选保留 14 天，最多发起 2 次写请求。同一条复核的请求间隔至少 1.2 秒，候选间休息 5 秒。结果只统计清理队列，保留不代表已确认书签仍在，中断或异常时清理摘要最多拼接一次且术语统一。
+- **仍待用户真机核验的最小范围**：
+  1. 真实 `linux.do` 登录态下开启开关、增量同步并取消一条测试书签的端到端实机验证（含 Cloudflare / 代理头表现）；
+  2. Firefox MV2 实机环境下的原站清理开关、基线读取与复核流程验证。

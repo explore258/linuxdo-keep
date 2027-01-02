@@ -76,10 +76,10 @@ export function readNativeCleanupTarget(item: RawBookmarkItem): NativeCleanupTar
     item.archetype !== 'regular' ||
     (item.name !== null && item.name !== '') ||
     item.reminder_at !== null ||
-    (item.reminder_at_ics_start !== undefined && item.reminder_at_ics_start !== null) ||
-    (item.reminder_at_ics_end !== undefined && item.reminder_at_ics_end !== null) ||
-    (item.notes !== undefined && item.notes !== null && item.notes !== '') ||
-    (item.note !== undefined && item.note !== null && item.note !== '')
+    item.reminder_at_ics_start != null ||
+    item.reminder_at_ics_end != null ||
+    (item.notes != null && item.notes !== '') ||
+    (item.note != null && item.note !== '')
   )
     return undefined;
   const createdAt = readBookmarkTimestamp(created_at);
@@ -98,10 +98,18 @@ export function readNativeCleanupTarget(item: RawBookmarkItem): NativeCleanupTar
 
 function readBookmarkTimestamp(value: unknown): number | undefined {
   if (typeof value !== 'string') return undefined;
-  const iso = value.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z$/);
-  const stamp = parseIsoTimestamp(value);
-  if (!iso || stamp === undefined) return undefined;
-  if (new Date(stamp).toISOString() === `${iso[1]}.${(iso[2] ?? '').padEnd(3, '0')}Z`) return stamp;
+  const m = value.match(
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(?:Z|([+-])(\d{2}):(\d{2}))$/,
+  );
+  if (!m) return undefined;
+  const iso = `${m[1]}.${(m[2] ?? '').slice(0, 3).padEnd(3, '0')}Z`;
+  const utc = Date.parse(iso);
+  if (!Number.isFinite(utc) || new Date(utc).toISOString() !== iso) return undefined;
+  const oh = m[3] ? Number(m[4]) : 0;
+  const om = m[3] ? Number(m[5]) : 0;
+  if (oh > 23 || om > 59) return undefined;
+  const stamp = utc - (m[3] === '+' ? 1 : -1) * (oh * 60 + om) * 60_000;
+  return stamp > 0 ? stamp : undefined;
 }
 
 function positiveId(value: unknown): value is number {
@@ -109,6 +117,7 @@ function positiveId(value: unknown): value is number {
 }
 
 interface RawBookmarksResponse {
+  bookmarks?: unknown;
   user_bookmark_list?: {
     more_bookmarks_url?: string;
     bookmarks?: RawBookmarkItem[];
@@ -389,9 +398,16 @@ export async function fetchNativeBookmarksPaged(params: {
       params.signal,
     );
 
-    const list = pageData.user_bookmark_list;
-    if (!Array.isArray(list?.bookmarks)) throw new Error('书签接口缺少列表，已停止，未标记完成');
-    const rawItems = list.bookmarks;
+    const list = pageData && typeof pageData === 'object' ? pageData.user_bookmark_list : undefined;
+    const emptyTopLevel =
+      pageData != null &&
+      typeof pageData === 'object' &&
+      list === undefined &&
+      Array.isArray(pageData.bookmarks) &&
+      pageData.bookmarks.length === 0;
+    if (!emptyTopLevel && !Array.isArray(list?.bookmarks))
+      throw new Error('书签接口缺少列表，已停止，未标记完成');
+    const rawItems = emptyTopLevel ? [] : (list?.bookmarks ?? []);
     const pageCollected: NativeDiscourseBookmark[] = [];
     let skippedNonPostInPage = 0;
 
@@ -459,7 +475,7 @@ export async function fetchNativeBookmarksPaged(params: {
         hitEarlyStop = true;
     }
     pageCount++;
-    const more = list.more_bookmarks_url;
+    const more = emptyTopLevel ? undefined : list?.more_bookmarks_url;
     if (more != null && typeof more !== 'string') throw new Error('无效的书签分页地址');
     if (more && !rawItems.length) throw new Error('空页仍有下一页，请重新核对');
     nextPath = more && !hitEarlyStop ? normalize(more) : undefined;
