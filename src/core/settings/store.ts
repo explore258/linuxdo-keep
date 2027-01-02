@@ -41,6 +41,65 @@ const VALID_LINE_HEIGHTS: readonly ReaderLineHeight[] = [1.5, 1.65, 1.78, 2];
 const VALID_PARA_GAPS: readonly ReaderParagraphGap[] = [6, 12, 15, 19];
 const VALID_WIDTHS: readonly ReaderWidth[] = [580, 720, 820, 860, 'full'];
 const VALID_THEMES: readonly ReaderTheme[] = ['follow', ...VALID_NIGHT_THEMES, ...VALID_DAY_THEMES];
+export const VALID_AUTO_SYNC_INTERVAL_MINUTES = [5, 15, 30, 60] as const;
+
+export function normalizeAutoSyncIntervalMinutes(raw: unknown): number {
+  if (
+    typeof raw === 'number' &&
+    (VALID_AUTO_SYNC_INTERVAL_MINUTES as readonly number[]).includes(raw)
+  ) {
+    return raw;
+  }
+  return DEFAULT_SETTINGS.sync.autoSyncIntervalMinutes ?? 15;
+}
+
+export function normalizeAutoSyncDebounceSeconds(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 5 && raw <= 120) {
+    return Math.round(raw);
+  }
+  return DEFAULT_SETTINGS.sync.autoSyncDebounceSeconds ?? 20;
+}
+
+function normalizeSyncConfig(partial?: Partial<AppSettings['sync']> | null): AppSettings['sync'] {
+  const raw = partial ?? {};
+  const merged: AppSettings['sync'] = {
+    ...DEFAULT_SETTINGS.sync,
+    ...raw,
+    autoSyncEnabled:
+      typeof raw.autoSyncEnabled === 'boolean'
+        ? raw.autoSyncEnabled
+        : (DEFAULT_SETTINGS.sync.autoSyncEnabled ?? false),
+    autoSyncIntervalMinutes: normalizeAutoSyncIntervalMinutes(raw.autoSyncIntervalMinutes),
+    autoSyncDebounceSeconds: normalizeAutoSyncDebounceSeconds(raw.autoSyncDebounceSeconds),
+    syncSnapshots:
+      typeof raw.syncSnapshots === 'boolean'
+        ? raw.syncSnapshots
+        : (DEFAULT_SETTINGS.sync.syncSnapshots ?? false),
+  };
+
+  if (typeof raw.syncDeviceId === 'string' && raw.syncDeviceId.trim()) {
+    merged.syncDeviceId = raw.syncDeviceId.trim();
+  } else {
+    delete merged.syncDeviceId;
+  }
+  if (typeof raw.lastRemoteEtag === 'string' && raw.lastRemoteEtag.trim()) {
+    merged.lastRemoteEtag = raw.lastRemoteEtag.trim();
+  } else {
+    delete merged.lastRemoteEtag;
+  }
+  if (typeof raw.lastRemoteRevision === 'string' && raw.lastRemoteRevision.trim()) {
+    merged.lastRemoteRevision = raw.lastRemoteRevision.trim();
+  } else {
+    delete merged.lastRemoteRevision;
+  }
+  if (typeof raw.lastSnapshotDigest === 'string' && raw.lastSnapshotDigest.trim()) {
+    merged.lastSnapshotDigest = raw.lastSnapshotDigest.trim();
+  } else {
+    delete merged.lastSnapshotDigest;
+  }
+
+  return merged;
+}
 
 /** 规范化全局插件主题：旧版明确 'dark' 保留为 v1.5.0 经典深色，避免升级突变用户外观 */
 export function normalizeAppTheme(raw: unknown): AppTheme {
@@ -262,10 +321,7 @@ export function mergeSettings(partial?: Partial<AppSettings> | null): AppSetting
       ...DEFAULT_SETTINGS.privacy,
       ...(partial.privacy ?? {}),
     },
-    sync: {
-      ...DEFAULT_SETTINGS.sync,
-      ...(partial.sync ?? {}),
-    },
+    sync: normalizeSyncConfig(partial.sync),
     nativeSync: {
       ...DEFAULT_SETTINGS.nativeSync,
       ...(partial.nativeSync ?? {}),
@@ -371,11 +427,15 @@ export async function appendIgnoredNativeBookmarkIds(ids: string[]): Promise<voi
   });
 }
 
-/** 导出或云同步配置前强制脱敏所有敏感凭证 */
+/** 导出或云同步配置前强制脱敏所有敏感凭证与本机同步跟踪态 */
 export function sanitizeSettingsForExport(settings: AppSettings): AppSettings {
   const copy = structuredClone(settings);
   copy.llm.apiKey = '';
   copy.sync.webdavPassword = '';
   copy.sync.gistToken = '';
+  delete copy.sync.lastRemoteEtag;
+  delete copy.sync.lastRemoteRevision;
+  delete copy.sync.lastSnapshotDigest;
+  delete copy.sync.syncDeviceId;
   return copy;
 }

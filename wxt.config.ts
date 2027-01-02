@@ -19,18 +19,15 @@ export default defineConfig({
   manifest: {
     name: 'DoKeep — Linux.do 离线留档与 AI 收藏',
     short_name: 'DoKeep',
-    description: 'DoKeep：面向 Linux.do（Discourse）的本地优先 + 离线防删帖快照 + 大模型约束分类知识库扩展',
+    description:
+      'DoKeep：面向 Linux.do（Discourse）的本地优先 + 离线防删帖快照 + 大模型约束分类知识库扩展',
     browser_specific_settings: {
       gecko: {
         id: 'dokeep@explore258.github.io',
       },
     },
-    permissions: ['storage', 'sidePanel', 'unlimitedStorage'],
-    host_permissions: [
-      'https://linux.do/*',
-      'http://localhost/*',
-      'http://127.0.0.1/*',
-    ],
+    permissions: ['storage', 'sidePanel', 'unlimitedStorage', 'alarms'],
+    host_permissions: ['https://linux.do/*', 'http://localhost/*', 'http://127.0.0.1/*'],
     optional_host_permissions: ['https://*/*', 'http://*/*'],
     icons: {
       16: 'icon/16.png',

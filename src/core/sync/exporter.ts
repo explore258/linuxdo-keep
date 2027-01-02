@@ -35,6 +35,12 @@ import type {
 export interface VaultBackupPayload {
   version: 1;
   exportedAt: number;
+  /** 可选：单调递增云同步版本号（非破坏扩展，完全兼容 v1） */
+  syncRevision?: number;
+  /** 可选：推送该同步包的设备标识（非破坏扩展，完全兼容 v1） */
+  syncDeviceId?: string;
+  /** 可选：伴生快照包摘要指纹（WebDAV 增量快照同步使用） */
+  snapshotBundleDigest?: string;
   folders: FolderRecord[];
   bookmarks: BookmarkRecord[];
   settings?: AppSettings;
@@ -91,6 +97,12 @@ export async function buildSanitizedBackupPayload(options: {
   includeQuarantined?: boolean;
   /** 仅本机手动 JSON 备份开启：在 conflicts 中附带被远端新代替换的本机旧代可恢复记录（云同步默认关闭绝不回推） */
   includeLocalRecovery?: boolean;
+  /** 可选：云同步单调递增修订号 */
+  syncRevision?: number;
+  /** 可选：云同步来源设备标识 */
+  syncDeviceId?: string;
+  /** 可选：关联的伴生快照包摘要指纹 */
+  snapshotBundleDigest?: string;
 }): Promise<VaultBackupPayload> {
   const db = options.db ?? vaultDb;
   await ensureDefaultFolders(db);
@@ -153,6 +165,11 @@ export async function buildSanitizedBackupPayload(options: {
   return {
     version: 1,
     exportedAt: Date.now(),
+    ...(typeof options.syncRevision === 'number' && Number.isFinite(options.syncRevision)
+      ? { syncRevision: options.syncRevision }
+      : {}),
+    ...(options.syncDeviceId ? { syncDeviceId: options.syncDeviceId } : {}),
+    ...(options.snapshotBundleDigest ? { snapshotBundleDigest: options.snapshotBundleDigest } : {}),
     folders,
     bookmarks,
     settings: options.settings ? sanitizeSettingsForExport(options.settings) : undefined,
@@ -326,6 +343,51 @@ function isMeaningfulValue(value: unknown): boolean {
   if (typeof value === 'string') return value.trim().length > 0;
   if (Array.isArray(value)) return value.length > 0;
   return true;
+}
+
+/**
+ * 显式、方向无关的初始默认占位值判定：
+ * 仅用于识别从未被用户或 AI 编辑过的初始默认字段（folderId / readStatus / ai / aliveStatus），
+ * 避免双空库独立首次收藏后一端产生真实进展时触发假冲突。
+ */
+export function isUntouchedDefaultPlaceholder(field: string, val: unknown): boolean {
+  if (field === 'folderId') {
+    return val === 'inbox';
+  }
+  if (field === 'readStatus') {
+    return val === 'unread';
+  }
+  if (field === 'ai') {
+    if (!val || typeof val !== 'object') return false;
+    const ai = val as {
+      summary?: unknown;
+      extractedLinks?: unknown;
+      aiStatus?: unknown;
+      aiSuggestion?: unknown;
+      aiDismissed?: unknown;
+    };
+    const emptyLinks =
+      !ai.extractedLinks || (Array.isArray(ai.extractedLinks) && ai.extractedLinks.length === 0);
+    const untouchedStatus =
+      ai.aiStatus === 'pending' || ai.aiStatus === 'skipped' || ai.aiStatus === 'failed';
+    return (
+      ai.summary === '' && emptyLinks && !ai.aiSuggestion && !ai.aiDismissed && untouchedStatus
+    );
+  }
+  if (field === 'aliveStatus') {
+    if (!val || typeof val !== 'object') return false;
+    const alive = val as {
+      aliveStatus?: unknown;
+      lastCheckedAt?: unknown;
+      snapshotBackfillFailed?: unknown;
+    };
+    return (
+      alive.aliveStatus === 'alive' &&
+      alive.lastCheckedAt === undefined &&
+      !alive.snapshotBackfillFailed
+    );
+  }
+  return false;
 }
 
 async function recordConflictIfNewInTx(
@@ -541,14 +603,19 @@ function resolveFieldValue<T>(params: {
       const loserCanonical = localWins ? cRemote : cLocal;
 
       // 仅当胜者前驱时间戳与前驱内容哈希均精确匹配败者版本时，才判定为因果顺序快进；
-      // 缺少可靠同版本前驱证据时，凡败者曾被编辑或携带非空内容（如双空库独立首次收藏）均保守保留候选
+      // 缺少可靠同版本前驱证据时：若败者仅为从未被用户/AI 改过的初始默认占位值，则自动收敛胜者不产生假冲突；
+      // 只要败者曾被显式编辑或携带非默认有效内容（如批注、非默认分类、已读进展）均保守保留候选
       const isCausalFastForward =
         winnerPrev === loserTs &&
         winnerPrevHash !== undefined &&
         winnerPrevHash === stableHash(loserCanonical);
       const loserWasEdited = (localWins ? remotePrevClockTs : localPrevClockTs) !== undefined;
+      const loserIsUntouchedDefault =
+        !loserWasEdited && isUntouchedDefaultPlaceholder(field, loserVal);
       const conflict: MergeConflictRecord | undefined =
-        !isCausalFastForward && (loserWasEdited || isMeaningfulValue(loserVal))
+        !isCausalFastForward &&
+        !loserIsUntouchedDefault &&
+        (loserWasEdited || isMeaningfulValue(loserVal))
           ? {
               id: makeMergeConflictId({
                 entityType,

@@ -371,6 +371,57 @@ export interface SyncConfig {
   gistToken: string;
   gistId: string;
   lastSyncedAt?: number;
+  /** 是否启用多端后台自动云同步（默认 false） */
+  autoSyncEnabled?: boolean;
+  /** 后台定时自动同步周期（分钟，允许 5 / 15 / 30 / 60，默认 15） */
+  autoSyncIntervalMinutes?: number;
+  /** 本地数据变更后防抖自动推送延迟（秒，范围 5–120，默认 20） */
+  autoSyncDebounceSeconds?: number;
+  /** WebDAV 可选同步 gzip 压缩文字快照（默认 false；GitHub Gist 始终不支持） */
+  syncSnapshots?: boolean;
+  /** 本机稳定随机设备标识（首次生成持久化，导出脱敏时剥离） */
+  syncDeviceId?: string;
+  /** 仅本机跟踪：最近一次远端 ETag（导出脱敏时剥离） */
+  lastRemoteEtag?: string;
+  /** 仅本机跟踪：最近一次远端修订号（导出脱敏时剥离） */
+  lastRemoteRevision?: string;
+  /** 仅本机跟踪：最近一次已同步快照伴生包摘要（导出脱敏时剥离） */
+  lastSnapshotDigest?: string;
+}
+
+export type SyncRuntimeStatus =
+  'idle' | 'syncing' | 'synced' | 'pending' | 'conflict' | 'error' | 'offline';
+
+export interface SyncRuntimeState {
+  status: SyncRuntimeStatus;
+  dirtySince?: number;
+  lastAttemptAt?: number;
+  lastSuccessAt?: number;
+  lastDirection?: 'push' | 'pull' | 'merge';
+  lastSummary?: string;
+  lastError?: string;
+  retryCount: number;
+  nextRetryAt?: number;
+  openConflictCount?: number;
+  snapshotsSyncedCount?: number;
+}
+
+export interface SyncConnectionTestResult {
+  ok: boolean;
+  latencyMs?: number;
+  remoteExists?: boolean;
+  remoteBookmarkCount?: number;
+  remoteRevision?: string;
+  message: string;
+  hint?: string;
+}
+
+export interface DiscoveredGistItem {
+  id: string;
+  description: string;
+  updatedAt: string;
+  filename: string;
+  sizeBytes?: number;
 }
 
 export interface NativeBookmarkSyncConfig {
@@ -670,6 +721,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     webdavPath: '/dokeep/backup.json',
     gistToken: '',
     gistId: '',
+    autoSyncEnabled: false,
+    autoSyncIntervalMinutes: 15,
+    autoSyncDebounceSeconds: 20,
+    syncSnapshots: false,
   },
   nativeSync: {
     baseOrigin: 'https://linux.do',
