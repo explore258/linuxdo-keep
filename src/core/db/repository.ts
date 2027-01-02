@@ -2157,6 +2157,7 @@ export async function dismissAiSuggestionsBatchDetailed(
         aiStatus: 'skipped' as const,
         aiDismissed: true,
         aiSuggestion: undefined,
+        aiError: undefined,
         updatedAt: itemTs,
         ...stampBookmarkFieldsFromRecord(bookmark, ['ai'], itemTs),
       };

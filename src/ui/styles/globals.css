@@ -266,6 +266,10 @@ body {
   text-indent: 2em;
 }
 
+.dokeep-prose figure {
+  text-indent: 0;
+}
+
 .dokeep-prose-full {
   font-family: var(--reader-font-family, inherit);
   font-size: var(--reader-font-size, 17px);

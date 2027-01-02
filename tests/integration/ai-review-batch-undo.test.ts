@@ -432,4 +432,30 @@ describe('AI 审核批次撤销（Dexie v7 + 字段级精准回退 + 跨端冲�
     const undoable = await listUndoableAiReviewBatches(5, db);
     expect(undoable).toHaveLength(5);
   });
+
+  it('带历史 aiError 的待审核条目批量忽略后仍可完整撤销并恢复原状', async () => {
+    await seedReviewBookmark(db, {
+      topicId: 2100,
+      title: '带残留报错的待审核条目',
+      suggestion: makeSuggestion('教程攻略'),
+    });
+    await db.bookmarks.update('2100:1', { aiError: '此前一次调用超时' });
+
+    const dismissRes = await dismissAiSuggestionsBatchDetailed(['2100:1'], undefined, db);
+    expect(dismissRes.dismissedCount).toBe(1);
+    expect(dismissRes.batchId).toBeTruthy();
+
+    const afterDismiss = (await db.bookmarks.get('2100:1'))!;
+    expect(afterDismiss.aiError).toBeUndefined();
+    expect(afterDismiss.aiStatus).toBe('skipped');
+
+    const undoRes = await undoAiReviewBatch(dismissRes.batchId!, db);
+    expect(undoRes.summary.revertedCount).toBe(1);
+    expect(undoRes.summary.preservedFields.ai).toBe(0);
+
+    const restored = (await db.bookmarks.get('2100:1'))!;
+    expect(restored.aiStatus).toBe('review');
+    expect(restored.aiError).toBe('此前一次调用超时');
+    expect(restored.aiSuggestion?.folderName).toBe('教程攻略');
+  });
 });

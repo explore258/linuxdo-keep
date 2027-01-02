@@ -5040,14 +5040,16 @@ export function VaultFullPageApp() {
               draft={activeBookmark ? reviewDrafts[activeBookmark.id] : undefined}
               sessionSummary={reviewSessionSummary}
               undoBar={
-                <AiReviewUndoBar
-                  batches={undoableAiBatches}
-                  busy={batchReviewBusy}
-                  compact
-                  lastResultMessage={lastUndoResultMessage}
-                  onDismissResult={() => setLastUndoResultMessage(null)}
-                  onUndo={handleUndoAiReviewBatch}
-                />
+                isNarrowLayout ? (
+                  <AiReviewUndoBar
+                    batches={undoableAiBatches}
+                    busy={batchReviewBusy}
+                    compact
+                    lastResultMessage={lastUndoResultMessage}
+                    onDismissResult={() => setLastUndoResultMessage(null)}
+                    onUndo={handleUndoAiReviewBatch}
+                  />
+                ) : undefined
               }
               hasReturnView={Boolean(savedReturnView)}
               showBackToList={isNarrowLayout}
