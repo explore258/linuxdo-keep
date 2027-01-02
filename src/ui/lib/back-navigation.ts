@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 export const DEFAULT_BACK_NAV_STATE_KEY = 'dokeepReaderBack';
+const SYNTHETIC_BACK_SLOT_KEY = '__dokeepBackSlot';
 export const MOUSE_BACK_BUTTON = 3;
 export const DEFAULT_BACK_NAV_DEDUPE_MS = 220;
 const SILENT_BACK_TIMEOUT_MS = 320;
@@ -16,6 +17,12 @@ export interface ReaderBackNavigationOptions {
   active: boolean;
   onBack: () => void;
   stateKey?: string;
+  /**
+   * 退出阅读态时是否通过 `history.back()` 弹栈清理合成历史条目（默认 true）。
+   * 对于可能因窗口缩放而自动退出的全页视图（如 Vault 窄屏阅读区），设为 false 可改用同步 `replaceState`
+   * 复用单条历史槽位，彻底避免异步 `history.back()` 与紧随其后的跨页跳转产生竞态。
+   */
+  popHistoryOnDeactivate?: boolean;
 }
 
 interface ActiveBackNavEntry {
@@ -189,7 +196,12 @@ export function resetBackNavigationStateForTest(): void {
  * - 界面点击 × / Esc 主动关闭时，静默清理合成历史条目且不再触发 onBack
  */
 export function useReaderBackNavigation(options: ReaderBackNavigationOptions): void {
-  const { active, onBack, stateKey = DEFAULT_BACK_NAV_STATE_KEY } = options;
+  const {
+    active,
+    onBack,
+    stateKey = DEFAULT_BACK_NAV_STATE_KEY,
+    popHistoryOnDeactivate = true,
+  } = options;
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
 
@@ -212,9 +224,20 @@ export function useReaderBackNavigation(options: ReaderBackNavigationOptions): v
 
     let pushed = false;
     try {
-      const nextState = buildHistoryBackState(window.history.state, stateKey);
-      window.history.pushState(nextState, '');
-      pushed = true;
+      if (!popHistoryOnDeactivate) {
+        const nextState = buildHistoryBackState(window.history.state, stateKey);
+        nextState[SYNTHETIC_BACK_SLOT_KEY] = true;
+        if (hasHistoryBackState(window.history.state, SYNTHETIC_BACK_SLOT_KEY)) {
+          window.history.replaceState(nextState, '');
+        } else {
+          window.history.pushState(nextState, '');
+        }
+        pushed = true;
+      } else {
+        const nextState = buildHistoryBackState(window.history.state, stateKey);
+        window.history.pushState(nextState, '');
+        pushed = true;
+      }
     } catch {
       pushed = false;
     }
@@ -229,10 +252,24 @@ export function useReaderBackNavigation(options: ReaderBackNavigationOptions): v
       }
 
       if (pushed && hasHistoryBackState(window.history.state, stateKey)) {
-        scheduleSilentHistoryBack();
+        if (popHistoryOnDeactivate) {
+          scheduleSilentHistoryBack();
+        } else {
+          try {
+            const current = window.history.state;
+            if (current && typeof current === 'object' && !Array.isArray(current)) {
+              const cleaned = { ...(current as Record<string, unknown>) };
+              delete cleaned[stateKey];
+              window.history.replaceState(cleaned, '');
+            }
+          } catch {
+            // 忽略 history.replaceState 异常
+          }
+          detachListenersIfIdle();
+        }
       } else {
         detachListenersIfIdle();
       }
     };
-  }, [active, stateKey]);
+  }, [active, stateKey, popHistoryOnDeactivate]);
 }

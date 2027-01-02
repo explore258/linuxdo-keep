@@ -12,17 +12,19 @@ import { checkBookmarkAlive } from '@/core/discourse/api';
 import { parsePostContent } from '@/core/discourse/markdown';
 import { DiscourseRateLimiter } from '@/core/discourse/rate-limiter';
 import { onMessage, type SyncRunResponse } from '@/core/messaging/protocol';
-import { getSettings, patchSettings } from '@/core/settings/store';
-import { createSyncAdapter, GistSyncAdapter, type SyncAdapter } from '@/core/sync/adapter';
+import { getSettings } from '@/core/settings/store';
 import {
-  buildSanitizedBackupPayload,
-  bytesToBase64,
-  formatMergeSafetyNotice,
-  mergeBackupPayload,
-} from '@/core/sync/exporter';
+  createSyncAdapter,
+  discoverExistingDoKeepGists,
+  type SyncAdapter,
+} from '@/core/sync/adapter';
+import { executeSmartCloudSync } from '@/core/sync/coordinator';
+import { bytesToBase64 } from '@/core/sync/exporter';
+import { getSyncRuntimeState } from '@/core/sync/runtime-state';
 import type { AliveStatus, AppSettings } from '@/types';
 import { defaultAiWorker } from './ai-worker';
 import { defaultBatchSnapshotManager } from './batch-snapshot';
+import { defaultCloudSyncManager } from './cloud-sync';
 import { authorizeNativeCleanupDispatch, setNativeCleanup } from './native-cleanup';
 import {
   getActiveNativeSyncProgress,
@@ -43,67 +45,7 @@ export async function executeSyncRun(params: {
   db?: VaultDatabase;
   onPersistSync?: (nextSync: AppSettings['sync']) => Promise<void>;
 }): Promise<SyncRunResponse> {
-  try {
-    const adapter = params.adapter ?? createSyncAdapter(params.settings.sync);
-    let pulledCount = 0;
-    let pushedCount = 0;
-    let conflictCount = 0;
-    let quarantinedCount = 0;
-
-    if (params.direction === 'pull' || params.direction === 'merge') {
-      const remote = await adapter.pull();
-      if (remote) {
-        const merged = await mergeBackupPayload(remote, params.db);
-        pulledCount = merged.importedBookmarks;
-        conflictCount = merged.conflictCount;
-        quarantinedCount = merged.quarantinedCount;
-      }
-    }
-
-    if (params.direction === 'push' || params.direction === 'merge') {
-      const payload = await buildSanitizedBackupPayload({
-        db: params.db,
-        settings: params.settings,
-        includeSnapshots: false,
-      });
-      await adapter.push(payload);
-      pushedCount = payload.bookmarks.length;
-
-      const nextSync: AppSettings['sync'] =
-        adapter instanceof GistSyncAdapter && adapter.resolvedGistId
-          ? {
-              ...params.settings.sync,
-              gistId: adapter.resolvedGistId,
-              lastSyncedAt: Date.now(),
-            }
-          : {
-              ...params.settings.sync,
-              lastSyncedAt: Date.now(),
-            };
-      if (params.onPersistSync) {
-        await params.onPersistSync(nextSync);
-      }
-    }
-
-    const safetyNotice = formatMergeSafetyNotice({ conflictCount, quarantinedCount });
-    return {
-      ok: true,
-      pushedCount,
-      pulledCount,
-      conflictCount,
-      quarantinedCount,
-      message: `${adapter.name} 同步完成（拉取更新 ${pulledCount} 条，推送 ${pushedCount} 条）${safetyNotice}`,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      pushedCount: 0,
-      pulledCount: 0,
-      conflictCount: 0,
-      quarantinedCount: 0,
-      message: (err as Error).message || '同步失败',
-    };
-  }
+  return executeSmartCloudSync(params);
 }
 
 const FLOOR_CHECK_TIMEOUT_MS = 25_000;
@@ -319,14 +261,45 @@ export function registerBackgroundHandlers(): void {
   });
 
   onMessage('runSync', async ({ data }) => {
-    const settings = await getSettings();
-    return executeSyncRun({
-      direction: data.direction,
-      settings,
-      onPersistSync: async (nextSync) => {
-        await patchSettings({ sync: nextSync });
-      },
-    });
+    return defaultCloudSyncManager.syncNow(data.direction);
+  });
+
+  onMessage('testSyncConnection', async ({ data }) => {
+    try {
+      const adapter = createSyncAdapter(data.sync);
+      return await adapter.testConnection();
+    } catch (err) {
+      return {
+        ok: false,
+        message: (err as Error).message || '连接测试失败',
+      };
+    }
+  });
+
+  onMessage('discoverGistSyncTargets', async ({ data }) => {
+    try {
+      const gists = await discoverExistingDoKeepGists(data.token);
+      return { ok: true, gists };
+    } catch (err) {
+      return {
+        ok: false,
+        gists: [],
+        error: (err as Error).message || '查找已有 Gist 失败',
+      };
+    }
+  });
+
+  onMessage('notifyCloudSyncDirty', async ({ data }) => {
+    await defaultCloudSyncManager.markLocalDirty(data?.reason ?? 'ui-write');
+    return { ok: true };
+  });
+
+  onMessage('triggerCloudSyncIfStale', async () => {
+    return defaultCloudSyncManager.triggerIfStale();
+  });
+
+  onMessage('getCloudSyncState', async () => {
+    return getSyncRuntimeState();
   });
 
   onMessage('checkAliveStatuses', async ({ data }) => {

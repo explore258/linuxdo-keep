@@ -56,6 +56,13 @@ export interface SyncAdapterWithMeta extends SyncAdapter {
   testConnection(): Promise<SyncConnectionTestResult>;
 }
 
+function wrapFetch(fetchImpl?: typeof fetch): typeof fetch {
+  if (fetchImpl && fetchImpl !== globalThis.fetch) {
+    return fetchImpl;
+  }
+  return (input, init) => globalThis.fetch(input, init);
+}
+
 function encodeBasicAuth(user: string, pass: string): string {
   const bytes = new TextEncoder().encode(`${user}:${pass}`);
   let bin = '';
@@ -140,7 +147,7 @@ export class WebDavSyncAdapter implements SyncAdapterWithMeta {
   private readonly authHeader: string;
   private readonly fetchFn: typeof fetch;
 
-  constructor(config: SyncConfig, fetchImpl: typeof fetch = fetch) {
+  constructor(config: SyncConfig, fetchImpl?: typeof fetch) {
     const base = config.webdavUrl.trim().replace(/\/+$/, '');
     if (!base) throw new Error('请先配置 WebDAV 地址');
     this.baseUrl = base;
@@ -149,7 +156,7 @@ export class WebDavSyncAdapter implements SyncAdapterWithMeta {
     this.snapshotPath = deriveWebdavSnapshotPath(this.filePath);
     this.snapshotUrl = `${base}${this.snapshotPath}`;
     this.authHeader = encodeBasicAuth(config.webdavUsername, config.webdavPassword);
-    this.fetchFn = fetchImpl;
+    this.fetchFn = wrapFetch(fetchImpl);
   }
 
   private async ensureParentDirectories(filePath: string): Promise<void> {
@@ -461,13 +468,13 @@ export class GistSyncAdapter implements SyncAdapterWithMeta {
   private readonly fetchFn: typeof fetch;
   private readonly filename = 'dokeep-backup.json';
 
-  constructor(config: SyncConfig, fetchImpl: typeof fetch = fetch) {
+  constructor(config: SyncConfig, fetchImpl?: typeof fetch) {
     if (!config.gistToken.trim()) {
       throw new Error('请先配置 GitHub Personal Access Token (gist 权限)');
     }
     this.token = config.gistToken.trim();
     this.gistId = config.gistId.trim();
-    this.fetchFn = fetchImpl;
+    this.fetchFn = wrapFetch(fetchImpl);
   }
 
   get resolvedGistId(): string {
@@ -792,14 +799,15 @@ export class GistSyncAdapter implements SyncAdapterWithMeta {
 /** 自动扫描账号下包含 dokeep-backup.json 的私有 Gist（供第二台浏览器一键自动关联） */
 export async function discoverExistingDoKeepGists(
   token: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
 ): Promise<DiscoveredGistItem[]> {
   const trimmed = token.trim();
   if (!trimmed) {
     throw new Error('请先配置 GitHub Personal Access Token (gist 权限)');
   }
 
-  const res = await fetchImpl('https://api.github.com/gists?per_page=100', {
+  const fetchFn = wrapFetch(fetchImpl);
+  const res = await fetchFn('https://api.github.com/gists?per_page=100', {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${trimmed}`,

@@ -3,11 +3,13 @@ import { ensureDefaultFolders } from '@/core/db';
 import { purgeExpiredTrash } from '@/core/db/repository';
 import { appendIgnoredNativeBookmarkIds, getSettings } from '@/core/settings/store';
 import { defaultAiWorker } from './ai-worker';
+import { defaultCloudSyncManager } from './cloud-sync';
 import { registerBackgroundHandlers } from './handlers';
 import { resumeBackfill } from './native-sync';
 
 export default defineBackground(() => {
   registerBackgroundHandlers();
+  defaultCloudSyncManager.init();
   void resumeBackfill().catch(() => undefined);
 
   void ensureDefaultFolders();

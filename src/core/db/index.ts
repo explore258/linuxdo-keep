@@ -1,5 +1,6 @@
 import Dexie, { type EntityTable } from 'dexie';
 import type { NativeDiscourseBookmark } from '@/core/discourse/api';
+import { notifyLocalSyncMutation } from '@/core/sync/mutation-signal';
 import type { NativeCleanupCandidate, NativeCleanupGrant } from '@/core/sync/native-cleanup-state';
 import { withTagNames } from '@/core/tags/normalize';
 import {
@@ -124,6 +125,28 @@ export class VaultDatabase extends Dexie {
     this.bookmarks.hook('reading', (record) =>
       record ? separateNativeText(withTagNames(record)) : record,
     );
+
+    // 仅在主生产库挂载本地变更信号钩子，用于驱动 20 秒防抖自动云同步（拉取合并期间由 suppression 自动静默防回环）
+    if (dbName === 'dokeep_db') {
+      type HookableTable = {
+        hook(eventName: 'creating' | 'updating' | 'deleting', subscriber: () => void): void;
+      };
+      const bindMutationHooks = (table: HookableTable, label: string) => {
+        table.hook('creating', () => {
+          notifyLocalSyncMutation(`${label}:create`);
+        });
+        table.hook('updating', () => {
+          notifyLocalSyncMutation(`${label}:update`);
+        });
+        table.hook('deleting', () => {
+          notifyLocalSyncMutation(`${label}:delete`);
+        });
+      };
+      bindMutationHooks(this.bookmarks as unknown as HookableTable, 'bookmarks');
+      bindMutationHooks(this.folders as unknown as HookableTable, 'folders');
+      bindMutationHooks(this.tombstones as unknown as HookableTable, 'tombstones');
+      bindMutationHooks(this.snapshots as unknown as HookableTable, 'snapshots');
+    }
   }
 }
 

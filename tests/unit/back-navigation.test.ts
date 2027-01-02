@@ -213,4 +213,39 @@ describe('useReaderBackNavigation Hook', () => {
 
     unmount();
   });
+
+  it('popHistoryOnDeactivate=false 时退出不调用 history.back() 且重复进入仅复用单条槽位', () => {
+    const pushSpy = vi.spyOn(window.history, 'pushState');
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+    const backSpy = vi.spyOn(window.history, 'back');
+    const onBack = vi.fn();
+
+    const { rerender, unmount } = renderHook(
+      ({ active }) =>
+        useReaderBackNavigation({
+          active,
+          onBack,
+          stateKey: 'vaultNarrow',
+          popHistoryOnDeactivate: false,
+        }),
+      { initialProps: { active: true } },
+    );
+
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(hasHistoryBackState(window.history.state, 'vaultNarrow')).toBe(true);
+
+    // 窗口变宽自动退出：同步 replaceState 清理标记，绝不调用 history.back()
+    rerender({ active: false });
+    expect(backSpy).not.toHaveBeenCalled();
+    expect(hasHistoryBackState(window.history.state, 'vaultNarrow')).toBe(false);
+    expect(replaceSpy).toHaveBeenCalled();
+
+    // 再次进入时复用同一槽位，不再重复 pushState
+    rerender({ active: true });
+    expect(pushSpy).toHaveBeenCalledTimes(1);
+    expect(hasHistoryBackState(window.history.state, 'vaultNarrow')).toBe(true);
+
+    unmount();
+    expect(backSpy).not.toHaveBeenCalled();
+  });
 });

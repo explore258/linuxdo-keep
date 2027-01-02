@@ -6,7 +6,11 @@ import type {
   AliveStatus,
   BatchSnapshotJobState,
   BatchSnapshotScope,
+  DiscoveredGistItem,
   NativeImportProgress,
+  SyncConfig,
+  SyncConnectionTestResult,
+  SyncRuntimeState,
 } from '@/types';
 
 export interface SaveBookmarkPayload {
@@ -211,6 +215,15 @@ export interface ProtocolMap {
     error?: string;
   };
   runSync(data: { direction: 'push' | 'pull' | 'merge' }): SyncRunResponse;
+  testSyncConnection(data: { sync: SyncConfig }): SyncConnectionTestResult;
+  discoverGistSyncTargets(data: { token: string }): {
+    ok: boolean;
+    gists: DiscoveredGistItem[];
+    error?: string;
+  };
+  notifyCloudSyncDirty(data?: { reason?: string }): { ok: boolean };
+  triggerCloudSyncIfStale(): { triggered: boolean };
+  getCloudSyncState(): SyncRuntimeState;
   checkAliveStatuses(data: { bookmarkIds: string[] }): AliveCheckResponse;
   openSidePanel(): { ok: boolean };
   openBackgroundTabs(data: { urls: string[] }): { opened: number };

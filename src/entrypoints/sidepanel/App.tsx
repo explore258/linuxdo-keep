@@ -45,6 +45,7 @@ import type { BookmarkRecord, BookmarkSortBy } from '@/types';
 import { CommandSearch } from '@/ui/components/CommandSearch';
 import { appendSearchToken, SearchAssistBar } from '@/ui/components/SearchAssistBar';
 import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
+import { SyncStatusPill } from '@/ui/components/SyncStatusPill';
 import { Button, FolderIcon, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import {
@@ -53,6 +54,7 @@ import {
 } from '@/ui/components/VirtualBookmarkList';
 import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
+import { useSyncRuntimeState } from '@/ui/hooks/useSyncRuntimeState';
 import {
   useAppSettings,
   useSystemPrefersDark,
@@ -68,6 +70,7 @@ export function SidePanelApp() {
   const folders = useVaultFolders();
   const { settings, setSettings, loaded: settingsLoaded } = useAppSettings();
   const systemPrefersDark = useSystemPrefersDark();
+  const syncRuntime = useSyncRuntimeState();
   const effectiveReaderTheme = resolveEffectiveReaderTheme(
     settings.reader.readingTheme,
     settings.theme,
@@ -141,6 +144,15 @@ export function SidePanelApp() {
     aiAutoWakeRef.current = true;
     void sendMessage('processAiQueue', undefined).catch(() => undefined);
   }, [settingsLoaded, stats.pendingAiCount, settings.llm]);
+
+  // 开启多端自动同步时，打开侧边栏静默检查远端更新
+  const cloudAutoPullRef = useRef(false);
+  useEffect(() => {
+    if (!settingsLoaded || cloudAutoPullRef.current) return;
+    if (settings.sync.provider === 'none' || !settings.sync.autoSyncEnabled) return;
+    cloudAutoPullRef.current = true;
+    void sendMessage('triggerCloudSyncIfStale', undefined).catch(() => undefined);
+  }, [settingsLoaded, settings.sync.provider, settings.sync.autoSyncEnabled]);
 
   const parsedSearchQuery = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);
   const effectiveFullText = fullTextSearch || parsedSearchQuery.needsFullText;
@@ -397,12 +409,13 @@ export function SidePanelApp() {
                 setSearchFocused(true);
               }}
               onBlur={() => {
-                if (searchQuery.trim()) {
-                  setSearchHistory(pushSearchHistory(searchQuery));
-                }
+                const pendingTerm = searchQuery.trim();
                 if (searchBlurTimerRef.current) clearTimeout(searchBlurTimerRef.current);
                 searchBlurTimerRef.current = setTimeout(() => {
                   searchBlurTimerRef.current = null;
+                  if (pendingTerm) {
+                    setSearchHistory(pushSearchHistory(pendingTerm));
+                  }
                   setSearchFocused(false);
                 }, 120);
               }}
@@ -842,8 +855,8 @@ export function SidePanelApp() {
       </main>
 
       {/* 底栏空间与批量整理 */}
-      <footer className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
-        <span className="truncate">
+      <footer className="flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
+        <span className="min-w-0 truncate">
           {stats.pendingAiCount > 0 ? (
             <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-300">
               <Sparkles className="h-3 w-3 animate-pulse" />
@@ -855,10 +868,31 @@ export function SidePanelApp() {
             </>
           )}
         </span>
-        <Button variant="ghost" size="xs" onClick={() => void handleBatchClassifyInbox()}>
-          <Sparkles className="h-3 w-3 text-teal-600 dark:text-teal-400" />
-          批量整理
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {settingsLoaded && settings.sync.provider !== 'none' && (
+            <SyncStatusPill
+              compact
+              provider={settings.sync.provider}
+              autoSyncEnabled={settings.sync.autoSyncEnabled}
+              status={syncRuntime.status}
+              lastSuccessAt={syncRuntime.lastSuccessAt ?? settings.sync.lastSyncedAt}
+              lastError={syncRuntime.lastError}
+              openConflictCount={syncRuntime.openConflictCount}
+              onTriggerSync={() => {
+                void sendMessage('runSync', { direction: 'merge' })
+                  .then((res) => {
+                    if (!res.ok) setStatusBanner(res.message);
+                  })
+                  .catch(() => undefined);
+              }}
+              onOpenSyncSettings={() => void sendMessage('openFullPage', { settingsTab: 'sync' })}
+            />
+          )}
+          <Button variant="ghost" size="xs" onClick={() => void handleBatchClassifyInbox()}>
+            <Sparkles className="h-3 w-3 text-teal-600 dark:text-teal-400" />
+            批量整理
+          </Button>
+        </div>
       </footer>
 
       {/* 离线快照抽屉（支持同帖多楼层连读） */}

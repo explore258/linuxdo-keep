@@ -149,6 +149,7 @@ import { appendSearchToken, SearchAssistBar } from '@/ui/components/SearchAssist
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
 import { SnapshotRestoreModal, SnapshotUpdateModal } from '@/ui/components/SnapshotUpdateModal';
+import { SyncStatusPill } from '@/ui/components/SyncStatusPill';
 import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
 import {
   Badge,
@@ -162,6 +163,7 @@ import {
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
+import { useSyncRuntimeState } from '@/ui/hooks/useSyncRuntimeState';
 import {
   useAppSettings,
   useSystemPrefersDark,
@@ -314,6 +316,11 @@ export function VaultFullPageApp() {
   const folders = useVaultFolders();
   const { settings, setSettings, loaded: settingsLoaded } = useAppSettings();
   const systemPrefersDark = useSystemPrefersDark();
+  const syncRuntime = useSyncRuntimeState();
+  const openConflictCount =
+    useLiveQuery(() => vaultDb.mergeConflicts.where('status').equals('open').count(), []) ??
+    syncRuntime.openConflictCount ??
+    0;
   const effectiveReaderTheme = resolveEffectiveReaderTheme(
     settings.reader.readingTheme,
     settings.theme,
@@ -552,6 +559,15 @@ export function VaultFullPageApp() {
     aiAutoWakeRef.current = true;
     void sendMessage('processAiQueue', undefined).catch(() => undefined);
   }, [settingsLoaded, stats.pendingAiCount, settings.llm]);
+
+  // 开启多端自动同步时，打开大屏自动触发一次静默过期拉取/补推
+  const cloudAutoPullRef = useRef(false);
+  useEffect(() => {
+    if (!settingsLoaded || cloudAutoPullRef.current) return;
+    if (settings.sync.provider === 'none' || !settings.sync.autoSyncEnabled) return;
+    cloudAutoPullRef.current = true;
+    void sendMessage('triggerCloudSyncIfStale', undefined).catch(() => undefined);
+  }, [settingsLoaded, settings.sync.provider, settings.sync.autoSyncEnabled]);
 
   // 监听 URL Hash 跳转（从侧边栏或 Toast 跳转到指定帖子、星标页或直接弹出设置弹窗）
   useEffect(() => {
@@ -3026,6 +3042,7 @@ export function VaultFullPageApp() {
       !showOverlayOnboarding,
     onBack: handleReturnToList,
     stateKey: 'dokeepVaultReaderBack',
+    popHistoryOnDeactivate: false,
   });
 
   const clearOnboardingUrlMarker = useCallback(() => {
@@ -3962,6 +3979,28 @@ export function VaultFullPageApp() {
           />
         )}
 
+        {settingsLoaded && settings.sync.provider !== 'none' && (
+          <SyncStatusPill
+            provider={settings.sync.provider}
+            autoSyncEnabled={settings.sync.autoSyncEnabled}
+            status={syncRuntime.status}
+            lastSuccessAt={syncRuntime.lastSuccessAt ?? settings.sync.lastSyncedAt}
+            lastError={syncRuntime.lastError}
+            openConflictCount={openConflictCount}
+            onTriggerSync={() => {
+              void sendMessage('runSync', { direction: 'merge' })
+                .then((res) => {
+                  if (!res.ok) flash(res.message);
+                })
+                .catch(() => undefined);
+            }}
+            onOpenSyncSettings={() => {
+              if (isDrawer) closeDrawerSidebar('modal');
+              openSettingsModal('sync');
+            }}
+          />
+        )}
+
         <div className="flex items-center gap-1">
           <Button
             data-testid="vault-open-settings-btn"
@@ -4129,12 +4168,13 @@ export function VaultFullPageApp() {
                   setSearchFocused(true);
                 }}
                 onBlur={() => {
-                  if (searchQuery.trim()) {
-                    setSearchHistory(pushSearchHistory(searchQuery));
-                  }
+                  const pendingTerm = searchQuery.trim();
                   if (searchBlurTimerRef.current) clearTimeout(searchBlurTimerRef.current);
                   searchBlurTimerRef.current = setTimeout(() => {
                     searchBlurTimerRef.current = null;
+                    if (pendingTerm) {
+                      setSearchHistory(pushSearchHistory(pendingTerm));
+                    }
                     setSearchFocused(false);
                   }, 120);
                 }}

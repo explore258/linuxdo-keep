@@ -6,7 +6,6 @@ import {
   ArrowUp,
   BookOpen,
   BookOpenText,
-  Cloud,
   Download,
   Eye,
   EyeOff,
@@ -95,6 +94,11 @@ import {
 import { AiReviewTable } from '@/ui/components/AiReviewTable';
 import { LiveAiReviewUndoBar } from '@/ui/components/AiReviewUndoBar';
 import { BatchSnapshotPanel } from '@/ui/components/BatchSnapshotPanel';
+import {
+  type CloudSyncDiscoveredGist,
+  CloudSyncPanel,
+  type CloudSyncTestResult,
+} from '@/ui/components/CloudSyncPanel';
 import { FolderManagerPanel } from '@/ui/components/FolderManagerPanel';
 import { HelpCenterPanel } from '@/ui/components/HelpCenterPanel';
 import { MergeConflictPanel } from '@/ui/components/MergeConflictPanel';
@@ -115,6 +119,7 @@ import { ThemeSwatchCard, ThemeSwatchPill } from '@/ui/components/ThemeSwatchCar
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { useNativeProgress } from '@/ui/hooks/useNativeProgress';
+import { useSyncRuntimeState } from '@/ui/hooks/useSyncRuntimeState';
 import {
   useAppSettings,
   useSystemPrefersDark,
@@ -213,7 +218,18 @@ function areLlmDraftsEqual(a: LlmSectionDraft, settings: AppSettings): boolean {
 }
 
 function areSyncDraftsEqual(a: AppSettings['sync'], b: AppSettings['sync']): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return (
+    a.provider === b.provider &&
+    a.webdavUrl === b.webdavUrl &&
+    a.webdavUsername === b.webdavUsername &&
+    a.webdavPassword === b.webdavPassword &&
+    a.webdavPath === b.webdavPath &&
+    a.gistToken === b.gistToken &&
+    a.gistId === b.gistId &&
+    Boolean(a.autoSyncEnabled) === Boolean(b.autoSyncEnabled) &&
+    (a.autoSyncIntervalMinutes ?? 15) === (b.autoSyncIntervalMinutes ?? 15) &&
+    Boolean(a.syncSnapshots) === Boolean(b.syncSnapshots)
+  );
 }
 
 function SettingsCard({
@@ -385,8 +401,10 @@ export function SettingsCenter({
     setSyncDraftState(next);
   }, []);
   const [showApiKey, setShowApiKey] = useState(false);
-  const [showWebdavPwd, setShowWebdavPwd] = useState(false);
-  const [showGistToken, setShowGistToken] = useState(false);
+  const [testingSync, setTestingSync] = useState(false);
+  const [syncTestResult, setSyncTestResult] = useState<CloudSyncTestResult | null>(null);
+  const [activeSyncAction, setActiveSyncAction] = useState<'merge' | 'push' | 'pull' | null>(null);
+  const syncRuntimeState = useSyncRuntimeState();
   const [savingSection, setSavingSection] = useState<'llm' | 'sync' | 'rules' | 'immediate' | null>(
     null,
   );
@@ -1217,17 +1235,80 @@ export function SettingsCenter({
     }
   };
 
+  const handleTestSyncConnection = async (
+    draft: AppSettings['sync'],
+  ): Promise<CloudSyncTestResult> => {
+    setTestingSync(true);
+    setSyncTestResult(null);
+    try {
+      const targetUrl =
+        draft.provider === 'webdav'
+          ? draft.webdavUrl
+          : draft.provider === 'gist'
+            ? 'https://api.github.com'
+            : '';
+      const perm = targetUrl ? await ensureHostPermissionForUrl(targetUrl) : 'skipped';
+      const res = await sendMessage('testSyncConnection', { sync: draft });
+      const enriched: CloudSyncTestResult =
+        !res.ok && perm === 'denied' && /failed to fetch|网络/i.test(res.message)
+          ? {
+              ...res,
+              hint: res.hint ?? '未授予该域名访问权限，请允许浏览器权限弹窗后重试。',
+            }
+          : res;
+      setSyncTestResult(enriched);
+      flash(enriched.message);
+      return enriched;
+    } catch (err) {
+      const failed: CloudSyncTestResult = {
+        ok: false,
+        message: `连接测试失败：${(err as Error).message || '未知异常'}`,
+      };
+      setSyncTestResult(failed);
+      flash(failed.message);
+      return failed;
+    } finally {
+      setTestingSync(false);
+    }
+  };
+
+  const handleDiscoverGists = async (token: string): Promise<CloudSyncDiscoveredGist[]> => {
+    await ensureHostPermissionForUrl('https://api.github.com');
+    const res = await sendMessage('discoverGistSyncTargets', { token });
+    if (!res.ok) {
+      throw new Error(res.error || '自动查找已有 Gist 失败');
+    }
+    return res.gists.map((item) => ({
+      id: item.id,
+      description: item.description,
+      updatedAt: item.updatedAt,
+      filename: item.filename,
+    }));
+  };
+
   const handleRunSync = async (direction: 'push' | 'pull' | 'merge') => {
     setSyncing(true);
+    setActiveSyncAction(direction);
     try {
       if (isSyncDirty) {
         const ok = await handleSaveSyncSection();
         if (!ok) return;
+      } else {
+        const targetUrl =
+          settings.sync.provider === 'webdav'
+            ? settings.sync.webdavUrl
+            : settings.sync.provider === 'gist'
+              ? 'https://api.github.com'
+              : '';
+        if (targetUrl) {
+          await ensureHostPermissionForUrl(targetUrl);
+        }
       }
       const res = await sendMessage('runSync', { direction });
       flash(res.message);
     } finally {
       setSyncing(false);
+      setActiveSyncAction(null);
     }
   };
 
@@ -3641,195 +3722,56 @@ export function SettingsCenter({
 
                   <SettingsCard
                     title="无服务器多端云同步（WebDAV / GitHub Gist）"
-                    description="独立于论坛原站单向同步。切换服务类型时不会清空另一项已填配置；敏感密钥绝不会写入导出的备份。"
+                    description="独立于论坛原站单向同步。支持乐观锁防并发覆盖、20 秒变更防抖自动推送与定时拉取；切换服务保留另一项配置，敏感密钥绝不入导出。"
                     badge={isSyncDirty ? <Badge tone="amber">未保存</Badge> : undefined}
                   >
-                    <div className="space-y-3 text-xs">
-                      <label className="block space-y-1">
-                        <span className="block font-medium text-[var(--text-secondary)]">
-                          同步服务
-                        </span>
-                        <select
-                          data-testid="sync-provider-select"
-                          value={syncDraft.provider}
-                          onChange={(e) =>
-                            setSyncDraft({
-                              ...syncDraft,
-                              provider: e.target.value as AppSettings['sync']['provider'],
-                            })
-                          }
-                          className={cn(SELECT_CLASS, 'sm:w-72')}
-                        >
-                          <option value="none">不启用云同步（纯本地）</option>
-                          <option value="webdav">WebDAV（坚果云 / Alist / NAS）</option>
-                          <option value="gist">GitHub 私有 Gist</option>
-                        </select>
-                      </label>
-
-                      {syncDraft.provider === 'webdav' && (
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <label className="space-y-1">
-                            <span className="font-medium text-[var(--text-secondary)]">
-                              WebDAV 地址
-                            </span>
-                            <Input
-                              data-testid="sync-webdav-url"
-                              value={syncDraft.webdavUrl}
-                              onChange={(e) =>
-                                setSyncDraft({ ...syncDraft, webdavUrl: e.target.value })
-                              }
-                              placeholder="https://dav.jianguoyun.com/dav"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="font-medium text-[var(--text-secondary)]">
-                              远程路径
-                            </span>
-                            <Input
-                              data-testid="sync-webdav-path"
-                              value={syncDraft.webdavPath}
-                              onChange={(e) =>
-                                setSyncDraft({ ...syncDraft, webdavPath: e.target.value })
-                              }
-                              placeholder="/dokeep/backup.json"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="font-medium text-[var(--text-secondary)]">用户名</span>
-                            <Input
-                              data-testid="sync-webdav-username"
-                              value={syncDraft.webdavUsername}
-                              onChange={(e) =>
-                                setSyncDraft({ ...syncDraft, webdavUsername: e.target.value })
-                              }
-                              placeholder="用户名"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="font-medium text-[var(--text-secondary)]">
-                              应用专用密码
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <Input
-                                data-testid="sync-webdav-password"
-                                type={showWebdavPwd ? 'text' : 'password'}
-                                value={syncDraft.webdavPassword}
-                                onChange={(e) =>
-                                  setSyncDraft({ ...syncDraft, webdavPassword: e.target.value })
-                                }
-                                placeholder="应用专用密码"
-                              />
-                              <Button
-                                variant="outline"
-                                size="icon"
-                                aria-label={showWebdavPwd ? '隐藏密码' : '显示密码'}
-                                onClick={() => setShowWebdavPwd((v) => !v)}
-                              >
-                                {showWebdavPwd ? (
-                                  <EyeOff className="h-3.5 w-3.5" />
-                                ) : (
-                                  <Eye className="h-3.5 w-3.5" />
-                                )}
-                              </Button>
-                            </div>
-                          </label>
-                        </div>
-                      )}
-
-                      {syncDraft.provider === 'gist' && (
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <label className="space-y-1">
-                            <span className="font-medium text-[var(--text-secondary)]">
-                              GitHub PAT（仅需 gist 权限）
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <Input
-                                data-testid="sync-gist-token"
-                                type={showGistToken ? 'text' : 'password'}
-                                value={syncDraft.gistToken}
-                                onChange={(e) =>
-                                  setSyncDraft({ ...syncDraft, gistToken: e.target.value })
-                                }
-                                placeholder="ghp_..."
-                              />
-                              <Button
-                                variant="outline"
-                                size="icon"
-                                aria-label={showGistToken ? '隐藏 Token' : '显示 Token'}
-                                onClick={() => setShowGistToken((v) => !v)}
-                              >
-                                {showGistToken ? (
-                                  <EyeOff className="h-3.5 w-3.5" />
-                                ) : (
-                                  <Eye className="h-3.5 w-3.5" />
-                                )}
-                              </Button>
-                            </div>
-                          </label>
-                          <label className="space-y-1">
-                            <span className="font-medium text-[var(--text-secondary)]">
-                              Gist ID（首次留空自动创建私有 Gist）
-                            </span>
-                            <Input
-                              data-testid="sync-gist-id"
-                              value={syncDraft.gistId}
-                              onChange={(e) =>
-                                setSyncDraft({ ...syncDraft, gistId: e.target.value })
-                              }
-                              placeholder="留空自动创建"
-                            />
-                          </label>
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap items-center gap-2 pt-2">
-                        <Button
-                          variant="primary"
-                          disabled={savingSection === 'sync'}
-                          onClick={() => void handleSaveSyncSection()}
-                        >
-                          {savingSection === 'sync' ? '保存中…' : '保存同步配置'}
-                        </Button>
-                        {isSyncDirty && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => {
-                              setSyncDraft({ ...settings.sync });
-                              setErrorState(null);
-                            }}
-                          >
-                            还原未保存修改
-                          </Button>
-                        )}
-                        {syncDraft.provider !== 'none' && (
-                          <>
-                            <Button
-                              variant="outline"
-                              disabled={syncing}
-                              onClick={() => void handleRunSync('merge')}
-                            >
-                              <Cloud className="h-3.5 w-3.5" />
-                              双向合并同步
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              disabled={syncing}
-                              onClick={() => void handleRunSync('push')}
-                            >
-                              仅推送
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              disabled={syncing}
-                              onClick={() => void handleRunSync('pull')}
-                            >
-                              仅拉取
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                    </div>
+                    <CloudSyncPanel
+                      draft={syncDraft}
+                      onChange={(next) => {
+                        setSyncTestResult(null);
+                        setSyncDraft(next);
+                      }}
+                      isDirty={isSyncDirty}
+                      saving={savingSection === 'sync'}
+                      syncing={syncing || syncRuntimeState.status === 'syncing'}
+                      activeSyncAction={activeSyncAction}
+                      runtimeBanner={
+                        syncDraft.provider !== 'none'
+                          ? {
+                              status: syncRuntimeState.status,
+                              lastSuccessAt:
+                                syncRuntimeState.lastSuccessAt ?? settings.sync.lastSyncedAt,
+                              lastError: syncRuntimeState.lastError,
+                              nextAutoSyncAt: syncRuntimeState.nextRetryAt,
+                              pendingChanges: Boolean(syncRuntimeState.dirtySince),
+                              retryCount: syncRuntimeState.retryCount,
+                              openConflictCount,
+                              message: syncRuntimeState.lastSummary,
+                            }
+                          : null
+                      }
+                      snapshotStats={{
+                        snapshotCount: stats.snapshotCount,
+                        snapshotCompressedBytes: stats.snapshotCompressedBytes,
+                      }}
+                      testResult={syncTestResult}
+                      testing={testingSync}
+                      onSave={handleSaveSyncSection}
+                      onReset={() => {
+                        setSyncDraft({ ...settings.sync });
+                        setSyncTestResult(null);
+                        setErrorState(null);
+                      }}
+                      onRunSync={handleRunSync}
+                      onTestConnection={handleTestSyncConnection}
+                      onDiscoverGists={handleDiscoverGists}
+                      onScrollToConflicts={() =>
+                        conflictSectionRef.current?.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'start',
+                        })
+                      }
+                    />
                   </SettingsCard>
 
                   <SettingsCard
