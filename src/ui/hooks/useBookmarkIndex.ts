@@ -2,8 +2,18 @@ import { liveQuery } from 'dexie';
 import { useEffect, useMemo, useState } from 'react';
 import { vaultDb } from '@/core/db';
 import { decompressText } from '@/core/db/compression';
-import { BookmarkSearchEngine } from '@/core/search/engine';
+import {
+  BookmarkSearchEngine,
+  type SearchHit,
+  searchBookmarksFallback,
+} from '@/core/search/engine';
 import type { BookmarkRecord } from '@/types';
+
+export interface BookmarkIndexHandle {
+  searchIds: (query: string) => string[];
+  searchDetailed: (query: string) => SearchHit[];
+  snapshotTexts?: Map<string, string>;
+}
 
 // 只订阅快照表。标星、修改批注和 AI 写回不应导致全部正文再次解压。
 function useSnapshotText(enabled: boolean) {
@@ -47,7 +57,11 @@ function useSnapshotText(enabled: boolean) {
 }
 
 // 在渲染完成后分片更新索引。查询变化只执行检索，不会重启索引任务。
-export function useBookmarkIndex(records: BookmarkRecord[], fullText = false, enabled = true) {
+export function useBookmarkIndex(
+  records: BookmarkRecord[],
+  fullText = false,
+  enabled = true,
+): BookmarkIndexHandle | undefined {
   const texts = useSnapshotText(fullText && enabled);
   const [engine] = useState(() => new BookmarkSearchEngine());
   const [ready, setReady] = useState<{ records: BookmarkRecord[]; texts?: Map<string, string> }>();
@@ -72,33 +86,29 @@ export function useBookmarkIndex(records: BookmarkRecord[], fullText = false, en
     run();
     return () => clearTimeout(timer);
   }, [engine, records, texts, enabled]);
-  return useMemo(() => {
+
+  return useMemo<BookmarkIndexHandle | undefined>(() => {
     if (!enabled) return undefined;
-    if (ready?.records === records && ready.texts === texts) return engine;
-    // 首屏建索引期间先匹配字面值，完成后自动切回完整的前缀、模糊及加权检索。
+    if (ready?.records === records && ready.texts === texts) {
+      return {
+        searchIds(query: string) {
+          return engine.searchIds(query);
+        },
+        searchDetailed(query: string) {
+          return engine.searchDetailed(query, records, texts);
+        },
+        snapshotTexts: texts,
+      };
+    }
+    // 首屏建索引期间走轻量兜底检索（同样完整支持高级查询语法与上下文摘录），完成后自动切回完整索引加速。
     return {
       searchIds(query: string) {
-        const terms = query.trim().toLowerCase().split(/\s+/);
-        const ids: string[] = [];
-        for (const b of records) {
-          const value = [
-            b.title,
-            b.author,
-            b.discourseCategory,
-            b.note,
-            b.summary,
-            b.excerpt,
-            b.legacySummary,
-            ...b.tags,
-            ...b.discourseTags,
-            texts?.get(b.id),
-          ]
-            .join(' ')
-            .toLowerCase();
-          if (terms.every((term) => value.includes(term))) ids.push(b.id);
-        }
-        return ids;
+        return searchBookmarksFallback(query, records, texts).map((hit) => hit.id);
       },
+      searchDetailed(query: string) {
+        return searchBookmarksFallback(query, records, texts);
+      },
+      snapshotTexts: texts,
     };
   }, [records, enabled, texts, ready, engine]);
 }

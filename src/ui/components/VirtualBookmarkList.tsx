@@ -5,6 +5,11 @@ import { groupBookmarksByTopic, type TopicBookmarkGroup } from '@/ui/lib/topic-g
 import { BookmarkCard, EmptyBookmarksState } from './BookmarkCard';
 import { PendingDeleteCard } from './PendingDeleteCard';
 
+export interface SearchMatchDisplayInfo {
+  fieldLabel?: string;
+  snippet?: string;
+}
+
 export interface VirtualBookmarkListProps {
   bookmarks: BookmarkRecord[];
   /** 可选：已按原帖聚合好的列表；不传时按 bookmarks 单条平铺渲染 */
@@ -13,6 +18,10 @@ export interface VirtualBookmarkListProps {
   selectedId?: string | null;
   sortBy?: BookmarkSortBy;
   sortOrder?: SortOrder;
+  /** 搜索命中的高亮关键词列表，透传给 BookmarkCard */
+  searchHighlightTerms?: string[];
+  /** 按 bookmarkId 索引的命中来源标签与摘录，透传给 BookmarkCard */
+  matchInfoById?: Map<string, SearchMatchDisplayInfo>;
   pendingDeleteKeys?: Set<string>;
   /** 兼容旧调用方的单条挂起集合 */
   pendingDeleteIds?: Set<string>;
@@ -36,6 +45,8 @@ export function VirtualBookmarkList({
   selectedId,
   sortBy = 'createdAt',
   sortOrder = 'desc',
+  searchHighlightTerms,
+  matchInfoById,
   pendingDeleteKeys,
   pendingDeleteIds,
   deleteDelayMs = 3000,
@@ -78,13 +89,29 @@ export function VirtualBookmarkList({
     [effectiveGroups, isRowPending],
   );
 
+  const resolveGroupMatchInfo = useCallback(
+    (group: TopicBookmarkGroup): SearchMatchDisplayInfo | undefined => {
+      if (!matchInfoById) return undefined;
+      const direct = matchInfoById.get(group.primary.id);
+      if (direct) return direct;
+      for (const item of group.items) {
+        const found = matchInfoById.get(item.id);
+        if (found) return found;
+      }
+      return undefined;
+    },
+    [matchInfoById],
+  );
+
   const estimateItemSize = useCallback(
     (index: number) => {
       const group = effectiveGroups[index];
-      if (group && isRowPending(group)) return 72;
+      if (!group) return 105;
+      if (isRowPending(group)) return 72;
+      if (resolveGroupMatchInfo(group)?.snippet) return 126;
       return 105;
     },
-    [effectiveGroups, isRowPending],
+    [effectiveGroups, isRowPending, resolveGroupMatchInfo],
   );
 
   const virtualizer = useVirtualizer({
@@ -122,6 +149,7 @@ export function VirtualBookmarkList({
           const item = group.primary;
           const isPendingDelete = isRowPending(group);
           const pendingKey = pendingDeleteKeys?.has(group.key) ? group.key : item.id;
+          const matchInfo = isPendingDelete ? undefined : resolveGroupMatchInfo(group);
 
           return (
             <div
@@ -153,6 +181,9 @@ export function VirtualBookmarkList({
                   selected={Boolean(selectedId && group.items.some((b) => b.id === selectedId))}
                   sortBy={sortBy}
                   sortOrder={sortOrder}
+                  highlightTerms={searchHighlightTerms}
+                  matchSnippet={matchInfo?.snippet}
+                  matchFieldLabel={matchInfo?.fieldLabel}
                   onOpenSnapshot={onOpenSnapshot}
                   onToggleRead={(b) => onToggleRead(b, group)}
                   onToggleStar={(b) => onToggleStar(b, group)}

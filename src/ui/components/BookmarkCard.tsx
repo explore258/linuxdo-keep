@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { BookmarkRecord, BookmarkSortBy, FolderRecord, SortOrder } from '@/types';
 import { CardTags } from '@/ui/components/CardTags';
+import { HighlightText } from '@/ui/components/HighlightText';
 import { Badge, Button, EmptyState } from '@/ui/components/ui/primitives';
 import { formatGroupFloorsBrief, type TopicBookmarkGroup } from '@/ui/lib/topic-grouping';
 import { cn, formatRelativeTime, validImportTimestamp } from '@/ui/lib/utils';
@@ -23,6 +24,12 @@ export interface BookmarkCardProps {
   selected?: boolean;
   sortBy?: BookmarkSortBy;
   sortOrder?: SortOrder;
+  /** 搜索命中的高亮关键词列表 */
+  highlightTerms?: string[];
+  /** 搜索命中的上下文摘录（如批注/正文/链接摘录） */
+  matchSnippet?: string;
+  /** 搜索命中来源标签（如「批注命中」「正文命中」） */
+  matchFieldLabel?: string;
   onOpenSnapshot: (bookmarkId: string) => void;
   onToggleRead: (bookmark: BookmarkRecord) => void;
   onToggleStar?: (bookmark: BookmarkRecord) => void;
@@ -39,6 +46,9 @@ export function BookmarkCard({
   selected = false,
   sortBy = 'createdAt',
   sortOrder = 'desc',
+  highlightTerms,
+  matchSnippet,
+  matchFieldLabel,
   onOpenSnapshot,
   onToggleRead,
   onToggleStar,
@@ -71,6 +81,8 @@ export function BookmarkCard({
   const fallbackTags = effectiveTags.length === 0;
   const tags = fallbackTags ? effectiveDiscourseTags : effectiveTags;
   const floorsBrief = group && isMultiPost ? formatGroupFloorsBrief(group.items) : '';
+  const previewSummary = bookmark.summary || bookmark.excerpt || bookmark.legacySummary;
+  const hasHighlightTerms = Boolean(highlightTerms && highlightTerms.length > 0);
 
   return (
     <article
@@ -94,14 +106,45 @@ export function BookmarkCard({
             <span className="sr-only">未读：</span>
           </>
         )}
-        <span className="line-clamp-2 wrap-anywhere">{bookmark.title}</span>
+        <span className="line-clamp-2 wrap-anywhere">
+          {hasHighlightTerms ? (
+            <HighlightText text={bookmark.title} terms={highlightTerms} />
+          ) : (
+            bookmark.title
+          )}
+        </span>
       </button>
 
       {/* 列表预览优先展示已采纳摘要 */}
-      {(bookmark.summary || bookmark.excerpt || bookmark.legacySummary) && (
+      {previewSummary && (
         <p className="dokeep-card-gutter mt-1 line-clamp-2 text-[12px] leading-[1.45] text-[var(--text-secondary)]">
-          {bookmark.summary || bookmark.excerpt || bookmark.legacySummary}
+          {hasHighlightTerms ? (
+            <HighlightText text={previewSummary} terms={highlightTerms} />
+          ) : (
+            previewSummary
+          )}
         </p>
+      )}
+
+      {/* 搜索命中上下文摘录条（批注 / 正文 / 链接等） */}
+      {matchSnippet && (
+        <div
+          data-testid="card-search-snippet"
+          className="dokeep-card-gutter mt-1 flex items-baseline gap-1.5 text-[11px] leading-[1.4] text-[var(--text-muted)]"
+        >
+          {matchFieldLabel && (
+            <span className="shrink-0 rounded-[4px] bg-[var(--accent-soft)] px-1 py-0.5 text-[10px] font-medium leading-none text-[var(--accent-text)]">
+              {matchFieldLabel}
+            </span>
+          )}
+          <span className="min-w-0 truncate">
+            {hasHighlightTerms ? (
+              <HighlightText text={matchSnippet} terms={highlightTerms} />
+            ) : (
+              matchSnippet
+            )}
+          </span>
+        </div>
       )}
 
       {/* AI 错误或待审核提示 */}

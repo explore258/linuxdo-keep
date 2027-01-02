@@ -291,4 +291,31 @@ describe('BookmarkCard 组件渲染与交互', () => {
     expect(screen.queryByTestId('card-unread-dot')).not.toBeInTheDocument();
     expect(screen.getByTestId('card-read-toggle-btn')).toHaveAttribute('data-read-status', 'read');
   });
+
+  it('传入 highlightTerms、matchSnippet 与 matchFieldLabel 时高亮标题/摘要并展示命中摘录条', () => {
+    const { container } = render(
+      <BookmarkCard
+        bookmark={sampleBookmark}
+        folder={sampleFolder}
+        highlightTerms={['GPU', '50 美元', '并发索引']}
+        matchFieldLabel="批注命中"
+        matchSnippet="…生产库迁移前务必先建并发索引以防锁表…"
+        onOpenSnapshot={vi.fn()}
+        onToggleRead={vi.fn()}
+        onReclassify={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    const marks = Array.from(container.querySelectorAll('mark.dokeep-search-mark')).map(
+      (el) => el.textContent,
+    );
+    expect(marks).toContain('GPU');
+    expect(marks).toContain('50 美元');
+    expect(marks).toContain('并发索引');
+
+    const snippetRow = screen.getByTestId('card-search-snippet');
+    expect(snippetRow).toHaveTextContent('批注命中');
+    expect(snippetRow).toHaveTextContent('生产库迁移前务必先建并发索引以防锁表');
+  });
 });
