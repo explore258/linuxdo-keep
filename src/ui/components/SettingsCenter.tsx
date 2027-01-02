@@ -85,6 +85,7 @@ import {
   type ReaderPrefs,
 } from '@/types';
 import { AiReviewTable } from '@/ui/components/AiReviewTable';
+import { LiveAiReviewUndoBar } from '@/ui/components/AiReviewUndoBar';
 import { BatchSnapshotPanel } from '@/ui/components/BatchSnapshotPanel';
 import { FolderManagerPanel } from '@/ui/components/FolderManagerPanel';
 import { HelpCenterPanel } from '@/ui/components/HelpCenterPanel';
@@ -3886,6 +3887,7 @@ export function SettingsCenter({
                       前往三栏审核
                     </Button>
                   </div>
+                  <LiveAiReviewUndoBar onUndone={(_res, msg) => flash(msg)} />
                   <AiReviewTable
                     items={reviewItems}
                     folders={folders}

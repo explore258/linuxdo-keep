@@ -97,6 +97,76 @@ export interface AiSuggestion {
   estimatedTokens?: number;
 }
 
+export type AiReviewBatchAction = 'approve' | 'dismiss';
+
+export interface AiReviewBatchItemBeforeSnapshot {
+  folderId: string;
+  tags: string[];
+  tagMeta?: Record<string, TagMetaEntry>;
+  summary: string;
+  contentType: ContentType;
+  timeliness: Timeliness;
+  extractedLinks: ExtractedLink[];
+  aiStatus: AiStatus;
+  aiSuggestion?: AiSuggestion;
+  aiError?: string;
+  aiDismissed?: boolean;
+}
+
+export interface AiReviewBatchItemAfterSnapshot {
+  folderId: string;
+  tags: string[];
+  summary: string;
+  contentType: ContentType;
+  timeliness: Timeliness;
+  extractedLinks: ExtractedLink[];
+  aiStatus: AiStatus;
+  aiDismissed?: boolean;
+  fieldTimestamps: {
+    folderId?: number;
+    tags?: number;
+    ai?: number;
+  };
+  updatedAt: number;
+}
+
+export interface AiReviewBatchItemSnapshot {
+  bookmarkId: string;
+  title: string;
+  before: AiReviewBatchItemBeforeSnapshot;
+  after: AiReviewBatchItemAfterSnapshot;
+}
+
+export interface UndoAiReviewBatchSummary {
+  totalItems: number;
+  revertedCount: number;
+  partialCount: number;
+  preservedCount: number;
+  skippedCount: number;
+  fallbackInboxCount: number;
+  deletedFolderNames: string[];
+  preservedFolderNames: string[];
+  preservedFields: {
+    folderId: number;
+    tags: number;
+    ai: number;
+  };
+}
+
+/** 本机私有冷表：aiReviewBatches（记录最近 AI 审核批次以便精准撤销，绝不进入导出备份与云同步） */
+export interface AiReviewBatchRecord {
+  id: string;
+  action: AiReviewBatchAction;
+  createdAt: number;
+  status: 'active' | 'undone';
+  undoneAt?: number;
+  appliedCount: number;
+  createdFolderIds: string[];
+  createdFolderNames: string[];
+  items: AiReviewBatchItemSnapshot[];
+  lastUndoSummary?: UndoAiReviewBatchSummary;
+}
+
 /** 热表：bookmarks（单条 < 1 KB，保障侧边栏与虚拟列表毫秒级读取） */
 export interface BookmarkRecord {
   id: string; // `${topicId}:${postNumber}`

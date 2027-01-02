@@ -85,6 +85,7 @@ export interface ReviewWorkspaceProps {
   busy: boolean;
   draft: ReviewDraft | undefined;
   sessionSummary: ReviewSessionSummary | null;
+  undoBar?: React.ReactNode;
   hasReturnView: boolean;
   showBackToList?: boolean;
   pendingDirtyAction: { label: string; onConfirm: () => void } | null;
@@ -113,6 +114,7 @@ export function ReviewWorkspace({
   busy,
   draft,
   sessionSummary,
+  undoBar,
   hasReturnView,
   showBackToList = false,
   pendingDirtyAction,
@@ -241,6 +243,7 @@ export function ReviewWorkspace({
               </Button>
             )}
           </div>
+          {undoBar && <div className="pt-2 text-left">{undoBar}</div>}
         </div>
       </div>
     );

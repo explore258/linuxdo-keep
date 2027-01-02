@@ -4,6 +4,7 @@ import type { NativeCleanupCandidate, NativeCleanupGrant } from '@/core/sync/nat
 import { withTagNames } from '@/core/tags/normalize';
 import {
   type AiQueueRecord,
+  type AiReviewBatchRecord,
   type BookmarkRecord,
   DEFAULT_FOLDERS,
   type FolderRecord,
@@ -69,6 +70,7 @@ export class VaultDatabase extends Dexie {
   tombstones!: EntityTable<TombstoneRecord, 'id'>;
   mergeConflicts!: EntityTable<MergeConflictRecord, 'id'>;
   snapshotHistory!: EntityTable<SnapshotHistoryRecord, 'bookmarkId'>;
+  aiReviewBatches!: EntityTable<AiReviewBatchRecord, 'id'>;
 
   constructor(dbName = 'dokeep_db') {
     super(dbName);
@@ -113,6 +115,10 @@ export class VaultDatabase extends Dexie {
     this.version(6).stores({
       nativeCleanupGrant: 'key',
       nativeCleanupQueue: 'key, batchId, state',
+    });
+    // v7：仅新增本机私有 AI 审核批次历史表（不迁移既有表，升级不联网，不入导出与云同步）
+    this.version(7).stores({
+      aiReviewBatches: 'id, createdAt, status',
     });
     // 读取历史记录时兼容对象标签，不升级库版本、不批量改写用户收藏。
     this.bookmarks.hook('reading', (record) =>

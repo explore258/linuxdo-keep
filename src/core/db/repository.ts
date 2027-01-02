@@ -8,6 +8,8 @@ import {
   type TagStat,
 } from '@/core/tags/normalize';
 import type {
+  AiReviewBatchItemSnapshot,
+  AiReviewBatchRecord,
   AiStatus,
   AiSuggestion,
   AliveStatus,
@@ -24,6 +26,7 @@ import type {
   SnapshotHistoryRecord,
   SnapshotRecord,
   StorageStats,
+  UndoAiReviewBatchSummary,
 } from '@/types';
 import { compressText, decompressText } from './compression';
 import { ensureDefaultFolders, type VaultDatabase, vaultDb } from './index';
@@ -35,6 +38,7 @@ import {
   initFolderFieldTimestamps,
   initTagMeta,
   makeTombstoneId,
+  maxFieldTimestamp,
   stableHash,
   stableStringify,
   stampBookmarkFieldsFromRecord,
@@ -1816,9 +1820,74 @@ export interface BatchApproveResult {
   skippedCount: number;
   skippedItems: BatchReviewSkipItem[];
   createdFolders: string[];
+  batchId?: string;
 }
 
-/** 批量采纳待审核 AI 建议（单次事务落库，支持去重、冻结版本复核、新建分类去重与标签归一化） */
+const MAX_AI_REVIEW_BATCH_HISTORY = 10;
+
+function cloneValue<T>(value: T): T {
+  if (value === undefined || value === null || typeof value !== 'object') {
+    return value;
+  }
+  return structuredClone(value);
+}
+
+function buildAiReviewBatchItemSnapshot(
+  before: BookmarkRecord,
+  after: BookmarkRecord,
+): AiReviewBatchItemSnapshot {
+  return {
+    bookmarkId: before.id,
+    title: before.title,
+    before: {
+      folderId: before.folderId,
+      tags: [...before.tags],
+      ...(before.tagMeta ? { tagMeta: cloneValue(before.tagMeta) } : {}),
+      summary: before.summary,
+      contentType: before.contentType,
+      timeliness: before.timeliness,
+      extractedLinks: cloneValue(before.extractedLinks),
+      aiStatus: before.aiStatus,
+      ...(before.aiSuggestion ? { aiSuggestion: cloneValue(before.aiSuggestion) } : {}),
+      ...(before.aiError !== undefined ? { aiError: before.aiError } : {}),
+      ...(before.aiDismissed !== undefined ? { aiDismissed: before.aiDismissed } : {}),
+    },
+    after: {
+      folderId: after.folderId,
+      tags: [...after.tags],
+      summary: after.summary,
+      contentType: after.contentType,
+      timeliness: after.timeliness,
+      extractedLinks: cloneValue(after.extractedLinks),
+      aiStatus: after.aiStatus,
+      ...(after.aiDismissed !== undefined ? { aiDismissed: after.aiDismissed } : {}),
+      fieldTimestamps: {
+        ...(after.fieldTimestamps?.folderId !== undefined
+          ? { folderId: after.fieldTimestamps.folderId }
+          : {}),
+        ...(after.fieldTimestamps?.tags !== undefined ? { tags: after.fieldTimestamps.tags } : {}),
+        ...(after.fieldTimestamps?.ai !== undefined ? { ai: after.fieldTimestamps.ai } : {}),
+      },
+      updatedAt: after.updatedAt,
+    },
+  };
+}
+
+async function writeAiReviewBatchAndPruneInTx(
+  db: VaultDatabase,
+  record: AiReviewBatchRecord,
+): Promise<void> {
+  await db.aiReviewBatches.put(record);
+  const allBatches = await db.aiReviewBatches.orderBy('createdAt').reverse().toArray();
+  if (allBatches.length > MAX_AI_REVIEW_BATCH_HISTORY) {
+    const staleIds = allBatches.slice(MAX_AI_REVIEW_BATCH_HISTORY).map((b) => b.id);
+    if (staleIds.length > 0) {
+      await db.aiReviewBatches.bulkDelete(staleIds);
+    }
+  }
+}
+
+/** 批量采纳待审核 AI 建议（单次事务落库，支持去重、冻结版本复核、新建分类去重、标签归一化与批次撤销记录） */
 export async function applyAiSuggestionsBatch(
   bookmarkIds: string[],
   options: {
@@ -1845,7 +1914,7 @@ export async function applyAiSuggestionsBatch(
   }
 
   const now = Date.now();
-  return db.transaction('rw', [db.folders, db.bookmarks], async () => {
+  return db.transaction('rw', [db.folders, db.bookmarks, db.aiReviewBatches], async () => {
     const [folders, allBookmarks] = await Promise.all([
       db.folders.toArray(),
       db.bookmarks.toArray(),
@@ -1866,6 +1935,7 @@ export async function applyAiSuggestionsBatch(
     );
     const createdFolders: FolderRecord[] = [];
     const changedBookmarks: BookmarkRecord[] = [];
+    const batchSnapshots: AiReviewBatchItemSnapshot[] = [];
     const appliedIds: string[] = [];
     const skippedItems: BatchReviewSkipItem[] = [];
 
@@ -1965,14 +2035,19 @@ export async function applyAiSuggestionsBatch(
         finalTags.length !== bookmark.tags.length ||
         finalTags.some((tag, idx) => tag !== bookmark.tags[idx]);
       if (tagsChanged) batchFields.push('tags');
-      const clocks = stampBookmarkFieldsFromRecord(bookmark, batchFields, now);
+      const itemTs = Math.max(
+        now,
+        bookmark.updatedAt + 1,
+        maxFieldTimestamp(bookmark.fieldTimestamps) + 1,
+      );
+      const clocks = stampBookmarkFieldsFromRecord(bookmark, batchFields, itemTs);
 
-      changedBookmarks.push({
+      const updatedBookmark: BookmarkRecord = {
         ...bookmark,
         folderId: targetFolderId,
         tags: finalTags,
         tagMeta: tagsChanged
-          ? diffTagMeta(bookmark.tags, finalTags, bookmark.tagMeta, now, bookmark.updatedAt)
+          ? diffTagMeta(bookmark.tags, finalTags, bookmark.tagMeta, itemTs, bookmark.updatedAt)
           : bookmark.tagMeta,
         summary: nextSummary,
         contentType: suggestion.contentType,
@@ -1981,9 +2056,11 @@ export async function applyAiSuggestionsBatch(
         aiStatus: 'done',
         aiSuggestion: undefined,
         aiError: undefined,
-        updatedAt: now,
+        updatedAt: itemTs,
         ...clocks,
-      });
+      };
+      changedBookmarks.push(updatedBookmark);
+      batchSnapshots.push(buildAiReviewBatchItemSnapshot(bookmark, updatedBookmark));
       appliedIds.push(id);
     }
 
@@ -1994,12 +2071,29 @@ export async function applyAiSuggestionsBatch(
       await db.bookmarks.bulkPut(changedBookmarks);
     }
 
+    let batchId: string | undefined;
+    if (changedBookmarks.length > 0) {
+      batchId = `ai_batch_${now}_${crypto.randomUUID().slice(0, 8)}`;
+      const batchRecord: AiReviewBatchRecord = {
+        id: batchId,
+        action: 'approve',
+        createdAt: now,
+        status: 'active',
+        appliedCount: changedBookmarks.length,
+        createdFolderIds: createdFolders.map((f) => f.id),
+        createdFolderNames: createdFolders.map((f) => f.name),
+        items: batchSnapshots,
+      };
+      await writeAiReviewBatchAndPruneInTx(db, batchRecord);
+    }
+
     return {
       appliedCount: changedBookmarks.length,
       appliedIds,
       skippedCount: skippedItems.length,
       skippedItems,
       createdFolders: createdFolders.map((f) => f.name),
+      ...(batchId ? { batchId } : {}),
     };
   });
 }
@@ -2009,12 +2103,13 @@ export interface BatchDismissResult {
   dismissedIds: string[];
   skippedCount: number;
   skippedItems: BatchReviewSkipItem[];
+  batchId?: string;
 }
 
-/** 批量忽略待审核 AI 建议（单次事务落库，支持去重与冻结建议版本复核） */
+/** 批量忽略待审核 AI 建议（单次事务落库，支持去重、冻结建议版本复核与批次撤销记录） */
 export async function dismissAiSuggestionsBatchDetailed(
   bookmarkIds: string[],
-  options?: { expectedSuggestions?: Record<string, string> },
+  options?: { expectedSuggestions?: Record<string, string>; recordBatch?: boolean },
   db: VaultDatabase = vaultDb,
 ): Promise<BatchDismissResult> {
   const uniqueIds = Array.from(new Set(bookmarkIds.filter(Boolean)));
@@ -2022,9 +2117,10 @@ export async function dismissAiSuggestionsBatchDetailed(
     return { dismissedCount: 0, dismissedIds: [], skippedCount: 0, skippedItems: [] };
   }
   const now = Date.now();
-  return db.transaction('rw', [db.bookmarks], async () => {
+  return db.transaction('rw', [db.bookmarks, db.aiReviewBatches], async () => {
     const records = await db.bookmarks.bulkGet(uniqueIds);
     const toUpdate: BookmarkRecord[] = [];
+    const batchSnapshots: AiReviewBatchItemSnapshot[] = [];
     const dismissedIds: string[] = [];
     const skippedItems: BatchReviewSkipItem[] = [];
 
@@ -2051,25 +2147,50 @@ export async function dismissAiSuggestionsBatchDetailed(
         skippedItems.push({ id, reason: 'suggestion_changed', title: bookmark.title });
         continue;
       }
-      toUpdate.push({
+      const itemTs = Math.max(
+        now,
+        bookmark.updatedAt + 1,
+        maxFieldTimestamp(bookmark.fieldTimestamps) + 1,
+      );
+      const updatedBookmark: BookmarkRecord = {
         ...bookmark,
         aiStatus: 'skipped' as const,
         aiDismissed: true,
         aiSuggestion: undefined,
-        updatedAt: now,
-        ...stampBookmarkFieldsFromRecord(bookmark, ['ai'], now),
-      });
+        updatedAt: itemTs,
+        ...stampBookmarkFieldsFromRecord(bookmark, ['ai'], itemTs),
+      };
+      toUpdate.push(updatedBookmark);
+      batchSnapshots.push(buildAiReviewBatchItemSnapshot(bookmark, updatedBookmark));
       dismissedIds.push(id);
     }
 
     if (toUpdate.length > 0) {
       await db.bookmarks.bulkPut(toUpdate);
     }
+
+    let batchId: string | undefined;
+    if (toUpdate.length > 0 && options?.recordBatch !== false) {
+      batchId = `ai_batch_${now}_${crypto.randomUUID().slice(0, 8)}`;
+      const batchRecord: AiReviewBatchRecord = {
+        id: batchId,
+        action: 'dismiss',
+        createdAt: now,
+        status: 'active',
+        appliedCount: toUpdate.length,
+        createdFolderIds: [],
+        createdFolderNames: [],
+        items: batchSnapshots,
+      };
+      await writeAiReviewBatchAndPruneInTx(db, batchRecord);
+    }
+
     return {
       dismissedCount: toUpdate.length,
       dismissedIds,
       skippedCount: skippedItems.length,
       skippedItems,
+      ...(batchId ? { batchId } : {}),
     };
   });
 }
@@ -2081,6 +2202,286 @@ export async function dismissAiSuggestionsBatch(
 ): Promise<number> {
   const res = await dismissAiSuggestionsBatchDetailed(bookmarkIds, undefined, db);
   return res.dismissedCount;
+}
+
+export interface UndoAiReviewBatchResult {
+  found: boolean;
+  alreadyUndone: boolean;
+  batchId: string;
+  action?: 'approve' | 'dismiss';
+  summary: UndoAiReviewBatchSummary;
+}
+
+function emptyUndoSummary(): UndoAiReviewBatchSummary {
+  return {
+    totalItems: 0,
+    revertedCount: 0,
+    partialCount: 0,
+    preservedCount: 0,
+    skippedCount: 0,
+    fallbackInboxCount: 0,
+    deletedFolderNames: [],
+    preservedFolderNames: [],
+    preservedFields: {
+      folderId: 0,
+      tags: 0,
+      ai: 0,
+    },
+  };
+}
+
+/** 查询最近可撤销的 AI 审核批次（按创建时间倒序） */
+export async function listUndoableAiReviewBatches(
+  limit = 5,
+  db: VaultDatabase = vaultDb,
+): Promise<AiReviewBatchRecord[]> {
+  if (limit <= 0) return [];
+  const rows = await db.aiReviewBatches.where('status').equals('active').toArray();
+  rows.sort((a, b) => b.createdAt - a.createdAt);
+  return rows.slice(0, limit);
+}
+
+/**
+ * 精准条件撤销一次 AI 审核批次（单次原子事务，严格幂等）：
+ * - 仅回退本批尚未被再次修改的字段组（folderId / tags / ai 独立判定）
+ * - 完整保留后续手工编辑、跨端同步合并变更与所有非 AI 字段
+ * - 已删除、进回收站、被远端墓碑隔离或已重建的记录直接跳过绝不复活
+ * - 回退字段严格推进单调时钟，防止旧备份同步反冲
+ * - 仅在新建分类仍为空且未被编辑时安全清理
+ */
+export async function undoAiReviewBatch(
+  batchId: string,
+  db: VaultDatabase = vaultDb,
+): Promise<UndoAiReviewBatchResult> {
+  await ensureDefaultFolders(db);
+  return db.transaction('rw', [db.aiReviewBatches, db.bookmarks, db.folders], async () => {
+    const batch = await db.aiReviewBatches.get(batchId);
+    if (!batch) {
+      return {
+        found: false,
+        alreadyUndone: false,
+        batchId,
+        summary: emptyUndoSummary(),
+      };
+    }
+    if (batch.status === 'undone') {
+      return {
+        found: true,
+        alreadyUndone: true,
+        batchId: batch.id,
+        action: batch.action,
+        summary: batch.lastUndoSummary ? cloneValue(batch.lastUndoSummary) : emptyUndoSummary(),
+      };
+    }
+
+    const [allBookmarks, allFolders] = await Promise.all([
+      db.bookmarks.toArray(),
+      db.folders.toArray(),
+    ]);
+    const bookmarkMap = new Map(allBookmarks.map((b) => [b.id, b]));
+    const folderById = new Map(allFolders.map((f) => [f.id, f]));
+
+    const summary: UndoAiReviewBatchSummary = {
+      ...emptyUndoSummary(),
+      totalItems: batch.items.length,
+    };
+
+    const bookmarksToPut: BookmarkRecord[] = [];
+    const now = Date.now();
+
+    for (const item of batch.items) {
+      const current = bookmarkMap.get(item.bookmarkId);
+      if (
+        !current ||
+        current.deletedAt !== undefined ||
+        current.quarantinedByTombstoneAt !== undefined ||
+        (current.recreatedAt !== undefined && current.recreatedAt > batch.createdAt)
+      ) {
+        summary.skippedCount += 1;
+        continue;
+      }
+
+      const revertedFields: BookmarkFieldGroup[] = [];
+      let itemPreservedAny = false;
+
+      // 1. folderId 字段组
+      let nextFolderId = current.folderId;
+      const batchChangedFolder = item.before.folderId !== item.after.folderId;
+      if (batchChangedFolder) {
+        const currFolderTs = current.fieldTimestamps?.folderId ?? current.updatedAt;
+        if (
+          current.folderId === item.after.folderId &&
+          item.after.fieldTimestamps.folderId !== undefined &&
+          currFolderTs === item.after.fieldTimestamps.folderId
+        ) {
+          if (folderById.has(item.before.folderId)) {
+            nextFolderId = item.before.folderId;
+          } else {
+            nextFolderId = 'inbox';
+            summary.fallbackInboxCount += 1;
+          }
+          revertedFields.push('folderId');
+        } else {
+          summary.preservedFields.folderId += 1;
+          itemPreservedAny = true;
+        }
+      }
+
+      // 2. tags 字段组
+      let nextTags = current.tags;
+      const batchChangedTags =
+        stableStringify(item.before.tags) !== stableStringify(item.after.tags);
+      if (batchChangedTags) {
+        const currTagsTs = current.fieldTimestamps?.tags ?? current.updatedAt;
+        if (
+          stableStringify(current.tags) === stableStringify(item.after.tags) &&
+          item.after.fieldTimestamps.tags !== undefined &&
+          currTagsTs === item.after.fieldTimestamps.tags
+        ) {
+          nextTags = [...item.before.tags];
+          revertedFields.push('tags');
+        } else {
+          summary.preservedFields.tags += 1;
+          itemPreservedAny = true;
+        }
+      }
+
+      // 3. ai 字段组
+      let nextSummary = current.summary;
+      let nextContentType = current.contentType;
+      let nextTimeliness = current.timeliness;
+      let nextExtractedLinks = current.extractedLinks;
+      let nextAiStatus = current.aiStatus;
+      let nextAiSuggestion = current.aiSuggestion;
+      let nextAiError = current.aiError;
+      let nextAiDismissed = current.aiDismissed;
+
+      const expectedAfterAi = {
+        summary: item.after.summary,
+        contentType: item.after.contentType,
+        timeliness: item.after.timeliness,
+        extractedLinks: item.after.extractedLinks,
+        aiStatus: item.after.aiStatus,
+        aiSuggestion: undefined,
+        aiError: undefined,
+        aiDismissed: item.after.aiDismissed,
+      };
+      const currAiTs = current.fieldTimestamps?.ai ?? current.updatedAt;
+      if (
+        stableStringify(getBookmarkFieldGroupValue(current, 'ai')) ===
+          stableStringify(expectedAfterAi) &&
+        item.after.fieldTimestamps.ai !== undefined &&
+        currAiTs === item.after.fieldTimestamps.ai
+      ) {
+        nextSummary = item.before.summary;
+        nextContentType = item.before.contentType;
+        nextTimeliness = item.before.timeliness;
+        nextExtractedLinks = cloneValue(item.before.extractedLinks);
+        nextAiStatus = item.before.aiStatus;
+        nextAiSuggestion = item.before.aiSuggestion
+          ? cloneValue(item.before.aiSuggestion)
+          : undefined;
+        nextAiError = item.before.aiError;
+        nextAiDismissed = item.before.aiDismissed;
+        revertedFields.push('ai');
+      } else {
+        summary.preservedFields.ai += 1;
+        itemPreservedAny = true;
+      }
+
+      if (revertedFields.length > 0) {
+        const undoTs = Math.max(
+          now,
+          current.updatedAt + 1,
+          maxFieldTimestamp(current.fieldTimestamps) + 1,
+        );
+        const clocks = stampBookmarkFieldsFromRecord(current, revertedFields, undoTs);
+        const nextTagMeta = revertedFields.includes('tags')
+          ? diffTagMeta(current.tags, nextTags, current.tagMeta, undoTs, current.updatedAt)
+          : current.tagMeta;
+
+        const updated: BookmarkRecord = {
+          ...current,
+          folderId: nextFolderId,
+          tags: nextTags,
+          tagMeta: nextTagMeta,
+          summary: nextSummary,
+          contentType: nextContentType,
+          timeliness: nextTimeliness,
+          extractedLinks: nextExtractedLinks,
+          aiStatus: nextAiStatus,
+          aiSuggestion: nextAiSuggestion,
+          aiError: nextAiError,
+          aiDismissed: nextAiDismissed,
+          updatedAt: undoTs,
+          ...clocks,
+        };
+        bookmarksToPut.push(updated);
+        bookmarkMap.set(updated.id, updated);
+
+        if (itemPreservedAny) {
+          summary.partialCount += 1;
+        } else {
+          summary.revertedCount += 1;
+        }
+      } else if (itemPreservedAny) {
+        summary.preservedCount += 1;
+      }
+    }
+
+    if (bookmarksToPut.length > 0) {
+      await db.bookmarks.bulkPut(bookmarksToPut);
+    }
+
+    // 4. 安全清理本批自动新建且仍为空、未被手工编辑的分类
+    const referencedFolderIds = new Set<string>();
+    for (const b of bookmarkMap.values()) {
+      referencedFolderIds.add(b.folderId);
+    }
+
+    const folderIdsToDelete: string[] = [];
+    for (let idx = 0; idx < batch.createdFolderIds.length; idx++) {
+      const folderId = batch.createdFolderIds[idx]!;
+      const folder = folderById.get(folderId);
+      if (!folder) continue;
+      const expectedName = batch.createdFolderNames[idx];
+      const isSystem = Boolean(folder.isSystem || folder.id === 'inbox');
+      const isUnreferenced = !referencedFolderIds.has(folder.id);
+      const isUntouched =
+        folder.createdAt === batch.createdAt &&
+        (folder.updatedAt ?? folder.createdAt) === batch.createdAt &&
+        maxFieldTimestamp(folder.fieldTimestamps) <= batch.createdAt &&
+        (expectedName === undefined || folder.name === expectedName);
+
+      if (!isSystem && isUnreferenced && isUntouched) {
+        folderIdsToDelete.push(folder.id);
+        summary.deletedFolderNames.push(folder.name);
+      } else {
+        summary.preservedFolderNames.push(folder.name);
+      }
+    }
+
+    if (folderIdsToDelete.length > 0) {
+      await db.folders.bulkDelete(folderIdsToDelete);
+    }
+
+    const undoneAt = Math.max(now, batch.createdAt + 1);
+    const updatedBatch: AiReviewBatchRecord = {
+      ...batch,
+      status: 'undone',
+      undoneAt,
+      lastUndoSummary: summary,
+    };
+    await db.aiReviewBatches.put(updatedBatch);
+
+    return {
+      found: true,
+      alreadyUndone: false,
+      batchId: batch.id,
+      action: batch.action,
+      summary,
+    };
+  });
 }
 
 // 列表只需热表中的快照标记和字节数，原文字符数及精确占用仅在空间页读取。

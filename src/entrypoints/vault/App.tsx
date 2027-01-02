@@ -74,6 +74,7 @@ import {
   getSnapshotContent,
   getSnapshotHistory,
   getSuggestionVersion,
+  listUndoableAiReviewBatches,
   markAllBookmarksRead,
   moveBookmarksFolderBatch,
   permanentlyDeleteBookmarksBatch,
@@ -85,6 +86,7 @@ import {
   softDeleteBookmark,
   softDeleteBookmarksBatch,
   toggleBookmarkStar,
+  undoAiReviewBatch,
   unifyTopicBookmarksFolder,
   updateBookmarkNote,
   updateBookmarksReadStatusBatch,
@@ -103,6 +105,7 @@ import {
 import { exportBookmarksToObsidianMarkdown } from '@/core/sync/exporter';
 import { computeTagStats, getPromotableDiscourseTags } from '@/core/tags/normalize';
 import type { BookmarkRecord, BookmarkSortBy, ReaderPrefs, ReadStatus, SortOrder } from '@/types';
+import { AiReviewUndoBar, formatUndoAiReviewBatchSummary } from '@/ui/components/AiReviewUndoBar';
 import { BulkActionBar } from '@/ui/components/BulkActionBar';
 import { CardTags } from '@/ui/components/CardTags';
 import { CommandSearch } from '@/ui/components/CommandSearch';
@@ -974,6 +977,11 @@ export function VaultFullPageApp() {
     null,
   );
   const activeHistory = liveActiveHistory ?? null;
+
+  // 实时订阅最近可撤销的 AI 审核批次（本机私有表）
+  const liveUndoableAiBatches = useLiveQuery(() => listUndoableAiReviewBatches(5), [], []);
+  const undoableAiBatches = liveUndoableAiBatches ?? [];
+  const [lastUndoResultMessage, setLastUndoResultMessage] = useState<string | null>(null);
 
   const resolveCurrentVisibleFloorId = useCallback((): string => {
     const fallback = activeBookmark?.id ?? '';
@@ -2240,6 +2248,30 @@ export function VaultFullPageApp() {
     const frozen = freezeReviewBatch(reviewBatchMeta.reviewItems, 'dismiss', false);
     setPendingBatchAction(frozen);
   };
+
+  const handleUndoAiReviewBatch = useCallback(
+    async (batchId: string) => {
+      if (reviewActionLockRef.current) return;
+      reviewActionLockRef.current = true;
+      setBatchReviewBusy(true);
+      try {
+        const res = await undoAiReviewBatch(batchId);
+        const msg = formatUndoAiReviewBatchSummary(res);
+        setLastUndoResultMessage(msg);
+        flash(msg);
+        return res;
+      } catch (err) {
+        const msg = `撤销失败（事务已回滚，未写入改动）：${(err as Error).message}`;
+        setLastUndoResultMessage(msg);
+        flash(msg);
+        return undefined;
+      } finally {
+        reviewActionLockRef.current = false;
+        setBatchReviewBusy(false);
+      }
+    },
+    [flash],
+  );
 
   const handleBatchClassifyInbox = async () => {
     if (inboxClassifiableIds.length === 0) {
@@ -4493,6 +4525,18 @@ export function VaultFullPageApp() {
               </div>
             )}
 
+            {/* AI 审核批次撤销条（即使待审核队列全部采纳清空，仍可在此一键精准回退） */}
+            {isReviewView && (
+              <AiReviewUndoBar
+                batches={undoableAiBatches}
+                busy={batchReviewBusy}
+                compact
+                lastResultMessage={lastUndoResultMessage}
+                onDismissResult={() => setLastUndoResultMessage(null)}
+                onUndo={handleUndoAiReviewBatch}
+              />
+            )}
+
             {/* 待整理目录顶部一键 AI 整理条 */}
             {selectedFolderId === 'inbox' && inboxClassifiableIds.length > 0 && (
               <div
@@ -4994,6 +5038,16 @@ export function VaultFullPageApp() {
               busy={batchReviewBusy}
               draft={activeBookmark ? reviewDrafts[activeBookmark.id] : undefined}
               sessionSummary={reviewSessionSummary}
+              undoBar={
+                <AiReviewUndoBar
+                  batches={undoableAiBatches}
+                  busy={batchReviewBusy}
+                  compact
+                  lastResultMessage={lastUndoResultMessage}
+                  onDismissResult={() => setLastUndoResultMessage(null)}
+                  onUndo={handleUndoAiReviewBatch}
+                />
+              }
               hasReturnView={Boolean(savedReturnView)}
               showBackToList={isNarrowLayout}
               pendingDirtyAction={pendingDirtyAction}

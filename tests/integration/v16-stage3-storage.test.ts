@@ -210,14 +210,15 @@ describe('v1.6.0 阶段 3 冷存储结构化、旧库兼容、备份隔离与性
     ]);
     v4.close();
 
-    // 2. 用 v6 打开旧库，核对旧数据完整且无隐式清理授权
+    // 2. 用 v7 打开旧库，核对旧数据完整且无隐式清理授权
     const db = createVaultDb(dbName);
     openDbs.push(db);
     await db.open();
-    expect(db.verno).toBe(6);
+    expect(db.verno).toBe(7);
     expect(await db.nativeCleanupGrant.count()).toBe(0);
     expect(await db.nativeCleanupQueue.count()).toBe(0);
     expect(await db.snapshotHistory.count()).toBe(0);
+    expect(await db.aiReviewBatches.count()).toBe(0);
 
     const b1 = await db.bookmarks.get('101:1');
     const b2 = await db.bookmarks.get('101:5');
