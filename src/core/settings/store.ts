@@ -251,7 +251,7 @@ export function mergeSettings(partial?: Partial<AppSettings> | null): AppSetting
     : VALID_NIGHT_THEMES.includes(normalizedTheme as NightAppTheme)
       ? (normalizedTheme as NightAppTheme)
       : DEFAULT_SETTINGS.nightTheme;
-  return {
+  const merged: AppSettings = {
     ...DEFAULT_SETTINGS,
     ...partial,
     llm: {
@@ -283,6 +283,20 @@ export function mergeSettings(partial?: Partial<AppSettings> | null): AppSetting
         ? partial.allowedDomains
         : DEFAULT_SETTINGS.allowedDomains,
   };
+  if (typeof partial.onboardingDismissed === 'boolean') {
+    merged.onboardingDismissed = partial.onboardingDismissed;
+  } else {
+    delete merged.onboardingDismissed;
+  }
+  if (
+    typeof partial.onboardingCompletedAt === 'number' &&
+    Number.isFinite(partial.onboardingCompletedAt)
+  ) {
+    merged.onboardingCompletedAt = partial.onboardingCompletedAt;
+  } else {
+    delete merged.onboardingCompletedAt;
+  }
+  return merged;
 }
 
 let settingsWriteQueue: Promise<unknown> = Promise.resolve();

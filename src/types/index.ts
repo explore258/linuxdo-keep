@@ -537,6 +537,8 @@ export interface AppSettings {
   groupByTopic: boolean; // 列表按原帖 topicId 聚合多楼层并在阅读区连读（默认开启）
   trashRetentionDays: number; // 回收站自动清理天数（0 表示永不自动清理）
   allowedDomains: string[];
+  onboardingDismissed?: boolean; // 是否已跳过或完成 30 秒开箱新手引导
+  onboardingCompletedAt?: number; // 新手引导完成或跳过的时间戳（毫秒）
 }
 
 export interface StorageStats {

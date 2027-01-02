@@ -105,4 +105,22 @@ describe('HelpCenterPanel 帮助与关于面板', () => {
       );
     });
   });
+
+  it('传入 onReplayOnboarding 时展示「新手引导」重看按钮，并在快捷键速查包含鼠标后退侧键说明', async () => {
+    const user = userEvent.setup();
+    const onReplayOnboarding = vi.fn();
+
+    const { rerender } = render(<HelpCenterPanel appVersion="1.8.0" />);
+    expect(screen.queryByTestId('help-replay-onboarding-btn')).not.toBeInTheDocument();
+    expect(screen.getByText('鼠标后退侧键')).toBeInTheDocument();
+    expect(screen.getByText('侧边栏与窄屏阅读时快速返回收藏列表')).toBeInTheDocument();
+
+    rerender(<HelpCenterPanel appVersion="1.8.0" onReplayOnboarding={onReplayOnboarding} />);
+    const replayBtn = screen.getByTestId('help-replay-onboarding-btn');
+    expect(replayBtn).toBeInTheDocument();
+    expect(screen.getByTestId('help-version-card')).toContainElement(replayBtn);
+
+    await user.click(replayBtn);
+    expect(onReplayOnboarding).toHaveBeenCalledTimes(1);
+  });
 });

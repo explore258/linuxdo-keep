@@ -222,6 +222,57 @@ describe('Settings 存储与轻量 OpenAI 兼容客户端', () => {
     expect(afterBurst.reader.readingTheme).toBe('light');
   });
 
+  it('onboardingDismissed 与 onboardingCompletedAt 默认缺省且完整保留，更新时绝不覆盖老用户字段', async () => {
+    const fresh = mergeSettings(undefined);
+    expect(fresh.onboardingDismissed).toBeUndefined();
+    expect(fresh.onboardingCompletedAt).toBeUndefined();
+
+    // 模拟老用户已有完整配置（不含新手引导字段）
+    const existing = mergeSettings({
+      theme: 'nord',
+      autoMarkReadOnOpen: false,
+      llm: {
+        ...DEFAULT_SETTINGS.llm,
+        apiKey: 'sk-old-user-key',
+        model: 'deepseek-chat',
+      },
+      nativeSync: {
+        ...DEFAULT_SETTINGS.nativeSync,
+        username: 'veteran',
+        ignoredBookmarkIds: ['42:1'],
+      },
+    });
+    expect(existing.onboardingDismissed).toBeUndefined();
+    expect(existing.onboardingCompletedAt).toBeUndefined();
+    await saveSettings(existing);
+
+    const completedAt = 1770000000000;
+    const afterOnboarding = await patchSettings({
+      onboardingDismissed: true,
+      onboardingCompletedAt: completedAt,
+    });
+    expect(afterOnboarding.onboardingDismissed).toBe(true);
+    expect(afterOnboarding.onboardingCompletedAt).toBe(completedAt);
+    expect(afterOnboarding.theme).toBe('nord');
+    expect(afterOnboarding.autoMarkReadOnOpen).toBe(false);
+    expect(afterOnboarding.llm.apiKey).toBe('sk-old-user-key');
+    expect(afterOnboarding.llm.model).toBe('deepseek-chat');
+    expect(afterOnboarding.nativeSync.username).toBe('veteran');
+    expect(afterOnboarding.nativeSync.ignoredBookmarkIds).toEqual(['42:1']);
+
+    const persisted = await getSettings();
+    expect(persisted.onboardingDismissed).toBe(true);
+    expect(persisted.onboardingCompletedAt).toBe(completedAt);
+
+    // 非法类型字段安全清理为 undefined
+    const invalid = mergeSettings({
+      onboardingDismissed: 'yes' as unknown as boolean,
+      onboardingCompletedAt: Number.NaN,
+    });
+    expect(invalid.onboardingDismissed).toBeUndefined();
+    expect(invalid.onboardingCompletedAt).toBeUndefined();
+  });
+
   it('normalizeChatCompletionsUrl 正确兼容带尾斜杠和完整端点地址，且 isLlmConfigured 区分远程必填 Key 与本地 Ollama', () => {
     expect(normalizeChatCompletionsUrl('https://api.example.com/v1/')).toBe(
       'https://api.example.com/v1/chat/completions',

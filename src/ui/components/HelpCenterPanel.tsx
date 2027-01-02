@@ -5,6 +5,7 @@ import {
   BookOpenText,
   CheckCircle2,
   Cloud,
+  Compass,
   Download,
   ExternalLink,
   Filter,
@@ -35,6 +36,8 @@ export interface HelpCenterPanelProps {
   onJumpTab?: (tab: HelpJumpTarget) => void;
   /** 可选注入，便于测试自定义检查更新行为 */
   onCheckUpdate?: (currentVersion: string) => Promise<UpdateCheckResult>;
+  /** 可选：老用户随时重看 30 秒开箱新手引导 */
+  onReplayOnboarding?: () => void;
 }
 
 const SHORTCUT_GROUPS = [
@@ -44,6 +47,7 @@ const SHORTCUT_GROUPS = [
       { keys: 'Alt + Shift + L', desc: '快速呼出 / 收起 DoKeep 侧边栏' },
       { keys: 'Alt + Shift + V', desc: '打开独立宽屏精读页' },
       { keys: 'Alt + K', desc: '呼出全库命令面板（搜标题、摘要、个人批注与分类）' },
+      { keys: '鼠标后退侧键', desc: '侧边栏与窄屏阅读时快速返回收藏列表' },
     ],
   },
   {
@@ -157,7 +161,12 @@ const FAQ_ITEMS = [
   },
 ];
 
-export function HelpCenterPanel({ appVersion, onJumpTab, onCheckUpdate }: HelpCenterPanelProps) {
+export function HelpCenterPanel({
+  appVersion,
+  onJumpTab,
+  onCheckUpdate,
+  onReplayOnboarding,
+}: HelpCenterPanelProps) {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const browserFlavor = detectBrowserFlavor();
@@ -206,6 +215,17 @@ export function HelpCenterPanel({ appVersion, onJumpTab, onCheckUpdate }: HelpCe
             <Badge tone="teal">本地优先 · 轻量开源</Badge>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+            {onReplayOnboarding && (
+              <Button
+                data-testid="help-replay-onboarding-btn"
+                variant="outline"
+                size="xs"
+                onClick={onReplayOnboarding}
+              >
+                <Compass className="h-3 w-3" />
+                新手引导
+              </Button>
+            )}
             <Button
               data-testid="help-check-update-btn"
               variant="outline"

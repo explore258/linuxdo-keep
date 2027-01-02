@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BookmarkRecord } from '@/types';
 import { SnapshotViewer } from '@/ui/components/SnapshotViewer';
+import { resetBackNavigationStateForTest } from '@/ui/lib/back-navigation';
 
 vi.mock('@/core/db/repository', () => ({
   getSnapshotContent: vi.fn().mockResolvedValue({
@@ -41,6 +42,10 @@ const sampleBookmark: BookmarkRecord = {
 };
 
 describe('SnapshotViewer 侧边栏快照阅读器', () => {
+  afterEach(() => {
+    resetBackNavigationStateForTest();
+  });
+
   it('双行顶栏清晰展示完整标题、快照元信息与操作按钮，并支持直接移入回收站', async () => {
     const user = userEvent.setup();
     const onDelete = vi.fn();
@@ -123,5 +128,108 @@ describe('SnapshotViewer 侧边栏快照阅读器', () => {
     expect(scroller?.style.getPropertyValue('--reader-line-height')).toBe('2');
     expect(scroller?.style.getPropertyValue('--reader-para-gap')).toBe('19px');
     expect(scroller?.style.getPropertyValue('--reader-font-family')).toContain('serif');
+  });
+
+  it('在顶栏正下方渲染极简阅读进度条，随滚动平滑更新并在切换帖子时重置为 0', async () => {
+    const secondBookmark: BookmarkRecord = {
+      ...sampleBookmark,
+      id: '9002:1',
+      topicId: 9002,
+      title: '第二篇帖子标题',
+    };
+
+    const { rerender } = render(<SnapshotViewer bookmark={sampleBookmark} onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/这是离线正文内容/)).toBeInTheDocument();
+    });
+
+    const header = screen.getByTestId('snapshot-viewer-header');
+    const progressBar = screen.getByTestId('snapshot-viewer-progress-bar');
+    // 紧贴 header 正下方，复用 dokeep-reader-progress 类
+    expect(header.nextElementSibling).toContainElement(progressBar);
+    expect(progressBar.className).toContain('dokeep-reader-progress');
+    expect(progressBar.style.transform).toBe('scaleX(0)');
+
+    // 滚动内容容器更新进度
+    const scroller = header.nextElementSibling?.nextElementSibling as HTMLDivElement;
+    expect(scroller).toBeTruthy();
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 200, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      value: 400,
+      writable: true,
+      configurable: true,
+    });
+
+    fireEvent.scroll(scroller);
+    expect(progressBar.style.transform).toBe('scaleX(0.5)');
+
+    scroller.scrollTop = 800;
+    fireEvent.scroll(scroller);
+    expect(progressBar.style.transform).toBe('scaleX(1)');
+
+    // 切换帖子后进度条立即重置为 0
+    rerender(<SnapshotViewer bookmark={secondBookmark} onClose={vi.fn()} />);
+    expect(progressBar.style.transform).toBe('scaleX(0)');
+    await waitFor(() => {
+      expect(screen.getByText('第二篇帖子标题')).toBeInTheDocument();
+      expect(screen.getByText(/这是离线正文内容/)).toBeInTheDocument();
+    });
+  });
+
+  it('支持鼠标后退侧键分层返回：先关闭更新弹窗，无子弹窗时退回列表且不连退两层', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const floor14: BookmarkRecord = {
+      ...sampleBookmark,
+      id: '9001:14',
+      postNumber: 14,
+      author: 'helper',
+      url: 'https://linux.do/t/topic/9001/14',
+    };
+
+    render(
+      <SnapshotViewer
+        bookmark={sampleBookmark}
+        groupItems={[sampleBookmark, floor14]}
+        onClose={onClose}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('snapshot-viewer-floor-section')).toHaveLength(2);
+    });
+
+    // 打开更新弹窗（优先层级 1）
+    await user.click(screen.getByLabelText('更新 主楼 快照'));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+
+    // 按一次鼠标后退侧键：仅关闭更新弹窗，绝不退出阅读器
+    act(() => {
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { button: 3, bubbles: true, cancelable: true }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 同一次点击若伴生 popstate，防重入保护确保不连退到列表
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 无子弹窗时再按一次鼠标后退侧键：调用 onClose 退回列表
+    act(() => {
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { button: 3, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

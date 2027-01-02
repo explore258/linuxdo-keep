@@ -21,6 +21,7 @@ import { resolveReaderFontFamily } from '@/ui/components/ReaderTypographyMenu';
 import { ReadingFallback } from '@/ui/components/ReadingFallback';
 import { SnapshotUpdateModal } from '@/ui/components/SnapshotUpdateModal';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
+import { useReaderBackNavigation } from '@/ui/lib/back-navigation';
 import { buildCombinedTopicMarkdown, buildFloorLabel } from '@/ui/lib/topic-grouping';
 import {
   cn,
@@ -58,6 +59,7 @@ export function SnapshotViewer({
   const [degradedById, setDegradedById] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [readProgress, setReadProgress] = useState(0);
   const [updateFloorId, setUpdateFloorId] = useState<string | null>(null);
   const updateFocusRef = useRef<HTMLElement | null>(null);
   const closeUpdate = useCallback(() => setUpdateFloorId(null), []);
@@ -66,6 +68,37 @@ export function SnapshotViewer({
     setUpdateFloorId(floorId);
   };
   const scrollRef = useRef<HTMLDivElement>(null);
+  const activeBookmarkId = bookmark?.id ?? null;
+
+  useReaderBackNavigation({
+    active: bookmark !== null,
+    onBack: onClose,
+    stateKey: 'dokeepSnapshotViewer',
+  });
+  useReaderBackNavigation({
+    active: bookmark !== null && updateFloorId !== null,
+    onBack: closeUpdate,
+    stateKey: 'dokeepSnapshotUpdateModal',
+  });
+
+  useEffect(() => {
+    setReadProgress(0);
+    setUpdateFloorId(null);
+    if (activeBookmarkId && scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [activeBookmarkId]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 0) {
+      setReadProgress(0);
+    } else {
+      setReadProgress(Math.min(1, Math.max(0, el.scrollTop / maxScroll)));
+    }
+  }, []);
 
   const items = useMemo(() => {
     if (!bookmark) return [] as BookmarkRecord[];
@@ -346,7 +379,20 @@ export function SnapshotViewer({
         )}
       </header>
 
-      <div ref={scrollRef} style={bodyStyle} className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      <div className="h-[2.5px] w-full shrink-0 bg-transparent" aria-hidden="true">
+        <div
+          data-testid="snapshot-viewer-progress-bar"
+          className="dokeep-reader-progress h-full w-full origin-left transition-transform duration-75 ease-out"
+          style={{ transform: `scaleX(${readProgress})` }}
+        />
+      </div>
+
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        style={bodyStyle}
+        className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+      >
         {loading ? (
           <SnapshotSkeleton compact />
         ) : isMultiPost ? (
