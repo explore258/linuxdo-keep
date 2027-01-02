@@ -1250,9 +1250,9 @@ export function SettingsCenter({
           chrome?: { runtime?: { getManifest?: () => { version?: string } } };
         }
       ).chrome?.runtime?.getManifest?.();
-      return manifest?.version ?? '1.5.0';
+      return manifest?.version ?? '1.8.0';
     } catch {
-      return '1.5.0';
+      return '1.8.0';
     }
   })();
 
