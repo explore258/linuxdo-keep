@@ -434,7 +434,10 @@ export class WebDavSyncAdapter implements SyncAdapterWithMeta {
       headers,
       body: copy,
     });
-    if ((res.status === 409 || res.status === 404) && extractParentDirectoryPaths(path).length > 0) {
+    if (
+      (res.status === 409 || res.status === 404) &&
+      extractParentDirectoryPaths(path).length > 0
+    ) {
       await this.ensureParentDirectories(path);
       res = await this.fetchFn(`${this.baseUrl}${path}`, {
         method: 'PUT',

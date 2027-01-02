@@ -138,8 +138,7 @@ export async function buildSanitizedBackupPayload(options: {
       return true;
     })
     .map(
-      ({ archivedImageCount: _aic, archivedImageBytes: _aib, ...rest }) =>
-        rest as BookmarkRecord,
+      ({ archivedImageCount: _aic, archivedImageBytes: _aib, ...rest }) => rest as BookmarkRecord,
     );
 
   const keptIds = new Set(bookmarks.map((b) => b.id));

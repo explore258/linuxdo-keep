@@ -447,16 +447,16 @@ function formatMediaMimeLabel(mimeType: string): string {
 function formatLocalMediaSummary(localMedia: LocalMediaView): string {
   const mimeLabel = formatMediaMimeLabel(localMedia.mimeType);
   const dims =
-    localMedia.width > 0 && localMedia.height > 0 ? ` ${localMedia.width}×${localMedia.height}` : '';
+    localMedia.width > 0 && localMedia.height > 0
+      ? ` ${localMedia.width}×${localMedia.height}`
+      : '';
   const sizeLabel = formatBytes(localMedia.sizeBytes);
   const savedPct =
     localMedia.originalSizeBytes > localMedia.sizeBytes
       ? Math.round((1 - localMedia.sizeBytes / localMedia.originalSizeBytes) * 100)
       : 0;
   const origPart =
-    savedPct > 0
-      ? `（原图 ${formatBytes(localMedia.originalSizeBytes)}，节省 ${savedPct}%）`
-      : '';
+    savedPct > 0 ? `（原图 ${formatBytes(localMedia.originalSizeBytes)}，节省 ${savedPct}%）` : '';
   return `本地离线留档 · ${mimeLabel}${dims} · ${sizeLabel}${origPart}`;
 }
 
@@ -1734,7 +1734,11 @@ export function MarkdownRenderer({
           : renderBlocks(parseMarkdownBlocks(markdown), renderOpts)}
       </div>
 
-      <ImageLightbox image={lightboxImage} media={mediaContext} onClose={() => setLightboxImage(null)} />
+      <ImageLightbox
+        image={lightboxImage}
+        media={mediaContext}
+        onClose={() => setLightboxImage(null)}
+      />
     </>
   );
 }

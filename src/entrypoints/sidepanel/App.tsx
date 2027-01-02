@@ -53,7 +53,6 @@ import {
   VirtualBookmarkList,
 } from '@/ui/components/VirtualBookmarkList';
 import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
-import { shouldAutoArchiveOnStar, triggerAutoArchiveMedia } from '@/ui/lib/media-auto-trigger';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
 import { useSyncRuntimeState } from '@/ui/hooks/useSyncRuntimeState';
 import {
@@ -62,6 +61,7 @@ import {
   useVaultFolders,
   useVaultLibrary,
 } from '@/ui/hooks/useVaultData';
+import { shouldAutoArchiveOnStar, triggerAutoArchiveMedia } from '@/ui/lib/media-auto-trigger';
 import { groupBookmarksByTopic, type TopicBookmarkGroup } from '@/ui/lib/topic-grouping';
 import { cn, formatBytes } from '@/ui/lib/utils';
 import { useUiStore } from '@/ui/stores/ui-store';

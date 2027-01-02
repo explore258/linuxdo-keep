@@ -30,10 +30,7 @@ describe('SmartImage local media & hideImages mode', () => {
 
   it('命中本地留档时直接用 blob URL 渲染并显示已留档角标，且无 button 嵌套', () => {
     const { container } = render(
-      <MarkdownRenderer
-        markdown={`![演示图](${TEST_URL})`}
-        localMediaMap={makeLocalMedia()}
-      />,
+      <MarkdownRenderer markdown={`![演示图](${TEST_URL})`} localMediaMap={makeLocalMedia()} />,
     );
 
     const img = screen.getByTestId('snapshot-image') as HTMLImageElement;

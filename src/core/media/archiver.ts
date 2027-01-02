@@ -1,11 +1,7 @@
 import { type VaultDatabase, vaultDb } from '@/core/db';
 import { getSnapshotContent } from '@/core/db/repository';
 import type { AppSettings, MediaQualityPreset } from '@/types';
-import {
-  type ImageTranscoderAdapter,
-  MEDIA_LIMITS,
-  transcodeImageBytes,
-} from './compress';
+import { type ImageTranscoderAdapter, MEDIA_LIMITS, transcodeImageBytes } from './compress';
 import { sha256Hex } from './hash';
 import {
   computeMediaStorageStats,
@@ -54,7 +50,10 @@ export interface ArchiveMediaDependencies {
   maxConcurrency?: number;
 }
 
-function isSameAllowedOrigin(url: string, settings: Pick<AppSettings, 'allowedDomains' | 'nativeSync'>): boolean {
+function isSameAllowedOrigin(
+  url: string,
+  settings: Pick<AppSettings, 'allowedDomains' | 'nativeSync'>,
+): boolean {
   try {
     const target = new URL(url);
     const host = target.hostname.toLowerCase();
@@ -211,7 +210,9 @@ export async function archiveBookmarkMedia(params: {
         ...result,
         ok: true,
         quotaExceeded: true,
-        errors: [`已达到本地离线图片软上限（${params.settings.media.softQuotaMb} MB），已暂停自动留档`],
+        errors: [
+          `已达到本地离线图片软上限（${params.settings.media.softQuotaMb} MB），已暂停自动留档`,
+        ],
       };
     }
     result.quotaExceeded = true;
@@ -275,7 +276,10 @@ export async function archiveBookmarkMedia(params: {
   const preset: MediaQualityPreset = params.settings.media.qualityPreset || 'balanced';
   const concurrency = Math.max(
     1,
-    Math.min(MEDIA_ARCHIVE_DEFAULTS.maxConcurrency, params.deps?.maxConcurrency ?? MEDIA_ARCHIVE_DEFAULTS.maxConcurrency),
+    Math.min(
+      MEDIA_ARCHIVE_DEFAULTS.maxConcurrency,
+      params.deps?.maxConcurrency ?? MEDIA_ARCHIVE_DEFAULTS.maxConcurrency,
+    ),
   );
   const delayMs = params.deps?.delayMs ?? MEDIA_ARCHIVE_DEFAULTS.minDelayMs;
   const fetchImpl =

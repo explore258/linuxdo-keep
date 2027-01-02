@@ -128,7 +128,13 @@ export function isAnimatedWebp(bytes: Uint8Array): boolean {
       ((bytes[offset + 6] ?? 0) << 16) |
       ((bytes[offset + 7] ?? 0) << 24);
     // "VP8X"
-    if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x58 && offset + 9 <= bytes.byteLength) {
+    if (
+      c0 === 0x56 &&
+      c1 === 0x50 &&
+      c2 === 0x38 &&
+      c3 === 0x58 &&
+      offset + 9 <= bytes.byteLength
+    ) {
       const flags = bytes[offset + 8] ?? 0;
       if ((flags & 0x02) !== 0) return true;
     }

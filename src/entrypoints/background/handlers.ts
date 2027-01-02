@@ -11,6 +11,11 @@ import {
 import { checkBookmarkAlive } from '@/core/discourse/api';
 import { parsePostContent } from '@/core/discourse/markdown';
 import { DiscourseRateLimiter } from '@/core/discourse/rate-limiter';
+import {
+  clearAllArchivedMedia,
+  gcOrphanMediaAssets,
+  removeMediaForBookmark,
+} from '@/core/media/repository';
 import { onMessage, type SyncRunResponse } from '@/core/messaging/protocol';
 import { getSettings, patchSettings } from '@/core/settings/store';
 import {
@@ -20,20 +25,12 @@ import {
 } from '@/core/sync/adapter';
 import { executeSmartCloudSync } from '@/core/sync/coordinator';
 import { bytesToBase64 } from '@/core/sync/exporter';
-import {
-  clearRemoteWebdavMedia,
-  pruneRemoteUnreferencedMediaFiles,
-} from '@/core/sync/media-sync';
+import { clearRemoteWebdavMedia, pruneRemoteUnreferencedMediaFiles } from '@/core/sync/media-sync';
 import { getSyncRuntimeState } from '@/core/sync/runtime-state';
 import type { AliveStatus, AppSettings } from '@/types';
 import { defaultAiWorker } from './ai-worker';
 import { defaultBatchSnapshotManager } from './batch-snapshot';
 import { defaultCloudSyncManager } from './cloud-sync';
-import {
-  clearAllArchivedMedia,
-  gcOrphanMediaAssets,
-  removeMediaForBookmark,
-} from '@/core/media/repository';
 import { maybeAutoArchiveBookmarkMedia, scheduleArchiveBookmarkMedia } from './media-worker';
 import { authorizeNativeCleanupDispatch, setNativeCleanup } from './native-cleanup';
 import {

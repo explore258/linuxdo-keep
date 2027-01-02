@@ -269,10 +269,12 @@ export interface ProtocolMap {
     trigger?: 'manual' | 'auto';
     forceRetry?: boolean;
   }): ArchiveImagesResult;
-  removeBookmarkMedia(data: {
-    bookmarkId: string;
-    normalizedUrl?: string;
-  }): { ok: boolean; removedMappings: number; freedAssets: number; freedBytes: number };
+  removeBookmarkMedia(data: { bookmarkId: string; normalizedUrl?: string }): {
+    ok: boolean;
+    removedMappings: number;
+    freedAssets: number;
+    freedBytes: number;
+  };
   clearAllMediaAssets(data?: { alsoClearRemote?: boolean }): {
     ok: boolean;
     freedAssets: number;
@@ -288,7 +290,12 @@ export interface ProtocolMap {
     failed?: number;
     error?: string;
   };
-  gcOrphanMedia(): { ok: boolean; removedMappings: number; removedAssets: number; freedBytes: number };
+  gcOrphanMedia(): {
+    ok: boolean;
+    removedMappings: number;
+    removedAssets: number;
+    freedBytes: number;
+  };
 }
 
 export const { sendMessage, onMessage } = defineExtensionMessaging<ProtocolMap>();

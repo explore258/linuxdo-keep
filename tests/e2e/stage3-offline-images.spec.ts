@@ -41,7 +41,12 @@ function createSolidPng(width: number, height: number): Buffer {
     }
   }
   const idat = zlib.deflateSync(raw);
-  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))]);
+  return Buffer.concat([
+    sig,
+    chunk('IHDR', ihdr),
+    chunk('IDAT', idat),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 const SAMPLE_PNG_BYTES = createSolidPng(64, 64);
@@ -340,9 +345,7 @@ test.describe('Stage 3 离线图片按需分级留档 E2E', () => {
       await expect(page.locator('[data-testid="vault-list-item"]').first()).toBeVisible();
 
       // 选中主帖
-      await page
-        .locator('[data-testid="vault-list-item"][data-topic-id="9001"]')
-        .click();
+      await page.locator('[data-testid="vault-list-item"][data-topic-id="9001"]').click();
       await expect(page.locator('[data-testid="reader-archive-images-btn"]')).toBeVisible();
 
       // 场景 1：仅留存第 1 张图（单图按钮）
@@ -358,9 +361,7 @@ test.describe('Stage 3 离线图片按需分级留档 E2E', () => {
       // 场景 2：模拟原图返回 404，刷新页面后已留档图仍以 blob: 完整渲染（naturalWidth > 0）
       imgServer.setServe404(true);
       await page.reload();
-      await page
-        .locator('[data-testid="vault-list-item"][data-topic-id="9001"]')
-        .click();
+      await page.locator('[data-testid="vault-list-item"][data-topic-id="9001"]').click();
 
       const archivedImg = page.locator('[data-testid="snapshot-image"][data-archived="true"]');
       await expect(archivedImg).toBeVisible({ timeout: 10_000 });
@@ -373,7 +374,9 @@ test.describe('Stage 3 离线图片按需分级留档 E2E', () => {
 
       // 场景 3：无图模式零外联（未留档图不发请求；已留档图先显安全芯片，点击本地展开零外联）
       await page.locator('[data-testid="reader-more-btn"]').click();
-      await page.locator('[data-testid="reader-more-menu"] button', { hasText: '无图极速' }).click();
+      await page
+        .locator('[data-testid="reader-more-menu"] button', { hasText: '无图极速' })
+        .click();
 
       imgServer.resetStats();
       await expect(page.locator('[data-testid="hidden-local-image-chip"]')).toBeVisible();
@@ -389,7 +392,9 @@ test.describe('Stage 3 离线图片按需分级留档 E2E', () => {
       // 恢复显图模式 & 恢复图床正常响应
       imgServer.setServe404(false);
       await page.locator('[data-testid="reader-more-btn"]').click();
-      await page.locator('[data-testid="reader-more-menu"] button', { hasText: '恢复显示图片' }).click();
+      await page
+        .locator('[data-testid="reader-more-menu"] button', { hasText: '恢复显示图片' })
+        .click();
 
       // 场景 4：开启「加星标自动留图」，给 9002:1 点星标触发后台自动落盘
       await page.getByTestId('vault-open-settings-btn').click();
@@ -397,9 +402,7 @@ test.describe('Stage 3 离线图片按需分级留档 E2E', () => {
       await page.getByTestId('media-auto-mode-starred').click();
       await page.getByRole('button', { name: '关闭设置弹窗', exact: true }).click();
 
-      await page
-        .locator('[data-testid="vault-list-item"][data-topic-id="9002"]')
-        .click();
+      await page.locator('[data-testid="vault-list-item"][data-topic-id="9002"]').click();
       await page.getByTestId('reader-star-btn').click();
 
       // 等待后台自动抓图落盘后验证已留档角标
@@ -490,8 +493,12 @@ test.describe('Stage 3 离线图片按需分级留档 E2E', () => {
       await page.getByTestId('confirm-clear-media-remote-checkbox').check();
       await page.locator('[data-testid="confirm-clear-media-btn"]').click();
       await expect(page.locator('[data-testid="stats-media-card"]')).toContainText('0 张独立图片');
-      expect(webdavServer.getLogs().fileKeys.filter((k) => k.includes('/dokeep/media/'))).toHaveLength(0);
-      expect(webdavServer.getLogs().fileKeys.some((k) => k.endsWith('/dokeep/backup.media.json'))).toBe(false);
+      expect(
+        webdavServer.getLogs().fileKeys.filter((k) => k.includes('/dokeep/media/')),
+      ).toHaveLength(0);
+      expect(
+        webdavServer.getLogs().fileKeys.some((k) => k.endsWith('/dokeep/backup.media.json')),
+      ).toBe(false);
 
       // 再次同步仍保持 0 张独立图片
       await page.getByTestId('sync-run-merge-btn').click();

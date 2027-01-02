@@ -1,5 +1,5 @@
 import { vaultDb } from '@/core/db';
-import { archiveBookmarkMedia, type ArchiveMediaResult } from '@/core/media/archiver';
+import { type ArchiveMediaResult, archiveBookmarkMedia } from '@/core/media/archiver';
 import { getSettings } from '@/core/settings/store';
 import type { BookmarkRecord, MediaArchiveConfig } from '@/types';
 

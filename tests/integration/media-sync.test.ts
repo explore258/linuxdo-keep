@@ -2,18 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVaultDb, type VaultDatabase } from '@/core/db';
 import { deleteBookmark, upsertBookmarkWithSnapshot } from '@/core/db/repository';
 import { sha256Hex } from '@/core/media/hash';
-import { saveArchivedMediaForBookmark } from '@/core/media/repository';
+import { removeMediaForBookmark, saveArchivedMediaForBookmark } from '@/core/media/repository';
 import type { SyncAdapter } from '@/core/sync/adapter';
 import { executeSmartCloudSync } from '@/core/sync/coordinator';
 import type { VaultBackupPayload } from '@/core/sync/exporter';
 import type { MediaSyncManifest } from '@/core/sync/media-sync';
-import {
-  clearRemoteWebdavMedia,
-  pruneRemoteUnreferencedMediaFiles,
-} from '@/core/sync/media-sync';
-import { removeMediaForBookmark } from '@/core/media/repository';
+import { clearRemoteWebdavMedia, pruneRemoteUnreferencedMediaFiles } from '@/core/sync/media-sync';
 import { deriveWebdavMediaDirPath, deriveWebdavMediaManifestPath } from '@/core/sync/presets';
-import { DEFAULT_SETTINGS, type AppSettings } from '@/types';
+import { type AppSettings, DEFAULT_SETTINGS } from '@/types';
 
 function makeImageBytes(seed: number, len = 256): Uint8Array {
   const bytes = new Uint8Array(len);
@@ -344,7 +340,9 @@ describe('WebDAV immutable media sync', () => {
       dbA,
     );
 
-    const { buildSanitizedBackupPayload, mergeBackupPayload } = await import('@/core/sync/exporter');
+    const { buildSanitizedBackupPayload, mergeBackupPayload } = await import(
+      '@/core/sync/exporter'
+    );
     const exported = await buildSanitizedBackupPayload({ db: dbA, includeSnapshots: false });
     expect(exported.bookmarks[0]?.archivedImageCount).toBeUndefined();
     expect(exported.bookmarks[0]?.archivedImageBytes).toBeUndefined();

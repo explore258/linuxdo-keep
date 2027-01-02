@@ -13,10 +13,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { StructuredBlock } from '@/core/discourse/content-model';
 import type { BookmarkRecord } from '@/types';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
-import { ReadingFallback, LegacySummary } from '@/ui/components/ReadingFallback';
-import type { LocalMediaView } from '@/ui/hooks/useBookmarkMedia';
+import { LegacySummary, ReadingFallback } from '@/ui/components/ReadingFallback';
 import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
 import { Badge, Button, SnapshotSkeleton } from '@/ui/components/ui/primitives';
+import type { LocalMediaView } from '@/ui/hooks/useBookmarkMedia';
 import { buildFloorLabel } from '@/ui/lib/topic-grouping';
 import { cn, formatShortDate } from '@/ui/lib/utils';
 

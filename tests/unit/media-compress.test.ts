@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   detectImageMimeByMagic,
+  type ImageTranscoderAdapter,
   isAnimatedGif,
   isAnimatedWebp,
   transcodeImageBytes,
-  type ImageTranscoderAdapter,
 } from '@/core/media/compress';
 
 function makePngBytes(size = 100): Uint8Array {

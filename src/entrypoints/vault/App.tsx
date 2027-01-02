@@ -96,8 +96,8 @@ import {
   updateBookmarksTagsBatch,
   updateFolder,
 } from '@/core/db/repository';
-import { sendMessage } from '@/core/messaging/protocol';
 import { extractArchivableImageUrls, normalizeMediaUrl } from '@/core/media/url-extract';
+import { sendMessage } from '@/core/messaging/protocol';
 import { SEARCH_MATCH_FIELD_LABELS } from '@/core/search/engine';
 import {
   clearSearchHistory,
@@ -151,12 +151,6 @@ import {
 import { appendSearchToken, SearchAssistBar } from '@/ui/components/SearchAssistBar';
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
-import { useBookmarkMedia } from '@/ui/hooks/useBookmarkMedia';
-import {
-  shouldAutoArchiveOnFolder,
-  shouldAutoArchiveOnStar,
-  triggerAutoArchiveMedia,
-} from '@/ui/lib/media-auto-trigger';
 import { SnapshotRestoreModal, SnapshotUpdateModal } from '@/ui/components/SnapshotUpdateModal';
 import { SyncStatusPill } from '@/ui/components/SyncStatusPill';
 import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
@@ -171,6 +165,7 @@ import {
 } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
+import { useBookmarkMedia } from '@/ui/hooks/useBookmarkMedia';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
 import { useSyncRuntimeState } from '@/ui/hooks/useSyncRuntimeState';
 import {
@@ -180,6 +175,11 @@ import {
   useVaultLibrary,
 } from '@/ui/hooks/useVaultData';
 import { useReaderBackNavigation } from '@/ui/lib/back-navigation';
+import {
+  shouldAutoArchiveOnFolder,
+  shouldAutoArchiveOnStar,
+  triggerAutoArchiveMedia,
+} from '@/ui/lib/media-auto-trigger';
 import {
   buildCombinedTopicMarkdown,
   buildFloorLabel,
@@ -2487,7 +2487,9 @@ export function VaultFullPageApp() {
       } else if (totalSaved > 0 || totalReused > 0) {
         const reusedText = totalReused > 0 ? `，复用 ${totalReused} 张` : '';
         const failText = totalFailed > 0 ? `，失败 ${totalFailed} 张` : '';
-        flash(`已离线留存 ${totalSaved} 张图片（${formatBytes(totalBytes)}${reusedText}${failText}）`);
+        flash(
+          `已离线留存 ${totalSaved} 张图片（${formatBytes(totalBytes)}${reusedText}${failText}）`,
+        );
       } else if (totalFailed > 0) {
         flash(`留档失败 ${totalFailed} 张，请稍后重试`);
       } else {

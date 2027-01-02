@@ -1033,7 +1033,8 @@ export function CloudSyncPanel({
                       )}
                     </div>
                     <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                      WebDAV 内容寻址去重（/dokeep/media/&lt;hash&gt;.&lt;ext&gt;），仅上传缺失的新图片（默认关闭）。
+                      WebDAV
+                      内容寻址去重（/dokeep/media/&lt;hash&gt;.&lt;ext&gt;），仅上传缺失的新图片（默认关闭）。
                     </p>
                   </div>
                   <input
@@ -1072,7 +1073,8 @@ export function CloudSyncPanel({
                       className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
                     />
                     <span>
-                      GitHub Gist 仅适合轻量元数据，不建议存放二进制图片，如需跨设备同步图片请使用 WebDAV。
+                      GitHub Gist 仅适合轻量元数据，不建议存放二进制图片，如需跨设备同步图片请使用
+                      WebDAV。
                     </span>
                   </p>
                 </div>
