@@ -3577,173 +3577,9 @@ export function SettingsCenter({
                 </section>
               )}
 
-              {/* 页面 6: 数据与备份（按高频动线排序：云同步 → 合并冲突 → 手动导入导出 → 本地存储维护） */}
+              {/* 页面 6: 数据与备份（本地存储统计置顶 → 云同步 → 合并冲突 → 开放导入导出） */}
               {activeTab === 'sync' && syncDraft && (
                 <section data-testid="settings-page-sync" className="space-y-3.5">
-                  <SettingsCard
-                    title="无服务器多端云同步（WebDAV / GitHub Gist）"
-                    description="独立于论坛原站单向同步。支持乐观锁防并发覆盖、20 秒变更防抖自动推送与定时拉取；切换服务保留另一项配置，敏感密钥绝不入导出。"
-                    badge={isSyncDirty ? <Badge tone="amber">未保存</Badge> : undefined}
-                  >
-                    <CloudSyncPanel
-                      draft={syncDraft}
-                      onChange={(next) => {
-                        setSyncTestResult(null);
-                        setSyncDraft(next);
-                      }}
-                      isDirty={isSyncDirty}
-                      saving={savingSection === 'sync'}
-                      syncing={syncing || syncRuntimeState.status === 'syncing'}
-                      activeSyncAction={activeSyncAction}
-                      runtimeBanner={
-                        syncDraft.provider !== 'none'
-                          ? {
-                              status: syncRuntimeState.status,
-                              lastSuccessAt:
-                                syncRuntimeState.lastSuccessAt ?? settings.sync.lastSyncedAt,
-                              lastError: syncRuntimeState.lastError,
-                              nextAutoSyncAt: syncRuntimeState.nextRetryAt,
-                              pendingChanges: Boolean(syncRuntimeState.dirtySince),
-                              retryCount: syncRuntimeState.retryCount,
-                              openConflictCount,
-                              message: syncRuntimeState.lastSummary,
-                            }
-                          : null
-                      }
-                      snapshotStats={{
-                        snapshotCount: stats.snapshotCount,
-                        snapshotCompressedBytes: stats.snapshotCompressedBytes,
-                      }}
-                      testResult={syncTestResult}
-                      testing={testingSync}
-                      onSave={handleSaveSyncSection}
-                      onReset={() => {
-                        setSyncDraft({ ...settings.sync });
-                        setSyncTestResult(null);
-                        setErrorState(null);
-                      }}
-                      onRunSync={handleRunSync}
-                      onTestConnection={handleTestSyncConnection}
-                      onDiscoverGists={handleDiscoverGists}
-                      onScrollToConflicts={scrollToConflictsSection}
-                    />
-                  </SettingsCard>
-
-                  <div
-                    ref={conflictSectionRef}
-                    data-testid="settings-conflict-section"
-                    data-highlighted={conflictHighlight ? 'true' : 'false'}
-                    className={cn(
-                      'rounded-xl transition-shadow duration-300',
-                      conflictHighlight &&
-                        'ring-2 ring-[var(--warning-text)]/60 ring-offset-2 ring-offset-[var(--bg-base)]',
-                    )}
-                  >
-                    <SettingsCard
-                      title="合并冲突与可视化恢复"
-                      description="多端同步或备份合并发现并发编辑、同刻分叉或跨端删除时，冲突候选会独立暂存于此，避免覆盖你的本机数据。"
-                      badge={
-                        openConflictCount > 0 ? (
-                          <Badge tone="amber" data-testid="conflict-card-open-badge">
-                            {openConflictCount} 项待处理
-                          </Badge>
-                        ) : (
-                          <Badge tone="emerald">无未决冲突</Badge>
-                        )
-                      }
-                    >
-                      <MergeConflictPanel
-                        conflicts={mergeConflicts}
-                        bookmarks={allBookmarksForConflicts}
-                        folders={folders}
-                        onResolveConflict={(conflictId, resolution, opts) =>
-                          resolveMergeConflict(conflictId, resolution, vaultDb, opts)
-                        }
-                        onExportWithSnapshots={() => handleExportJson(true)}
-                        onFeedback={flash}
-                      />
-                    </SettingsCard>
-                  </div>
-
-                  <SettingsCard
-                    title="开放数据导入与导出（强制脱敏密钥）"
-                    description="导出会自动剥离 LLM API Key、WebDAV 密码与 GitHub Token；合并导入不会覆盖或清空现有离线快照。"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        data-testid="export-json-btn"
-                        variant="outline"
-                        onClick={() => void handleExportJson(false)}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        导出 JSON（轻量元数据）
-                      </Button>
-                      <Button
-                        data-testid="export-json-full-btn"
-                        variant="outline"
-                        onClick={() => void handleExportJson(true)}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        导出 JSON（含压缩快照）
-                      </Button>
-                      <Button
-                        data-testid="export-csv-btn"
-                        variant="outline"
-                        onClick={handleExportCsv}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        导出 CSV (Excel)
-                      </Button>
-                      <Button
-                        data-testid="export-obsidian-btn"
-                        variant="outline"
-                        onClick={() => void handleExportObsidian()}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        导出 Obsidian Markdown
-                      </Button>
-
-                      <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-control)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]">
-                        <Upload className="h-3.5 w-3.5" />
-                        <span>导入 JSON 备份</span>
-                        <input
-                          data-testid="import-json-input"
-                          type="file"
-                          accept="application/json"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) void handleImportJsonFile(file);
-                            e.currentTarget.value = '';
-                          }}
-                        />
-                      </label>
-                    </div>
-
-                    {recentImportConflicts !== null && recentImportConflicts > 0 && (
-                      <div
-                        data-testid="import-conflict-banner"
-                        className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--warning-soft)] px-3.5 py-2.5 text-xs text-[var(--warning-text)]"
-                      >
-                        <span className="flex items-center gap-2">
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            本次导入检测到 <strong>{recentImportConflicts}</strong>{' '}
-                            条并发编辑或删除冲突，已安全暂存于上方供逐项对比恢复。
-                          </span>
-                        </span>
-                        <Button
-                          data-testid="jump-to-conflicts-btn"
-                          variant="outline"
-                          size="xs"
-                          onClick={scrollToConflictsSection}
-                        >
-                          查看并处理冲突
-                        </Button>
-                      </div>
-                    )}
-                  </SettingsCard>
-
                   <SettingsCard
                     title="本地冷热存储占用统计"
                     description="热表仅保存元数据与摘要确保列表流畅，正文快照压缩存入独立冷表按需解压。"
@@ -3914,6 +3750,170 @@ export function SettingsCenter({
                             确认永久清空
                           </Button>
                         </div>
+                      </div>
+                    )}
+                  </SettingsCard>
+
+                  <SettingsCard
+                    title="无服务器多端云同步（WebDAV / GitHub Gist）"
+                    description="独立于论坛原站单向同步。支持乐观锁防并发覆盖、20 秒变更防抖自动推送与定时拉取；切换服务保留另一项配置，敏感密钥绝不入导出。"
+                    badge={isSyncDirty ? <Badge tone="amber">未保存</Badge> : undefined}
+                  >
+                    <CloudSyncPanel
+                      draft={syncDraft}
+                      onChange={(next) => {
+                        setSyncTestResult(null);
+                        setSyncDraft(next);
+                      }}
+                      isDirty={isSyncDirty}
+                      saving={savingSection === 'sync'}
+                      syncing={syncing || syncRuntimeState.status === 'syncing'}
+                      activeSyncAction={activeSyncAction}
+                      runtimeBanner={
+                        syncDraft.provider !== 'none'
+                          ? {
+                              status: syncRuntimeState.status,
+                              lastSuccessAt:
+                                syncRuntimeState.lastSuccessAt ?? settings.sync.lastSyncedAt,
+                              lastError: syncRuntimeState.lastError,
+                              nextAutoSyncAt: syncRuntimeState.nextRetryAt,
+                              pendingChanges: Boolean(syncRuntimeState.dirtySince),
+                              retryCount: syncRuntimeState.retryCount,
+                              openConflictCount,
+                              message: syncRuntimeState.lastSummary,
+                            }
+                          : null
+                      }
+                      snapshotStats={{
+                        snapshotCount: stats.snapshotCount,
+                        snapshotCompressedBytes: stats.snapshotCompressedBytes,
+                      }}
+                      testResult={syncTestResult}
+                      testing={testingSync}
+                      onSave={handleSaveSyncSection}
+                      onReset={() => {
+                        setSyncDraft({ ...settings.sync });
+                        setSyncTestResult(null);
+                        setErrorState(null);
+                      }}
+                      onRunSync={handleRunSync}
+                      onTestConnection={handleTestSyncConnection}
+                      onDiscoverGists={handleDiscoverGists}
+                      onScrollToConflicts={scrollToConflictsSection}
+                    />
+                  </SettingsCard>
+
+                  <div
+                    ref={conflictSectionRef}
+                    data-testid="settings-conflict-section"
+                    data-highlighted={conflictHighlight ? 'true' : 'false'}
+                    className={cn(
+                      'rounded-xl transition-shadow duration-300',
+                      conflictHighlight &&
+                        'ring-2 ring-[var(--warning-text)]/60 ring-offset-2 ring-offset-[var(--bg-base)]',
+                    )}
+                  >
+                    <SettingsCard
+                      title="合并冲突与可视化恢复"
+                      description="多端同步或备份合并发现并发编辑、同刻分叉或跨端删除时，冲突候选会独立暂存于此，避免覆盖你的本机数据。"
+                      badge={
+                        openConflictCount > 0 ? (
+                          <Badge tone="amber" data-testid="conflict-card-open-badge">
+                            {openConflictCount} 项待处理
+                          </Badge>
+                        ) : (
+                          <Badge tone="emerald">无未决冲突</Badge>
+                        )
+                      }
+                    >
+                      <MergeConflictPanel
+                        conflicts={mergeConflicts}
+                        bookmarks={allBookmarksForConflicts}
+                        folders={folders}
+                        onResolveConflict={(conflictId, resolution, opts) =>
+                          resolveMergeConflict(conflictId, resolution, vaultDb, opts)
+                        }
+                        onExportWithSnapshots={() => handleExportJson(true)}
+                        onFeedback={flash}
+                      />
+                    </SettingsCard>
+                  </div>
+
+                  <SettingsCard
+                    title="开放数据导入与导出（强制脱敏密钥）"
+                    description="导出会自动剥离 LLM API Key、WebDAV 密码与 GitHub Token；合并导入不会覆盖或清空现有离线快照。"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        data-testid="export-json-btn"
+                        variant="outline"
+                        onClick={() => void handleExportJson(false)}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        导出 JSON（轻量元数据）
+                      </Button>
+                      <Button
+                        data-testid="export-json-full-btn"
+                        variant="outline"
+                        onClick={() => void handleExportJson(true)}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        导出 JSON（含压缩快照）
+                      </Button>
+                      <Button
+                        data-testid="export-csv-btn"
+                        variant="outline"
+                        onClick={handleExportCsv}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        导出 CSV (Excel)
+                      </Button>
+                      <Button
+                        data-testid="export-obsidian-btn"
+                        variant="outline"
+                        onClick={() => void handleExportObsidian()}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        导出 Obsidian Markdown
+                      </Button>
+
+                      <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-control)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-control-hover)]">
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>导入 JSON 备份</span>
+                        <input
+                          data-testid="import-json-input"
+                          type="file"
+                          accept="application/json"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void handleImportJsonFile(file);
+                            e.currentTarget.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    {recentImportConflicts !== null && recentImportConflicts > 0 && (
+                      <div
+                        data-testid="import-conflict-banner"
+                        className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--warning-soft)] px-3.5 py-2.5 text-xs text-[var(--warning-text)]"
+                      >
+                        <span className="flex items-center gap-2">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            本次导入检测到 <strong>{recentImportConflicts}</strong>{' '}
+                            条并发编辑或删除冲突，已安全暂存于上方供逐项对比恢复。
+                          </span>
+                        </span>
+                        <Button
+                          data-testid="jump-to-conflicts-btn"
+                          variant="outline"
+                          size="xs"
+                          onClick={scrollToConflictsSection}
+                        >
+                          查看并处理冲突
+                        </Button>
                       </div>
                     )}
                   </SettingsCard>

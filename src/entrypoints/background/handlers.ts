@@ -212,8 +212,8 @@ export function registerBackgroundHandlers(): void {
     return runSnapshotBackfillJob(data);
   });
 
-  onMessage('stopNativeBookmarkSync', ({ data }) => {
-    return { stopped: stopActiveNativeSync(data?.reason ?? 'pause') };
+  onMessage('stopNativeBookmarkSync', async ({ data }) => {
+    return { stopped: await stopActiveNativeSync(data?.reason ?? 'pause') };
   });
 
   onMessage('getNativeSyncProgress', () => {

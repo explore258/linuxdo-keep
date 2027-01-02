@@ -176,12 +176,14 @@ export async function resolveResumeCapability(
 }
 
 export async function getActiveNativeSyncProgress(): Promise<NativeImportProgress | null> {
-  if (lastProgress) return lastProgress;
-  const old = (await browser.storage.local.get(NATIVE_IMPORT_PROGRESS_KEY))[
-    NATIVE_IMPORT_PROGRESS_KEY
-  ] as NativeImportProgress | undefined;
+  if (lastProgress && (!lastProgress.running || activeController)) return lastProgress;
+  const old =
+    lastProgress ??
+    ((await browser.storage.local.get(NATIVE_IMPORT_PROGRESS_KEY))[NATIVE_IMPORT_PROGRESS_KEY] as
+      | NativeImportProgress
+      | undefined);
   if (!old) return null;
-  if (old.running) {
+  if (old.running && !activeController) {
     const cap = await resolveResumeCapability(old);
     const recovered: NativeImportProgress = {
       ...old,
@@ -192,10 +194,11 @@ export async function getActiveNativeSyncProgress(): Promise<NativeImportProgres
       resumeLabel: cap.resumeLabel,
       recoveryHint:
         cap.recoveryHint ??
-        '任务因刷新或重启中断，未检测到可直接续跑的断点，请在「原站同步」中重新发起。',
+        '任务因后台休眠、刷新或重启中断，已自动回收阻塞状态；请在「原站同步」中重新发起。',
       message: cap.canResume
         ? '任务已中断，保留上次断点，请继续'
         : '任务已中断，请核对当前状态后重试',
+      updatedAt: Date.now(),
     };
     lastProgress = recovered;
     await publishProgress(recovered);
@@ -204,10 +207,35 @@ export async function getActiveNativeSyncProgress(): Promise<NativeImportProgres
   return old;
 }
 
-export function stopActiveNativeSync(reason: 'pause' | 'cancel' = 'pause'): boolean {
-  if (!activeController) return false;
-  activeStopReason = reason;
-  activeController.abort();
+export async function stopActiveNativeSync(reason: 'pause' | 'cancel' = 'pause'): Promise<boolean> {
+  if (activeController) {
+    activeStopReason = reason;
+    activeController.abort();
+    return true;
+  }
+  // 无活跃控制器但存储仍残留 running=true（如 MV3 Service Worker 休眠/重启遗留僵尸态）时，立即回收状态让用户脱困
+  const stored = (await browser.storage?.local?.get(NATIVE_IMPORT_PROGRESS_KEY))?.[
+    NATIVE_IMPORT_PROGRESS_KEY
+  ] as NativeImportProgress | undefined;
+  const zombie = lastProgress?.running ? lastProgress : stored?.running ? stored : null;
+  if (!zombie) return false;
+  const finishedAt = Date.now();
+  const isCancel = reason === 'cancel';
+  const cap = isCancel ? { canResume: false } : await resolveResumeCapability(zombie);
+  await publishProgress({
+    ...zombie,
+    running: false,
+    phase: isCancel ? 'cancelled' : 'paused',
+    outcome: isCancel ? 'cancelled' : 'paused',
+    canResume: cap.canResume,
+    resumeLabel: cap.resumeLabel,
+    recoveryHint: isCancel
+      ? '已清理异常中断的同步状态，可随时重新发起同步。'
+      : (cap.recoveryHint ?? '已暂停并清理中断的同步状态，可在「原站同步」中重新发起。'),
+    finishedAt,
+    message: isCancel ? '已取消中断的同步任务' : '已暂停中断的同步任务',
+    updatedAt: finishedAt,
+  });
   return true;
 }
 
@@ -431,7 +459,7 @@ export async function runNativeBookmarkImport(
     const matchingGrant = matchesCleanupAccount(grant, baseOrigin, username) ? grant : undefined;
     if (grant && !matchingGrant) await resetNativeCleanup(vaultDb, grant.id);
     const cleanupGrant =
-      !full && matchingGrant && (await confirmNativeCleanupAccount(matchingGrant))
+      !full && matchingGrant && (await confirmNativeCleanupAccount(matchingGrant, signal))
         ? matchingGrant
         : undefined;
     const added: NativeDiscourseBookmark[] = [];
@@ -754,8 +782,14 @@ export async function resumeBackfill() {
   if (old && !old.running && (old.phase === 'paused' || old.phase === 'cancelled')) {
     return;
   }
-  if (saved?.ids?.length && !activeController)
+  if (saved?.ids?.length && !activeController) {
     await runSnapshotBackfillJob({ baseOrigin: saved.baseOrigin, continuous: true }, saved.ids);
+    return;
+  }
+  // 后台刚唤醒时若发现非连续补抓的遗留僵尸 running=true 状态，立即自动回收为 paused 避免界面永久卡在「进行中」
+  if (old?.running && !activeController) {
+    await getActiveNativeSyncProgress();
+  }
 }
 
 export async function runSnapshotBackfillJob(

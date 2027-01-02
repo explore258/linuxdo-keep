@@ -1,5 +1,13 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import { AlertCircle, ChevronRight, Download, RefreshCw, Sparkles } from 'lucide-react';
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Download,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { isLlmConfigured } from '@/core/ai/client';
 import { vaultDb } from '@/core/db';
@@ -43,6 +51,30 @@ export function NativeTaskPanel({
   const [action, setAction] = useState<'sync' | 'backfill' | 'ai' | null>(null);
   const [confirmBatch, setConfirmBatch] = useState('');
   const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const [panelCollapsed, setPanelCollapsed] = useState<boolean>(() => {
+    try {
+      return (
+        typeof localStorage !== 'undefined' &&
+        localStorage.getItem('dokeep_native_tasks_collapsed_v1') === '1'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const togglePanelCollapsed = () => {
+    setPanelCollapsed((prev) => {
+      const next = !prev;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          if (next) localStorage.setItem('dokeep_native_tasks_collapsed_v1', '1');
+          else localStorage.removeItem('dokeep_native_tasks_collapsed_v1');
+        }
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  };
   const busy = !!action || !!progress?.running;
   const { eligible, missingSnapshotCount, failures } = useMemo(
     () => nativeWork(bookmarks, settings, cfg.baseOrigin),
@@ -139,7 +171,7 @@ export function NativeTaskPanel({
   const blocked = busy || !!pendingScan || !tasks;
   const countClass =
     'flex items-center gap-1.5 text-[11px] tabular-nums text-[var(--text-secondary)]';
-  const expanded = Boolean(
+  const hasBodyContent = Boolean(
     busy ||
       status ||
       pendingScan ||
@@ -149,14 +181,16 @@ export function NativeTaskPanel({
       reviewCount ||
       failures.length,
   );
+  const expanded = hasBodyContent && !panelCollapsed;
   return (
     <section
       aria-label="同步与任务"
       data-testid="vault-native-tasks"
       data-expanded={expanded}
+      data-collapsed={panelCollapsed}
       className={cn(
         'rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[11px]',
-        expanded && 'max-h-48 space-y-1.5 overflow-y-auto p-1.5',
+        expanded && 'max-h-72 space-y-1.5 overflow-y-auto p-1.5',
       )}
     >
       <div className="flex h-8 items-center justify-between gap-1 px-1">
@@ -171,7 +205,11 @@ export function NativeTaskPanel({
             aria-hidden="true"
             className={cn(
               'size-1.5 shrink-0 rounded-full bg-current',
-              cfg.username && 'text-[var(--accent-text)]',
+              progress?.running
+                ? 'animate-pulse text-[var(--accent-text)]'
+                : progress?.phase === 'paused' || progress?.phase === 'error'
+                  ? 'text-[var(--warning-text)]'
+                  : cfg.username && 'text-[var(--accent-text)]',
             )}
           />
           <span className="truncate">{cfg.username ? `@${cfg.username}` : '原站同步管理'}</span>
@@ -193,31 +231,50 @@ export function NativeTaskPanel({
             </time>
           )}
         </button>
-        <Button
-          size="xs"
-          variant="ghost"
-          className="shrink-0 bg-[var(--accent-soft)] px-1.5 text-[var(--accent-text)]"
-          data-testid="vault-quick-native-sync-btn"
-          disabled={busy || !tasks}
-          onClick={() => (pendingScan || firstImport ? manage() : void run('sync'))}
-        >
-          <RefreshCw
-            className={cn(
-              'h-3 w-3',
-              (action === 'sync' || (progress?.running && progress.mode !== 'backfill')) &&
-                'animate-spin',
-            )}
-          />
-          {pendingScan
-            ? '继续导入'
-            : firstImport
-              ? '首次导入'
-              : delta?.phase === 'delta'
-                ? '继续同步'
-                : '同步'}
-        </Button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button
+            size="xs"
+            variant="ghost"
+            className="shrink-0 bg-[var(--accent-soft)] px-1.5 text-[var(--accent-text)]"
+            data-testid="vault-quick-native-sync-btn"
+            disabled={busy || !tasks}
+            onClick={() => (pendingScan || firstImport ? manage() : void run('sync'))}
+          >
+            <RefreshCw
+              className={cn(
+                'h-3 w-3',
+                (action === 'sync' || (progress?.running && progress.mode !== 'backfill')) &&
+                  'animate-spin',
+              )}
+            />
+            {pendingScan
+              ? '继续导入'
+              : firstImport
+                ? '首次导入'
+                : delta?.phase === 'delta'
+                  ? '继续同步'
+                  : '同步'}
+          </Button>
+          {hasBodyContent && (
+            <button
+              type="button"
+              data-testid="vault-native-tasks-toggle"
+              aria-label={panelCollapsed ? '展开同步与任务详情' : '收起同步与任务详情'}
+              aria-expanded={!panelCollapsed}
+              title={panelCollapsed ? '展开任务详情' : '收起任务详情'}
+              onClick={togglePanelCollapsed}
+              className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]"
+            >
+              {panelCollapsed ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronUp className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
+        </div>
       </div>
-      {status && progress && (
+      {expanded && status && progress && (
         <div className="space-y-1.5" role="status">
           <TaskResultReport
             progress={progress}

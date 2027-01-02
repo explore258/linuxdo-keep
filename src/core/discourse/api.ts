@@ -213,6 +213,23 @@ export function cleanBookmarkExcerpt(raw?: string | null): string {
 }
 
 /** 通过 /session/current.json 自动探测当前浏览器在目标 Discourse 站点的登录用户名 */
+const DISCOURSE_REQUEST_TIMEOUT_MS = 25_000;
+
+function withRequestTimeoutSignal(
+  signal?: AbortSignal,
+  timeoutMs = DISCOURSE_REQUEST_TIMEOUT_MS,
+): AbortSignal | undefined {
+  if (typeof AbortSignal === 'undefined' || typeof AbortSignal.timeout !== 'function') {
+    return signal;
+  }
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!signal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([signal, timeoutSignal]);
+  }
+  return signal;
+}
+
 export async function detectCurrentDiscourseUser(params: {
   baseOrigin: string;
   fetchImpl?: typeof fetch;
@@ -224,7 +241,7 @@ export async function detectCurrentDiscourseUser(params: {
 
   const res = await fetchFn(`${origin}/session/current.json`, {
     credentials: 'include',
-    signal: params.signal,
+    signal: withRequestTimeoutSignal(params.signal),
     headers: {
       Accept: 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
@@ -262,7 +279,7 @@ export async function fetchCategoryMap(params: {
   const runFetch = async (path: string): Promise<RawCategoryItem[]> => {
     const res = await fetchFn(`${origin}${path}`, {
       credentials: 'include',
-      signal: params.signal,
+      signal: withRequestTimeoutSignal(params.signal),
       headers: {
         Accept: 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
@@ -379,7 +396,7 @@ export async function fetchNativeBookmarksPaged(params: {
       async () => {
         const res = await fetchFn(requestUrl, {
           credentials: 'include',
-          signal: params.signal,
+          signal: withRequestTimeoutSignal(params.signal),
           headers: {
             Accept: 'application/json',
             'X-Requested-With': 'XMLHttpRequest',
@@ -569,7 +586,7 @@ export async function fetchPostCookedHtml(params: {
     limiter.schedule(async () => {
       const res = await fetchFn(url, {
         credentials: 'include',
-        signal: params.signal,
+        signal: withRequestTimeoutSignal(params.signal),
         headers: {
           Accept: 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
@@ -721,6 +738,7 @@ export async function checkBookmarkAlive(params: {
     return await limiter.schedule(async () => {
       const res = await fetchFn(target, {
         credentials: 'include',
+        signal: withRequestTimeoutSignal(undefined),
         headers: {
           Accept: 'application/json',
           'X-Requested-With': 'XMLHttpRequest',

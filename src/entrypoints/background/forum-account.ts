@@ -8,6 +8,58 @@ import {
 } from '@/core/discourse/rate-limiter';
 import { sendMessage } from '@/core/messaging/protocol';
 
+const TAB_PROBE_TIMEOUT_MS = 4_000;
+const TAB_REQUEST_TIMEOUT_MS = 25_000;
+
+export function raceWithTimeoutAndSignal<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  onTimeout?: () => Error,
+): Promise<T> {
+  if (signal?.aborted) return Promise.reject(new AbortOperationError());
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', handleAbort);
+    };
+    const handleAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new AbortOperationError());
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(
+        onTimeout
+          ? onTimeout()
+          : new ForumAccessError('论坛标签页响应超时，请刷新原站页面后重试。'),
+      );
+    }, timeoutMs);
+
+    signal?.addEventListener('abort', handleAbort, { once: true });
+
+    promise.then(
+      (val) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(val);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      },
+    );
+  });
+}
+
 export function forumOrigin(input: string) {
   const url = new URL(input.trim());
   if (
@@ -22,25 +74,34 @@ export function forumOrigin(input: string) {
   return url.origin;
 }
 
-// 只询问同站点已加载的顶层页面，避免把个人资料页或楼层作者当作本人。
-async function accountFromTabs(origin: string, forSnapshot = false) {
+// 只询问同站点已加载的顶层页面，避免把个人资料页或楼层作者当作本人；
+// 对每个标签页施加独立超时，防止 Edge 休眠标签页或冻结页面让 Promise.all 永久挂起。
+async function accountFromTabs(origin: string, forSnapshot = false, signal?: AbortSignal) {
+  if (signal?.aborted) throw new AbortOperationError();
   const site = new URL(origin);
   const tabs = await browser.tabs.query({ url: `${site.protocol}//${site.hostname}/*` });
-  const pages = tabs.filter(
-    (tab) =>
-      tab.id !== undefined && !tab.discarded && tab.url && new URL(tab.url).origin === origin,
-  );
+  const pages = tabs.filter((tab) => {
+    const frozen = (tab as { frozen?: boolean }).frozen;
+    return (
+      tab.id !== undefined &&
+      !tab.discarded &&
+      !frozen &&
+      tab.url &&
+      new URL(tab.url).origin === origin
+    );
+  });
   const results = await Promise.all(
     pages.map(async (tab) => {
       try {
         if (tab.id === undefined) return null;
-        const result = await sendMessage(
-          'readForumAccount',
-          { origin },
-          { tabId: tab.id, frameId: 0 },
+        const result = await raceWithTimeoutAndSignal(
+          sendMessage('readForumAccount', { origin }, { tabId: tab.id, frameId: 0 }),
+          TAB_PROBE_TIMEOUT_MS,
+          signal,
         );
         return { ...result, tabId: tab.id, active: tab.active };
-      } catch {
+      } catch (err) {
+        if (err instanceof AbortOperationError) throw err;
         return null;
       }
     }),
@@ -66,7 +127,7 @@ async function accountFromTabs(origin: string, forSnapshot = false) {
 
 export async function resolveForumAccount(input: string, signal?: AbortSignal) {
   const baseOrigin = forumOrigin(input);
-  const account = await accountFromTabs(baseOrigin);
+  const account = await accountFromTabs(baseOrigin, false, signal);
   if (account) return { username: account.username, source: 'page' as const };
   const result = await detectCurrentDiscourseUser({ baseOrigin, signal });
   return { ...result, source: 'api' as const };
@@ -91,11 +152,16 @@ export function pageFetcher(
       throw new Error('非法的同步地址');
     }
     if (init?.signal?.aborted) throw new AbortOperationError();
-    const result = await sendMessage(
-      'readPiggybackJson',
-      { session, url: url.href, username },
-      { tabId, frameId: 0 },
-    ).catch(() => {
+    const result = await raceWithTimeoutAndSignal(
+      sendMessage('readPiggybackJson', { session, url: url.href, username }, { tabId, frameId: 0 }),
+      TAB_REQUEST_TIMEOUT_MS,
+      init?.signal ?? undefined,
+      () =>
+        new ForumAccessError(
+          '论坛页面响应超时（可能已休眠或切换页面）。请保持同账号论坛页活跃后重试。',
+        ),
+    ).catch((err) => {
+      if (err instanceof AbortOperationError || err instanceof ForumAccessError) throw err;
       throw new ForumAccessError(
         '论坛页面或账号已变化，或网络连接中断。请保持同账号论坛页打开后继续。',
       );
@@ -114,8 +180,9 @@ export async function snapshotReader(
   origin: string,
   expected: string,
   floor?: { topicId: number; postNumber: number },
+  signal?: AbortSignal,
 ) {
-  const account = await accountFromTabs(origin, true);
+  const account = await accountFromTabs(origin, true, signal);
   if (account && expected && account.username.toLowerCase() !== expected.trim().toLowerCase())
     throw new ForumAccessError('论坛当前账号与同步账号不一致，请先核对账号。');
   const pages = account?.matches ?? [];

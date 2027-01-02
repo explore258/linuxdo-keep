@@ -13,7 +13,7 @@ import {
   resetNativeCleanup,
 } from '@/core/sync/native-cleanup-state';
 import { nativeKey } from '@/core/sync/native-migration';
-import { forumOrigin, snapshotReader } from './forum-account';
+import { forumOrigin, raceWithTimeoutAndSignal, snapshotReader } from './forum-account';
 
 const MAX_PER_RUN = 3;
 const MAX_ATTEMPTS = 2;
@@ -34,21 +34,32 @@ let activeDispatch:
     }
   | undefined;
 
-async function forumBaseline(origin: string, username: string) {
-  const { page } = await snapshotReader(origin, username);
+async function forumBaseline(origin: string, username: string, signal?: AbortSignal) {
+  const { page } = await snapshotReader(origin, username, undefined, signal);
   if (!page) throw new Error('请打开并登录同账号的论坛页面后再开启');
-  return sendMessage(
-    'readNativeCleanupBaseline',
-    { origin, username, session: page.session },
-    { tabId: page.tabId, frameId: 0 },
+  return raceWithTimeoutAndSignal(
+    sendMessage(
+      'readNativeCleanupBaseline',
+      { origin, username, session: page.session },
+      { tabId: page.tabId, frameId: 0 },
+    ),
+    25_000,
+    signal,
+    () => new Error('核实原站账号超时，已跳过本轮清理'),
   );
 }
 
-export async function confirmNativeCleanupAccount(grant: NativeCleanupGrant): Promise<boolean> {
+export async function confirmNativeCleanupAccount(
+  grant: NativeCleanupGrant,
+  signal?: AbortSignal,
+): Promise<boolean> {
   try {
-    await forumBaseline(grant.origin, grant.username);
+    await forumBaseline(grant.origin, grant.username, signal);
     return true;
   } catch (error) {
+    if (error instanceof Error && error.name === 'AbortOperationError') {
+      throw error;
+    }
     if (
       error instanceof Error &&
       /论坛当前账号与同步账号不一致|原站当前账号与授权账号不一致|多个论坛标签页的账号状态不一致/.test(

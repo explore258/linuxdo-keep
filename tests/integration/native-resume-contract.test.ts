@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { browser } from 'wxt/browser';
 import { vaultDb } from '@/core/db';
 import { nativeKey } from '@/core/sync/native-migration';
-import { resolveResumeCapability } from '@/entrypoints/background/native-sync';
+import {
+  getActiveNativeSyncProgress,
+  NATIVE_IMPORT_PROGRESS_KEY,
+  resolveResumeCapability,
+  stopActiveNativeSync,
+} from '@/entrypoints/background/native-sync';
 import { DEFAULT_SETTINGS, type NativeImportProgress } from '@/types';
 
 vi.mock('@/core/settings/store', () => ({
@@ -126,5 +132,27 @@ describe('resolveResumeCapability 恢复契约', () => {
       canResume: true,
       resumeLabel: '继续同步',
     });
+  });
+
+  it('无活跃控制器时残留的僵尸 running=true 状态可被取消/暂停按钮与查询接口立即回收', async () => {
+    const zombie = makeProgress({
+      running: true,
+      mode: 'incremental',
+      phase: 'detecting',
+      message: '正在准备书签同步…',
+    });
+    await browser.storage.local.set({ [NATIVE_IMPORT_PROGRESS_KEY]: zombie });
+
+    const stopped = await stopActiveNativeSync('cancel');
+    expect(stopped).toBe(true);
+
+    const afterCancel = await getActiveNativeSyncProgress();
+    expect(afterCancel?.running).toBe(false);
+    expect(afterCancel?.phase).toBe('cancelled');
+
+    // 若再次残留僵尸 running=true，直接查询进度也会自动回收为 paused
+    await browser.storage.local.set({ [NATIVE_IMPORT_PROGRESS_KEY]: zombie });
+    const recovered = await getActiveNativeSyncProgress();
+    expect(recovered?.running).toBe(false);
   });
 });
