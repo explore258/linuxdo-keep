@@ -436,4 +436,89 @@ describe('SettingsCenter 七页设置中心（阶段 4）', () => {
       expect(mockState.patchSettings).toHaveBeenCalledWith({ nightTheme: 'dusk', theme: 'dusk' });
     });
   });
+
+  it('外观与主题以分段胶囊 + 4×1 白天色卡 + 4×2 夜间色卡与当前生效摘要紧凑呈现', async () => {
+    const user = userEvent.setup();
+    render(<SettingsCenter mode="page" initialTab="general" />);
+
+    // 1 行分段胶囊：默认 theme=charcoal -> 夜间模式选中
+    const sysBtn = screen.getByTestId('setting-theme-mode-system');
+    const dayBtn = screen.getByTestId('setting-theme-mode-day');
+    const nightBtn = screen.getByTestId('setting-theme-mode-night');
+    expect(sysBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(dayBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(nightBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // 白天 4 套色卡：均含迷你缩略色窗与 2-4 字风味标签
+    const dayExpectations = [
+      ['light', '清爽高亮'],
+      ['paper', '米色护眼'],
+      ['sage', '鼠尾草绿'],
+      ['mist', '冷雾靛蓝'],
+    ] as const;
+    for (const [id, tag] of dayExpectations) {
+      const card = screen.getByTestId(`setting-day-theme-${id}`);
+      expect(card).toHaveTextContent(tag);
+      expect(card.getAttribute('title')).toBeTruthy();
+      expect(card.querySelector(`[data-swatch-preview="${id}"]`)).toBeInTheDocument();
+    }
+    expect(
+      screen.getByTestId('setting-day-theme-light').querySelector('[data-swatch-check="true"]'),
+    ).toBeInTheDocument();
+
+    // 夜间 7 套色卡 + 第 8 格当前生效色板摘要
+    const nightExpectations = [
+      ['charcoal', '中性炭灰'],
+      ['classic-dark', '蓝灰经典'],
+      ['warm-night', '低蓝暖夜'],
+      ['forest', '深松薄荷'],
+      ['oled', '极黑 OLED'],
+      ['nord', 'Nord 冰蓝'],
+      ['dusk', '低饱和暮紫'],
+    ] as const;
+    for (const [id, tag] of nightExpectations) {
+      const card = screen.getByTestId(`setting-night-theme-${id}`);
+      expect(card).toHaveTextContent(tag);
+      expect(card.getAttribute('title')).toBeTruthy();
+      expect(card.querySelector(`[data-swatch-preview="${id}"]`)).toBeInTheDocument();
+    }
+    expect(
+      screen
+        .getByTestId('setting-night-theme-charcoal')
+        .querySelector('[data-swatch-check="true"]'),
+    ).toBeInTheDocument();
+
+    const activeSummary = screen.getByTestId('setting-active-theme-summary');
+    expect(activeSummary).toHaveTextContent('当前生效');
+    expect(activeSummary).toHaveTextContent('炭灰');
+    expect(activeSummary.querySelector('[data-swatch-pill="charcoal"]')).toBeInTheDocument();
+
+    // 切换到白天模式与跟随系统模式
+    await user.click(dayBtn);
+    await waitFor(() => {
+      expect(mockState.patchSettings).toHaveBeenCalledWith({ theme: 'light' });
+    });
+
+    await user.click(sysBtn);
+    await waitFor(() => {
+      expect(mockState.patchSettings).toHaveBeenCalledWith({ theme: 'system' });
+    });
+  });
+
+  it('阅读与收藏页阅读主题选项使用三色微缩色块并与实时预览联动', () => {
+    render(<SettingsCenter mode="page" initialTab="reading" />);
+
+    expect(
+      screen
+        .getByTestId('setting-reader-theme-follow')
+        .querySelector('[data-swatch-pill="follow"]'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('setting-reader-theme-dusk').querySelector('[data-swatch-pill="dusk"]'),
+    ).toBeInTheDocument();
+
+    const preview = screen.getByTestId('settings-reader-preview');
+    expect(preview).toHaveTextContent('暖纸');
+    expect(preview).toHaveTextContent('19px');
+  });
 });

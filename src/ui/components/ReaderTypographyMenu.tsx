@@ -14,7 +14,9 @@ import {
   type ReaderWidth,
   type ResolvedReaderTheme,
 } from '@/types';
+import { ThemeSwatchPill } from '@/ui/components/ThemeSwatchCard';
 import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
+import { READER_THEME_SWATCH_OPTIONS } from '@/ui/lib/theme-swatches';
 import { cn } from '@/ui/lib/utils';
 
 const INDENT_OPTIONS: Array<{ value: ReaderParagraphIndent; label: string }> = [
@@ -110,20 +112,17 @@ export const READER_WIDTH_OPTIONS: Array<{ value: ReaderWidth; label: string }> 
   { value: 'full', label: '自适应' },
 ];
 
-export const READER_THEME_OPTIONS: Array<{ value: ReaderTheme; label: string; swatch: string }> = [
-  { value: 'follow', label: '跟随', swatch: 'bg-gradient-to-br from-[#1c1e20] to-[#fafaf9]' },
-  { value: 'light', label: '浅色', swatch: 'bg-[#fafaf9]' },
-  { value: 'paper', label: '暖纸', swatch: 'bg-[#f1ead9]' },
-  { value: 'sage', label: '青瓷', swatch: 'bg-[#edf4ef]' },
-  { value: 'mist', label: '晨雾', swatch: 'bg-[#eef3f9]' },
-  { value: 'charcoal', label: '炭灰', swatch: 'bg-[#1c1e20]' },
-  { value: 'classic-dark', label: '经典', swatch: 'bg-[#141b24]' },
-  { value: 'warm-night', label: '暖夜', swatch: 'bg-[#292621]' },
-  { value: 'forest', label: '墨松', swatch: 'bg-[#1a2420]' },
-  { value: 'oled', label: '墨砚', swatch: 'bg-[#0b0d0f]' },
-  { value: 'nord', label: '极夜', swatch: 'bg-[#2b313e]' },
-  { value: 'dusk', label: '暮紫', swatch: 'bg-[#242133]' },
-];
+export const READER_THEME_OPTIONS: Array<{
+  value: ReaderTheme;
+  label: string;
+  description: string;
+  swatch: string;
+}> = READER_THEME_SWATCH_OPTIONS.map((opt) => ({
+  value: opt.value,
+  label: opt.label,
+  description: opt.description,
+  swatch: opt.swatch,
+}));
 
 const FONT_OPTIONS = READER_FONT_OPTIONS;
 const SIZE_OPTIONS = READER_SIZE_OPTIONS;
@@ -329,10 +328,13 @@ export function ReaderTypographyMenu({
           {prefs.readingTheme === 'follow' && (
             <div
               data-testid="reader-theme-follow-hint"
-              className="mb-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1 text-[11px] text-[var(--text-secondary)]"
+              className="mb-1.5 flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 py-1 text-[11px] text-[var(--text-secondary)]"
             >
-              当前沿用「跟随应用」模式（当前生效：
-              {getThemeDisplayName(effectiveTheme ?? 'charcoal')}），点击下方任一主题可固定。
+              <ThemeSwatchPill theme={effectiveTheme ?? 'charcoal'} />
+              <span className="min-w-0 leading-snug">
+                当前沿用「跟随应用」模式（当前生效：
+                {getThemeDisplayName(effectiveTheme ?? 'charcoal')}），点击下方任一主题可固定。
+              </span>
             </div>
           )}
           <div className="grid grid-cols-4 gap-1 rounded-lg bg-[var(--bg-control)] p-1">
@@ -342,21 +344,16 @@ export function ReaderTypographyMenu({
                 type="button"
                 data-testid={`reader-theme-${opt.value}`}
                 aria-pressed={prefs.readingTheme === opt.value}
+                title={opt.description}
                 onClick={() => onChange({ readingTheme: opt.value })}
                 className={cn(
-                  'flex items-center justify-center gap-1 rounded-md px-1.5 py-1.5 text-[12px] font-medium transition-colors duration-120 cursor-pointer',
+                  'flex items-center justify-center gap-1.5 rounded-md px-1.5 py-1.5 text-[12px] font-medium transition-colors duration-120 cursor-pointer',
                   prefs.readingTheme === opt.value
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] ring-1 ring-[var(--accent)]/35'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
                 )}
               >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'h-2.5 w-2.5 shrink-0 rounded-full border border-[var(--border-strong)]',
-                    opt.swatch,
-                  )}
-                />
+                <ThemeSwatchPill theme={opt.value} />
                 <span>{opt.label}</span>
               </button>
             ))}

@@ -931,8 +931,59 @@ body {
   }
 }
 
+/* 搜索命中高亮（明暗 11 套主题与独立阅读区主题下均保持清晰克制） */
+.dokeep-search-mark {
+  border-radius: 3px;
+  padding: 0 2px;
+  background-color: color-mix(in srgb, var(--warning-text) 18%, transparent);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--warning-text) 45%, transparent);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.dark .dokeep-search-mark,
+:is(
+    .dokeep-reader-theme-charcoal,
+    .dokeep-reader-theme-dark,
+    .dokeep-reader-theme-classic-dark,
+    .dokeep-reader-theme-warm-night,
+    .dokeep-reader-theme-forest,
+    .dokeep-reader-theme-oled,
+    .dokeep-reader-theme-nord,
+    .dokeep-reader-theme-dusk
+  )
+  .dokeep-search-mark {
+  background-color: color-mix(in srgb, var(--warning-text) 22%, transparent);
+  color: var(--warning-text);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--warning-text) 52%, transparent);
+}
+
+:is(
+    .dokeep-reader-theme-light,
+    .dokeep-reader-theme-paper,
+    .dokeep-reader-theme-sage,
+    .dokeep-reader-theme-mist
+  )
+  .dokeep-search-mark {
+  background-color: color-mix(in srgb, var(--warning-text) 18%, transparent);
+  color: var(--text-primary);
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--warning-text) 45%, transparent);
+}
+
+/* 阅读顶栏下方 2.5px 高对比丝滑进度条 */
 .dokeep-reader-progress {
-  background: linear-gradient(90deg, var(--accent), var(--accent-text));
+  min-height: 2.5px;
+  border-radius: 0 9999px 9999px 0;
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    var(--accent-text) 68%,
+    color-mix(in srgb, var(--accent-text) 82%, white) 100%
+  );
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent-text) 36%, transparent);
+  will-change: transform;
 }
 
 .dokeep-reader-tag-remove {

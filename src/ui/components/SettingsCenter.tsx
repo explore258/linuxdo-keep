@@ -14,6 +14,8 @@ import {
   FolderCog,
   HardDrive,
   HelpCircle,
+  Monitor,
+  Moon,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -21,6 +23,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  Sun,
   Tag,
   Trash2,
   Upload,
@@ -63,6 +66,7 @@ import {
   isDayAppTheme,
   isNightAppTheme,
   patchSettings,
+  resolveEffectiveAppTheme,
   resolveEffectiveReaderTheme,
   type SettingsPatch,
 } from '@/core/settings/store';
@@ -107,6 +111,7 @@ import {
 import { SnapshotRecovery } from '@/ui/components/SnapshotRecovery';
 import { TagManagerPanel } from '@/ui/components/TagManagerPanel';
 import { TaskResultReport } from '@/ui/components/TaskResultReport';
+import { ThemeSwatchCard, ThemeSwatchPill } from '@/ui/components/ThemeSwatchCard';
 import { Badge, Button, Input } from '@/ui/components/ui/primitives';
 import { VaultLogo } from '@/ui/components/VaultLogo';
 import { useNativeProgress } from '@/ui/hooks/useNativeProgress';
@@ -116,6 +121,7 @@ import {
   useVaultFolders,
   useVaultLibrary,
 } from '@/ui/hooks/useVaultData';
+import { DAY_THEME_SWATCHES, NIGHT_THEME_SWATCHES } from '@/ui/lib/theme-swatches';
 import { cn, formatBytes, TRASH_RETENTION_OPTIONS } from '@/ui/lib/utils';
 
 export type SettingsTabKey =
@@ -213,32 +219,44 @@ function SettingsCard({
   title,
   description,
   badge,
+  headerExtra,
+  compact = false,
   children,
   className,
 }: {
   title: string;
   description?: string;
   badge?: ReactNode;
+  headerExtra?: ReactNode;
+  compact?: boolean;
   children: ReactNode;
   className?: string;
 }) {
   return (
     <div
       className={cn(
-        'rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5',
+        'rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(0,0,0,0.03)]',
+        compact ? 'px-4 py-3.5' : 'p-4 sm:p-5',
         className,
       )}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h2>
+      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+            {title}
+          </h2>
           {description && (
-            <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">{description}</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-muted)]">{description}</p>
           )}
         </div>
-        {badge}
+        {(badge || headerExtra) && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {badge}
+            {headerExtra}
+          </div>
+        )}
       </div>
-      <div className="mt-4">{children}</div>
+      <div className={compact ? 'mt-3' : 'mt-3.5'}>{children}</div>
     </div>
   );
 }
@@ -259,7 +277,7 @@ function SettingsToggleRow({
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <label className="flex items-start justify-between gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-xs cursor-pointer transition-colors hover:border-[var(--border-strong)]">
+    <label className="flex items-start justify-between gap-4 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs cursor-pointer transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]/60">
       <div className="min-w-0 space-y-0.5">
         <div className="font-medium text-[var(--text-primary)]">{title}</div>
         {description && (
@@ -314,6 +332,12 @@ export function SettingsCenter({
     retryLoad: retryLoadSettings,
   } = useAppSettings();
   const systemPrefersDark = useSystemPrefersDark();
+  const effectiveAppTheme = resolveEffectiveAppTheme(
+    settings.theme,
+    systemPrefersDark,
+    settings.dayTheme,
+    settings.nightTheme,
+  );
   const effectiveReaderTheme = resolveEffectiveReaderTheme(
     settings.reader.readingTheme,
     settings.theme,
@@ -1591,125 +1615,109 @@ export function SettingsCenter({
             <>
               {/* 页面 1: 通用设置 */}
               {activeTab === 'general' && (
-                <section data-testid="settings-page-general" className="space-y-4">
+                <section data-testid="settings-page-general" className="space-y-3.5">
                   <SettingsCard
+                    compact
                     title="外观与主题"
-                    description="分别自选白天与夜间主题；左下角快捷按钮会在两套自选色板之间直接切换。"
+                    description="分别自选白天与夜间色板；左下角按钮可在两套预设间直接切换。"
+                    headerExtra={
+                      <fieldset
+                        aria-label="当前外观模式"
+                        className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+                      >
+                        {(
+                          [
+                            {
+                              value: 'system',
+                              label: '跟随系统',
+                              desc: '自动跟随系统日/夜外观切换',
+                              icon: Monitor,
+                            },
+                            {
+                              value: 'day',
+                              label: '白天模式',
+                              desc: '固定使用下方自选白天色板',
+                              icon: Sun,
+                            },
+                            {
+                              value: 'night',
+                              label: '夜间模式',
+                              desc: '固定使用下方自选夜间色板',
+                              icon: Moon,
+                            },
+                          ] as const
+                        ).map((opt) => {
+                          const Icon = opt.icon;
+                          const isDayMode = isDayAppTheme(settings.theme);
+                          const isNightMode = isNightAppTheme(settings.theme);
+                          const active =
+                            opt.value === 'system'
+                              ? settings.theme === 'system'
+                              : opt.value === 'day'
+                                ? isDayMode
+                                : isNightMode;
+                          const nextTheme =
+                            opt.value === 'system'
+                              ? 'system'
+                              : opt.value === 'day'
+                                ? settings.dayTheme
+                                : settings.nightTheme;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              aria-pressed={active}
+                              title={opt.desc}
+                              data-testid={`setting-theme-mode-${opt.value}`}
+                              onClick={() =>
+                                void applyImmediatePatch(
+                                  { theme: nextTheme },
+                                  `已切换为${opt.label}`,
+                                )
+                              }
+                              className={cn(
+                                'inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium whitespace-nowrap transition-all duration-150 cursor-pointer',
+                                active
+                                  ? 'bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-2xs ring-1 ring-[var(--accent)]/40'
+                                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
+                              )}
+                            >
+                              <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </fieldset>
+                    }
                   >
-                    <div className="space-y-4">
+                    <div className="space-y-3">
                       <div>
-                        <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                          当前模式
-                        </div>
-                        <fieldset
-                          aria-label="当前外观模式"
-                          className="grid grid-cols-3 gap-2 border-0 p-0"
-                        >
-                          {(
-                            [
-                              {
-                                value: 'system',
-                                label: '跟随系统',
-                                desc: '自动切换日/夜预设',
-                              },
-                              {
-                                value: 'day',
-                                label: '白天模式',
-                                desc: '使用下方自选白天色板',
-                              },
-                              {
-                                value: 'night',
-                                label: '夜间模式',
-                                desc: '使用下方自选夜间色板',
-                              },
-                            ] as const
-                          ).map((opt) => {
-                            const isDayMode = isDayAppTheme(settings.theme);
-                            const isNightMode = isNightAppTheme(settings.theme);
-                            const active =
-                              opt.value === 'system'
-                                ? settings.theme === 'system'
-                                : opt.value === 'day'
-                                  ? isDayMode
-                                  : isNightMode;
-                            const nextTheme =
-                              opt.value === 'system'
-                                ? 'system'
-                                : opt.value === 'day'
-                                  ? settings.dayTheme
-                                  : settings.nightTheme;
-                            return (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                aria-pressed={active}
-                                data-testid={`setting-theme-mode-${opt.value}`}
-                                onClick={() =>
-                                  void applyImmediatePatch(
-                                    { theme: nextTheme },
-                                    `已切换为${opt.label}`,
-                                  )
-                                }
-                                className={cn(
-                                  'rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer',
-                                  active
-                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]',
-                                )}
-                              >
-                                <div className="text-xs font-semibold">{opt.label}</div>
-                                <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
-                              </button>
-                            );
-                          })}
-                        </fieldset>
-                      </div>
-
-                      <div>
-                        <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                          白天主题（快捷切换使用）
+                        <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                          <span className="inline-flex items-center gap-1 font-medium">
+                            <Sun className="h-3 w-3 opacity-80" aria-hidden="true" />
+                            白天主题
+                          </span>
+                          <span>
+                            已选：
+                            <strong className="font-medium text-[var(--text-secondary)]">
+                              {getThemeDisplayName(settings.dayTheme)}
+                            </strong>
+                          </span>
                         </div>
                         <fieldset
                           aria-label="白天主题"
-                          className="grid grid-cols-2 gap-2 border-0 p-0"
+                          className="grid grid-cols-2 gap-2 border-0 p-0 sm:grid-cols-4"
                         >
-                          {(
-                            [
-                              {
-                                value: 'light',
-                                label: '浅色（默认）',
-                                desc: '清爽高亮日间界面',
-                                swatch: 'bg-[#fafaf9] ring-[#0f766e]/40',
-                              },
-                              {
-                                value: 'paper',
-                                label: '暖纸',
-                                desc: '柔和纸张米色长文界面',
-                                swatch: 'bg-[#f1ead9] ring-[#735121]/40',
-                              },
-                              {
-                                value: 'sage',
-                                label: '青瓷护眼',
-                                desc: '淡鼠尾草青灰与深松绿',
-                                swatch: 'bg-[#edf4ef] ring-[#1d6b50]/45',
-                              },
-                              {
-                                value: 'mist',
-                                label: '晨雾浅蓝',
-                                desc: '克制冷雾灰蓝与靛蓝',
-                                swatch: 'bg-[#eef3f9] ring-[#2b5ba8]/45',
-                              },
-                            ] as const
-                          ).map((opt) => {
+                          {DAY_THEME_SWATCHES.map((opt) => {
                             const active = settings.dayTheme === opt.value;
                             const isCurrentlyDay = isDayAppTheme(settings.theme);
                             return (
-                              <button
+                              <ThemeSwatchCard
                                 key={opt.value}
-                                type="button"
-                                aria-pressed={active}
-                                data-testid={`setting-day-theme-${opt.value}`}
-                                onClick={() =>
+                                swatch={opt}
+                                active={active}
+                                testId={`setting-day-theme-${opt.value}`}
+                                onSelect={() =>
                                   void applyImmediatePatch(
                                     isCurrentlyDay
                                       ? { dayTheme: opt.value, theme: opt.value }
@@ -1717,93 +1725,39 @@ export function SettingsCenter({
                                     `已设白天主题为：${opt.label}`,
                                   )
                                 }
-                                className={cn(
-                                  'flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer',
-                                  active
-                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]',
-                                )}
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className={cn(
-                                    'mt-0.5 h-5 w-5 shrink-0 rounded-full ring-2',
-                                    opt.swatch,
-                                  )}
-                                />
-                                <span className="min-w-0">
-                                  <div className="text-xs font-semibold">{opt.label}</div>
-                                  <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
-                                </span>
-                              </button>
+                              />
                             );
                           })}
                         </fieldset>
                       </div>
 
                       <div>
-                        <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                          夜间主题（快捷切换使用）
+                        <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                          <span className="inline-flex items-center gap-1 font-medium">
+                            <Moon className="h-3 w-3 opacity-80" aria-hidden="true" />
+                            夜间主题
+                          </span>
+                          <span>
+                            已选：
+                            <strong className="font-medium text-[var(--text-secondary)]">
+                              {getThemeDisplayName(settings.nightTheme)}
+                            </strong>
+                          </span>
                         </div>
                         <fieldset
                           aria-label="夜间主题"
-                          className="grid grid-cols-1 gap-2 border-0 p-0 sm:grid-cols-2 lg:grid-cols-3"
+                          className="grid grid-cols-2 gap-2 border-0 p-0 sm:grid-cols-4"
                         >
-                          {(
-                            [
-                              {
-                                value: 'charcoal',
-                                label: '炭灰（默认）',
-                                desc: '中性低眩光深灰与青绿',
-                                swatch: 'bg-[#1c1e20] ring-[#77d8c9]/50',
-                              },
-                              {
-                                value: 'classic-dark',
-                                label: '经典深色',
-                                desc: 'v1.5.0 蓝灰夜间层级',
-                                swatch: 'bg-[#141b24] ring-[#57dcc6]/50',
-                              },
-                              {
-                                value: 'warm-night',
-                                label: '暖夜',
-                                desc: '偏暖低蓝光夜间阅读',
-                                swatch: 'bg-[#292621] ring-[#ead094]/60',
-                              },
-                              {
-                                value: 'forest',
-                                label: '墨松暗绿',
-                                desc: '深松炭绿与柔和薄荷青',
-                                swatch: 'bg-[#1a2420] ring-[#7cd4b7]/55',
-                              },
-                              {
-                                value: 'oled',
-                                label: '墨砚深黑',
-                                desc: '深曜黑低眩光 OLED 层次',
-                                swatch: 'bg-[#0b0d0f] ring-[#6fd4c4]/55',
-                              },
-                              {
-                                value: 'nord',
-                                label: '极夜冰蓝',
-                                desc: '经典 Nordic 冰蓝暗色调',
-                                swatch: 'bg-[#2b313e] ring-[#88c0d0]/55',
-                              },
-                              {
-                                value: 'dusk',
-                                label: '暮紫夜色',
-                                desc: '低饱和暮紫暗灰与柔紫点缀',
-                                swatch: 'bg-[#242133] ring-[#c4a7e7]/55',
-                              },
-                            ] as const
-                          ).map((opt) => {
+                          {NIGHT_THEME_SWATCHES.map((opt) => {
                             const active = settings.nightTheme === opt.value;
                             const isCurrentlyNight = isNightAppTheme(settings.theme);
                             return (
-                              <button
+                              <ThemeSwatchCard
                                 key={opt.value}
-                                type="button"
-                                aria-pressed={active}
-                                data-testid={`setting-night-theme-${opt.value}`}
-                                onClick={() =>
+                                swatch={opt}
+                                active={active}
+                                testId={`setting-night-theme-${opt.value}`}
+                                onSelect={() =>
                                   void applyImmediatePatch(
                                     isCurrentlyNight
                                       ? { nightTheme: opt.value, theme: opt.value }
@@ -1811,37 +1765,50 @@ export function SettingsCenter({
                                     `已设夜间主题为：${opt.label}`,
                                   )
                                 }
-                                className={cn(
-                                  'flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer',
-                                  active
-                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]',
-                                )}
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className={cn(
-                                    'mt-0.5 h-5 w-5 shrink-0 rounded-full ring-2',
-                                    opt.swatch,
-                                  )}
-                                />
-                                <span className="min-w-0">
-                                  <div className="text-xs font-semibold">{opt.label}</div>
-                                  <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
-                                </span>
-                              </button>
+                              />
                             );
                           })}
+
+                          {/* 第 8 格：当前生效色板微提示，平衡 2×4 视觉栅格 */}
+                          <div
+                            data-testid="setting-active-theme-summary"
+                            className="flex flex-col justify-between rounded-[10px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-2"
+                          >
+                            <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
+                              <span>当前生效</span>
+                              <span className="rounded bg-[var(--bg-muted)] px-1 py-[0.5px] text-[9.5px] font-medium text-[var(--text-secondary)]">
+                                {settings.theme === 'system'
+                                  ? '跟随系统'
+                                  : isDayAppTheme(settings.theme)
+                                    ? '白天'
+                                    : '夜间'}
+                              </span>
+                            </div>
+                            <div className="my-1 flex items-center gap-1.5">
+                              <ThemeSwatchPill theme={effectiveAppTheme} size="md" />
+                              <span className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+                                {getThemeDisplayName(effectiveAppTheme)}
+                              </span>
+                            </div>
+                            <div
+                              title="左下角日/夜快捷按钮将在已选白天与夜间主题之间往返"
+                              className="truncate text-[10px] leading-[12px] text-[var(--text-muted)]"
+                            >
+                              日 {getThemeDisplayName(settings.dayTheme)} · 夜{' '}
+                              {getThemeDisplayName(settings.nightTheme)}
+                            </div>
+                          </div>
                         </fieldset>
                       </div>
                     </div>
                   </SettingsCard>
 
                   <SettingsCard
+                    compact
                     title="界面与浏览行为"
                     description="调整扩展在 Linux.do 论坛页面中的快捷入口以及收藏库的默认聚合方式。"
                   >
-                    <div className="space-y-2.5">
+                    <div className="space-y-2">
                       <SettingsToggleRow
                         testId="setting-show-sidebar-nav"
                         title="在 Linux.do 左侧导航栏显示 DoKeep 快捷入口"
@@ -1870,6 +1837,7 @@ export function SettingsCenter({
                   </SettingsCard>
 
                   <SettingsCard
+                    compact
                     title="站点权限边界（只读）"
                     description="DoKeep 仅在以下允许域名注入收藏按钮与导航入口；自定义中转 API 域名仅在测试或保存时按需申请可选权限。"
                   >
@@ -1880,7 +1848,7 @@ export function SettingsCenter({
                         </Badge>
                       ))}
                     </div>
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--text-muted)]">
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-muted)]">
                       <span>
                         快捷键支持 Alt+Shift+L（侧栏）、Alt+Shift+V（大屏）、Alt+K（命令搜索）等。
                       </span>
@@ -1898,12 +1866,13 @@ export function SettingsCenter({
 
               {/* 页面 2: 阅读与收藏 */}
               {activeTab === 'reading' && (
-                <section data-testid="settings-page-reading" className="space-y-4">
+                <section data-testid="settings-page-reading" className="space-y-3.5">
                   <SettingsCard
+                    compact
                     title="收藏与快照行为"
                     description="控制收藏时离线快照保存、阅读图片加载策略与自动已读触发方式。"
                   >
-                    <div className="space-y-2.5">
+                    <div className="space-y-2">
                       <SettingsToggleRow
                         testId="setting-auto-capture-snapshot"
                         title="收藏时自动保存 gzip 离线 Markdown 快照"
@@ -1946,7 +1915,7 @@ export function SettingsCenter({
                   <SettingsCard
                     title="阅读排版偏好"
                     description="优先使用本地系统字体，修改后自动保存并与阅读栏 Aa 菜单同步。"
-                    badge={
+                    headerExtra={
                       !isReaderDefault ? (
                         <Button
                           data-testid="settings-reader-reset-btn"
@@ -1967,8 +1936,8 @@ export function SettingsCenter({
                       )
                     }
                   >
-                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_240px]">
-                      <div className="space-y-3.5 text-xs">
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_272px]">
+                      <div className="space-y-3 text-xs">
                         <div>
                           <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                             正文字体
@@ -2114,11 +2083,14 @@ export function SettingsCenter({
                           {settings.reader.readingTheme === 'follow' && (
                             <div
                               data-testid="setting-reader-theme-follow-hint"
-                              className="mb-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]"
+                              className="mb-1.5 flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]"
                             >
-                              当前沿用「跟随应用」模式（当前生效：
-                              {getThemeDisplayName(effectiveReaderTheme)}
-                              ），点击下方任一主题可固定。
+                              <ThemeSwatchPill theme={effectiveReaderTheme} />
+                              <span>
+                                当前沿用「跟随应用」模式（当前生效：
+                                {getThemeDisplayName(effectiveReaderTheme)}
+                                ），点击下方任一主题可固定。
+                              </span>
                             </div>
                           )}
                           <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--bg-control)] p-1 sm:grid-cols-4">
@@ -2128,21 +2100,16 @@ export function SettingsCenter({
                                 type="button"
                                 data-testid={`setting-reader-theme-${opt.value}`}
                                 aria-pressed={settings.reader.readingTheme === opt.value}
+                                title={opt.description}
                                 onClick={() => handleUpdateReaderPref({ readingTheme: opt.value })}
                                 className={cn(
                                   'flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 font-medium transition-colors cursor-pointer',
                                   settings.reader.readingTheme === opt.value
-                                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)]',
+                                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] ring-1 ring-[var(--accent)]/35'
+                                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-control-hover)] hover:text-[var(--text-primary)]',
                                 )}
                               >
-                                <span
-                                  aria-hidden="true"
-                                  className={cn(
-                                    'h-2.5 w-2.5 shrink-0 rounded-full border border-[var(--border-strong)]',
-                                    opt.swatch,
-                                  )}
-                                />
+                                <ThemeSwatchPill theme={opt.value} />
                                 <span>{opt.label}</span>
                               </button>
                             ))}
@@ -2156,69 +2123,94 @@ export function SettingsCenter({
                         />
                       </div>
 
-                      {/* 实时排版预览 */}
+                      {/* 实时排版预览（贴近真实精读阅读器质感） */}
                       <div
                         data-testid="settings-reader-preview"
                         data-reader-indent={settings.reader.paragraphIndent}
                         className={cn(
-                          'flex flex-col justify-between rounded-xl border p-3.5 transition-colors',
+                          'flex flex-col justify-between overflow-hidden rounded-xl border transition-colors',
                           readerPreviewSurfaceClass,
                         )}
                         style={{
                           fontFamily: resolveReaderFontFamily(settings.reader.fontFamily),
                         }}
                       >
-                        <div className="dokeep-prose">
-                          <div className="text-[11px] font-semibold opacity-65">实时排版预览</div>
-                          <div
-                            className="mt-2 font-semibold"
-                            style={{ fontSize: `${Math.min(20, settings.reader.fontSize + 1)}px` }}
-                          >
-                            离线快照精读样例
+                        <div>
+                          {/* 仿真精读顶栏条 */}
+                          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2 font-sans text-[10.5px] text-[var(--text-muted)]">
+                            <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                              <ThemeSwatchPill theme={effectiveReaderTheme} />
+                              <span className="truncate">
+                                {getThemeDisplayName(effectiveReaderTheme)}
+                              </span>
+                            </span>
+                            <span className="shrink-0 tabular-nums opacity-85">
+                              {settings.reader.fontSize}px · {settings.reader.lineHeight}
+                            </span>
                           </div>
-                          <p
-                            data-md-indent="short"
-                            style={{
-                              fontSize: `${settings.reader.fontSize}px`,
-                              lineHeight: settings.reader.lineHeight,
-                              marginTop: `${settings.reader.paragraphGap}px`,
-                            }}
-                          >
-                            以下展示短导语与单换行多段长文效果：
-                          </p>
-                          <p
-                            style={{
-                              fontSize: `${settings.reader.fontSize}px`,
-                              lineHeight: settings.reader.lineHeight,
-                              marginTop: `${settings.reader.paragraphGap}px`,
-                            }}
-                          >
-                            <span className="dokeep-para-line" data-md-indent="long">
-                              阅读长篇快照时，首行缩进能帮你迅速看清每一段正文从哪里开始，即使只有四十多字的中文段落也会自动生效。
-                            </span>
-                            <span className="dokeep-para-line" data-md-indent="long">
-                              论坛帖子常见的单回车软换行同样按段独立缩进，搭配字号、行距与版心宽度，让长时间离线精读更轻松从容。
-                            </span>
-                          </p>
-                          <p
-                            data-md-indent="short"
-                            style={{
-                              fontSize: `${settings.reader.fontSize}px`,
-                              lineHeight: settings.reader.lineHeight,
-                              marginTop: `${settings.reader.paragraphGap}px`,
-                            }}
-                          >
-                            版心宽度上限：
-                            {settings.reader.contentWidth === 'full'
-                              ? '自适应'
-                              : `${settings.reader.contentWidth} px`}
-                          </p>
+
+                          <div className="dokeep-prose px-3.5 py-3">
+                            <div className="text-[10.5px] font-sans font-medium text-[var(--accent-text)]">
+                              实时排版预览
+                            </div>
+                            <div
+                              className="mt-1 font-semibold text-[var(--text-primary)]"
+                              style={{
+                                fontSize: `${Math.min(20, settings.reader.fontSize + 1)}px`,
+                              }}
+                            >
+                              离线快照精读样例
+                            </div>
+                            <p
+                              data-md-indent="short"
+                              style={{
+                                fontSize: `${settings.reader.fontSize}px`,
+                                lineHeight: settings.reader.lineHeight,
+                                marginTop: `${settings.reader.paragraphGap}px`,
+                              }}
+                            >
+                              以下展示短导语与单换行多段长文效果：
+                            </p>
+                            <p
+                              style={{
+                                fontSize: `${settings.reader.fontSize}px`,
+                                lineHeight: settings.reader.lineHeight,
+                                marginTop: `${settings.reader.paragraphGap}px`,
+                              }}
+                            >
+                              <span className="dokeep-para-line" data-md-indent="long">
+                                阅读长篇快照时，首行缩进能帮你迅速看清每一段正文从哪里开始，即使只有四十多字的中文段落也会自动生效。
+                              </span>
+                              <span className="dokeep-para-line" data-md-indent="long">
+                                论坛帖子常见的单回车软换行同样按段独立缩进，搭配字号、行距与版心宽度，让长时间离线精读更轻松从容。
+                              </span>
+                            </p>
+                            <p
+                              data-md-indent="short"
+                              style={{
+                                fontSize: `${settings.reader.fontSize}px`,
+                                lineHeight: settings.reader.lineHeight,
+                                marginTop: `${settings.reader.paragraphGap}px`,
+                              }}
+                            >
+                              版心宽度上限：
+                              {settings.reader.contentWidth === 'full'
+                                ? '自适应'
+                                : `${settings.reader.contentWidth} px`}
+                            </p>
+                          </div>
                         </div>
-                        <div className="mt-3 text-[10px] opacity-60">与阅读栏 Aa 面板共用配置</div>
+
+                        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3.5 py-2 font-sans text-[10px] text-[var(--text-muted)]">
+                          <span>与阅读栏 Aa 面板共用配置</span>
+                          <span className="tabular-nums">
+                            段距 {settings.reader.paragraphGap}px
+                          </span>
+                        </div>
                       </div>
                     </div>
 
-                    <div className="mt-4 space-y-2 border-t border-[var(--border-subtle)] pt-4">
+                    <div className="mt-3.5 space-y-2 border-t border-[var(--border-subtle)] pt-3.5">
                       <SettingsToggleRow
                         testId="setting-reader-expand-summary"
                         title="默认展开 AI 摘要卡片"
@@ -2247,7 +2239,7 @@ export function SettingsCenter({
 
               {/* 页面 3: AI 助手（含隐私保护防线） */}
               {activeTab === 'llm' && llmDraft && (
-                <section data-testid="settings-page-llm" className="space-y-4">
+                <section data-testid="settings-page-llm" className="space-y-3.5">
                   <SettingsCard
                     title="OpenAI 兼容大模型接口"
                     description="支持 OpenAI、DeepSeek、Qwen、GLM、Gemini（兼容端点）、OpenRouter、中转站及本地 Ollama。密钥仅保存在本机，绝不随导出泄漏。"
@@ -2261,7 +2253,7 @@ export function SettingsCenter({
                       )
                     }
                   >
-                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <label className="space-y-1 text-xs">
                         <span className="font-medium text-[var(--text-secondary)]">
                           服务商备注名称
@@ -2342,144 +2334,151 @@ export function SettingsCenter({
                           </Button>
                         </div>
                       </label>
-
-                      <label className="space-y-1 text-xs">
-                        <span className="font-medium text-[var(--text-secondary)]">
-                          单帖正文最大输入字数（500~8000）
-                        </span>
-                        <Input
-                          data-testid="llm-max-input-chars"
-                          type="number"
-                          min={500}
-                          max={8000}
-                          value={llmDraft.llm.maxInputChars}
-                          onChange={(e) =>
-                            setLlmDraft({
-                              ...llmDraft,
-                              llm: {
-                                ...llmDraft.llm,
-                                maxInputChars: Number(e.target.value),
-                              },
-                            })
-                          }
-                        />
-                      </label>
-
-                      <label className="space-y-1 text-xs">
-                        <span className="font-medium text-[var(--text-secondary)]">
-                          单次请求超时（秒，10~180）
-                        </span>
-                        <Input
-                          data-testid="llm-timeout-seconds"
-                          type="number"
-                          min={10}
-                          max={180}
-                          value={Math.round((llmDraft.llm.timeoutMs || 45_000) / 1000)}
-                          onChange={(e) => {
-                            const sec = Number(e.target.value);
-                            setLlmDraft({
-                              ...llmDraft,
-                              llm: {
-                                ...llmDraft.llm,
-                                timeoutMs: Number.isFinite(sec) ? sec * 1000 : 45_000,
-                              },
-                            });
-                          }}
-                        />
-                      </label>
-
-                      <label className="space-y-1 text-xs">
-                        <span className="font-medium text-[var(--text-secondary)]">
-                          采样温度 Temperature（0~2）
-                        </span>
-                        <Input
-                          data-testid="llm-temperature"
-                          type="number"
-                          step={0.1}
-                          min={0}
-                          max={2}
-                          value={llmDraft.llm.temperature}
-                          onChange={(e) => {
-                            const val = e.target.value === '' ? 0.2 : Number(e.target.value);
-                            setLlmDraft({
-                              ...llmDraft,
-                              llm: { ...llmDraft.llm, temperature: val },
-                            });
-                          }}
-                        />
-                      </label>
-
-                      <label className="space-y-1 text-xs">
-                        <span className="font-medium text-[var(--text-secondary)]">
-                          批量 AI 并发数（1~5，推荐 3）
-                        </span>
-                        <Input
-                          data-testid="llm-concurrency"
-                          type="number"
-                          min={1}
-                          max={5}
-                          value={llmDraft.llm.concurrency ?? 3}
-                          onChange={(e) =>
-                            setLlmDraft({
-                              ...llmDraft,
-                              llm: {
-                                ...llmDraft.llm,
-                                concurrency: Number(e.target.value),
-                              },
-                            })
-                          }
-                        />
-                      </label>
-
-                      <label className="space-y-1 text-xs">
-                        <span className="font-medium text-[var(--text-secondary)]">
-                          自动落库置信度阈值 (0.1~1)
-                        </span>
-                        <Input
-                          data-testid="llm-confidence-threshold"
-                          type="number"
-                          step={0.05}
-                          min={0.1}
-                          max={1}
-                          value={llmDraft.llm.confidenceThreshold}
-                          onChange={(e) => {
-                            const val = e.target.value === '' ? 0.7 : Number(e.target.value);
-                            setLlmDraft({
-                              ...llmDraft,
-                              llm: {
-                                ...llmDraft.llm,
-                                confidenceThreshold: val,
-                              },
-                            });
-                          }}
-                        />
-                      </label>
-
-                      <label className="space-y-1 text-xs">
-                        <span className="font-medium text-[var(--text-secondary)]">
-                          AI 标签生成策略
-                        </span>
-                        <select
-                          data-testid="llm-tag-mode"
-                          value={llmDraft.llm.aiTagMode}
-                          onChange={(e) =>
-                            setLlmDraft({
-                              ...llmDraft,
-                              llm: {
-                                ...llmDraft.llm,
-                                aiTagMode: e.target.value as AiTagMode,
-                              },
-                            })
-                          }
-                          className={SELECT_CLASS}
-                        >
-                          <option value="open">优先复用已有标签，允许适度补充（推荐）</option>
-                          <option value="strict">严格仅从已有标签库中选择</option>
-                        </select>
-                      </label>
                     </div>
 
-                    <div className="mt-4 space-y-2">
+                    <div className="mt-3.5 border-t border-[var(--border-subtle)] pt-3.5">
+                      <div className="mb-2.5 text-[11px] font-semibold tracking-wide text-[var(--text-muted)]">
+                        推理与分类参数
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <label className="space-y-1 text-xs">
+                          <span className="font-medium text-[var(--text-secondary)]">
+                            单帖正文最大输入字数（500~8000）
+                          </span>
+                          <Input
+                            data-testid="llm-max-input-chars"
+                            type="number"
+                            min={500}
+                            max={8000}
+                            value={llmDraft.llm.maxInputChars}
+                            onChange={(e) =>
+                              setLlmDraft({
+                                ...llmDraft,
+                                llm: {
+                                  ...llmDraft.llm,
+                                  maxInputChars: Number(e.target.value),
+                                },
+                              })
+                            }
+                          />
+                        </label>
+
+                        <label className="space-y-1 text-xs">
+                          <span className="font-medium text-[var(--text-secondary)]">
+                            单次请求超时（秒，10~180）
+                          </span>
+                          <Input
+                            data-testid="llm-timeout-seconds"
+                            type="number"
+                            min={10}
+                            max={180}
+                            value={Math.round((llmDraft.llm.timeoutMs || 45_000) / 1000)}
+                            onChange={(e) => {
+                              const sec = Number(e.target.value);
+                              setLlmDraft({
+                                ...llmDraft,
+                                llm: {
+                                  ...llmDraft.llm,
+                                  timeoutMs: Number.isFinite(sec) ? sec * 1000 : 45_000,
+                                },
+                              });
+                            }}
+                          />
+                        </label>
+
+                        <label className="space-y-1 text-xs">
+                          <span className="font-medium text-[var(--text-secondary)]">
+                            采样温度 Temperature（0~2）
+                          </span>
+                          <Input
+                            data-testid="llm-temperature"
+                            type="number"
+                            step={0.1}
+                            min={0}
+                            max={2}
+                            value={llmDraft.llm.temperature}
+                            onChange={(e) => {
+                              const val = e.target.value === '' ? 0.2 : Number(e.target.value);
+                              setLlmDraft({
+                                ...llmDraft,
+                                llm: { ...llmDraft.llm, temperature: val },
+                              });
+                            }}
+                          />
+                        </label>
+
+                        <label className="space-y-1 text-xs">
+                          <span className="font-medium text-[var(--text-secondary)]">
+                            批量 AI 并发数（1~5，推荐 3）
+                          </span>
+                          <Input
+                            data-testid="llm-concurrency"
+                            type="number"
+                            min={1}
+                            max={5}
+                            value={llmDraft.llm.concurrency ?? 3}
+                            onChange={(e) =>
+                              setLlmDraft({
+                                ...llmDraft,
+                                llm: {
+                                  ...llmDraft.llm,
+                                  concurrency: Number(e.target.value),
+                                },
+                              })
+                            }
+                          />
+                        </label>
+
+                        <label className="space-y-1 text-xs">
+                          <span className="font-medium text-[var(--text-secondary)]">
+                            自动落库置信度阈值 (0.1~1)
+                          </span>
+                          <Input
+                            data-testid="llm-confidence-threshold"
+                            type="number"
+                            step={0.05}
+                            min={0.1}
+                            max={1}
+                            value={llmDraft.llm.confidenceThreshold}
+                            onChange={(e) => {
+                              const val = e.target.value === '' ? 0.7 : Number(e.target.value);
+                              setLlmDraft({
+                                ...llmDraft,
+                                llm: {
+                                  ...llmDraft.llm,
+                                  confidenceThreshold: val,
+                                },
+                              });
+                            }}
+                          />
+                        </label>
+
+                        <label className="space-y-1 text-xs">
+                          <span className="font-medium text-[var(--text-secondary)]">
+                            AI 标签生成策略
+                          </span>
+                          <select
+                            data-testid="llm-tag-mode"
+                            value={llmDraft.llm.aiTagMode}
+                            onChange={(e) =>
+                              setLlmDraft({
+                                ...llmDraft,
+                                llm: {
+                                  ...llmDraft.llm,
+                                  aiTagMode: e.target.value as AiTagMode,
+                                },
+                              })
+                            }
+                            className={SELECT_CLASS}
+                          >
+                            <option value="open">优先复用已有标签，允许适度补充（推荐）</option>
+                            <option value="strict">严格仅从已有标签库中选择</option>
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="mt-3.5 space-y-2">
                       <SettingsToggleRow
                         testId="llm-disable-thinking"
                         title="关闭深度思考（推理模型推荐开启）"
@@ -2503,7 +2502,7 @@ export function SettingsCenter({
                       />
                     </div>
 
-                    <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-4">
+                    <div className="mt-3.5 flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3.5">
                       <Button
                         variant="primary"
                         disabled={savingSection === 'llm'}
@@ -2561,7 +2560,7 @@ export function SettingsCenter({
                     description="命中高权限/私密板块时，严格按以下策略阻止正文发送到第三方云端模型。若选择「仅走本机 Ollama」，本机不可达时会标记失败，绝不回退发送云端正文。"
                     badge={<Badge tone="teal">隐私优先</Badge>}
                   >
-                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <label className="space-y-1 text-xs sm:col-span-2">
                         <span className="font-medium text-[var(--text-secondary)]">
                           隐私板块关键词（逗号分隔）
@@ -2612,12 +2611,13 @@ export function SettingsCenter({
                       </label>
 
                       <div className="space-y-1 text-xs">
-                        <span className="font-medium text-[var(--text-secondary)]">
+                        <span className="block font-medium text-[var(--text-secondary)]">
                           本机 Ollama 地址 & 模型
                         </span>
-                        <div className="flex gap-2">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1.3fr_1fr]">
                           <Input
                             data-testid="privacy-local-base-url"
+                            aria-label="本机 Ollama 地址"
                             value={llmDraft.privacy.localBaseUrl}
                             onChange={(e) =>
                               setLlmDraft({
@@ -2629,6 +2629,7 @@ export function SettingsCenter({
                           />
                           <Input
                             data-testid="privacy-local-model"
+                            aria-label="本机 Ollama 模型"
                             value={llmDraft.privacy.localModel}
                             onChange={(e) =>
                               setLlmDraft({
@@ -2647,8 +2648,8 @@ export function SettingsCenter({
 
               {/* 页面 4: 自动整理规则 */}
               {activeTab === 'rules' && (
-                <section data-testid="settings-page-rules" className="space-y-4">
-                  <div className="rounded-xl border border-teal-500/25 bg-[var(--accent-soft)] px-4 py-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+                <section data-testid="settings-page-rules" className="space-y-3.5">
+                  <div className="rounded-xl border border-teal-500/25 bg-[var(--accent-soft)] px-4 py-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
                     <span className="font-semibold text-[var(--accent-text)]">
                       规则与隐私协同说明：
                     </span>
@@ -2663,64 +2664,88 @@ export function SettingsCenter({
                     description="适合高频板块或固定关键词直达指定分类，命中后可自动附加标签。"
                   >
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <Input
-                        data-testid="rule-name-input"
-                        value={ruleName}
-                        onChange={(e) => setRuleName(e.target.value)}
-                        placeholder="规则名称，例如：羊毛福利直达"
-                      />
-                      <Input
-                        data-testid="rule-cat-input"
-                        value={ruleCat}
-                        onChange={(e) => setRuleCat(e.target.value)}
-                        placeholder="匹配板块名（可选），例如：福利羊毛"
-                      />
-                      <Input
-                        data-testid="rule-pattern-input"
-                        value={rulePattern}
-                        onChange={(e) => setRulePattern(e.target.value)}
-                        placeholder="标题正则（可选），例如：白嫖|免费额度|优惠"
-                      />
-                      <select
-                        data-testid="rule-folder-select"
-                        aria-label="目标分类"
-                        value={ruleTargetFolder}
-                        onChange={(e) => setRuleTargetFolder(e.target.value)}
-                        className={SELECT_CLASS}
-                      >
-                        {folders.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            归入分类：{f.name}
-                          </option>
-                        ))}
-                      </select>
-                      <Input
-                        data-testid="rule-tags-input"
-                        value={ruleTags}
-                        onChange={(e) => setRuleTags(e.target.value)}
-                        placeholder="自动附加标签（逗号分隔）"
-                      />
-                      <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
-                        <input
-                          data-testid="rule-skip-ai-checkbox"
-                          type="checkbox"
-                          checked={ruleSkipAi}
-                          onChange={(e) => setRuleSkipAi(e.target.checked)}
-                          className="h-4 w-4 accent-[var(--accent)]"
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium text-[var(--text-secondary)]">规则名称</span>
+                        <Input
+                          data-testid="rule-name-input"
+                          value={ruleName}
+                          onChange={(e) => setRuleName(e.target.value)}
+                          placeholder="例如：羊毛福利直达"
                         />
-                        命中后跳过大模型调用（省钱）
                       </label>
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium text-[var(--text-secondary)]">
+                          匹配板块名（可选）
+                        </span>
+                        <Input
+                          data-testid="rule-cat-input"
+                          value={ruleCat}
+                          onChange={(e) => setRuleCat(e.target.value)}
+                          placeholder="例如：福利羊毛"
+                        />
+                      </label>
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium text-[var(--text-secondary)]">
+                          标题正则（可选）
+                        </span>
+                        <Input
+                          data-testid="rule-pattern-input"
+                          value={rulePattern}
+                          onChange={(e) => setRulePattern(e.target.value)}
+                          placeholder="例如：白嫖|免费额度|优惠"
+                        />
+                      </label>
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium text-[var(--text-secondary)]">目标分类</span>
+                        <select
+                          data-testid="rule-folder-select"
+                          aria-label="目标分类"
+                          value={ruleTargetFolder}
+                          onChange={(e) => setRuleTargetFolder(e.target.value)}
+                          className={SELECT_CLASS}
+                        >
+                          {folders.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              归入分类：{f.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium text-[var(--text-secondary)]">
+                          自动附加标签（逗号分隔）
+                        </span>
+                        <Input
+                          data-testid="rule-tags-input"
+                          value={ruleTags}
+                          onChange={(e) => setRuleTags(e.target.value)}
+                          placeholder="例如：福利, 限时"
+                        />
+                      </label>
+                      <div className="flex items-end pb-1">
+                        <label className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs text-[var(--text-secondary)] cursor-pointer hover:border-[var(--border-strong)]">
+                          <input
+                            data-testid="rule-skip-ai-checkbox"
+                            type="checkbox"
+                            checked={ruleSkipAi}
+                            onChange={(e) => setRuleSkipAi(e.target.checked)}
+                            className="h-4 w-4 accent-[var(--accent)]"
+                          />
+                          命中后跳过大模型调用（省钱）
+                        </label>
+                      </div>
                     </div>
-                    <Button
-                      data-testid="rule-add-btn"
-                      variant="primary"
-                      className="mt-4"
-                      disabled={savingSection === 'rules'}
-                      onClick={() => void handleAddRule()}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      添加规则
-                    </Button>
+                    <div className="mt-3.5 border-t border-[var(--border-subtle)] pt-3">
+                      <Button
+                        data-testid="rule-add-btn"
+                        variant="primary"
+                        disabled={savingSection === 'rules'}
+                        onClick={() => void handleAddRule()}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        添加规则
+                      </Button>
+                    </div>
                   </SettingsCard>
 
                   <SettingsCard
@@ -2738,14 +2763,17 @@ export function SettingsCenter({
                             key={rule.id}
                             data-testid="settings-rule-row"
                             className={cn(
-                              'flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs',
+                              'flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs transition-colors hover:border-[var(--border-strong)]',
                               !rule.enabled && 'opacity-65',
                             )}
                           >
                             <div className="min-w-0 flex-1 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded bg-[var(--bg-muted)] px-1 text-[10px] font-semibold tabular-nums text-[var(--text-muted)]">
+                                  {idx + 1}
+                                </span>
                                 <span className="font-semibold text-[var(--text-primary)]">
-                                  {idx + 1}. {rule.name}
+                                  {rule.name}
                                 </span>
                                 {rule.skipAi && <Badge tone="teal">免调 AI</Badge>}
                                 {!rule.enabled && <Badge tone="neutral">已停用</Badge>}
@@ -2807,14 +2835,17 @@ export function SettingsCenter({
 
               {/* 页面 5: 原站同步（历史迁移 + 顺风车增量 + 低频巡检） */}
               {activeTab === 'import' && (
-                <section data-testid="settings-page-import" className="space-y-4">
-                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                          01　扫描并导入 Linux.do 书签
+                <section data-testid="settings-page-import" className="space-y-3.5">
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] sm:p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <h2 className="flex items-center gap-2 text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+                          <span className="inline-flex rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--accent-text)]">
+                            01
+                          </span>
+                          <span>扫描并导入 Linux.do 书签</span>
                         </h2>
-                        <p className="mt-1 text-xs text-[var(--text-muted)]">
+                        <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
                           先预览，确认后写入并回查新增。保留本地批注、分类与原站书签。历史导入不会调用
                           AI。
                           <button
@@ -2829,7 +2860,7 @@ export function SettingsCenter({
                       <Badge tone="teal">历史导入只读</Badge>
                     </div>
 
-                    <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_1fr_auto]">
+                    <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_1fr_auto]">
                       <Input
                         aria-label="Linux.do 站点地址"
                         value={importOrigin}
@@ -2896,7 +2927,7 @@ export function SettingsCenter({
                       </div>
                     )}
 
-                    <div className="mt-3.5 space-y-2 text-xs text-[var(--text-secondary)]">
+                    <div className="mt-3 space-y-2 text-xs text-[var(--text-secondary)]">
                       <label className="flex items-center gap-2 cursor-pointer">
                         <input
                           data-testid="native-import-as-read-toggle"
@@ -3067,111 +3098,124 @@ export function SettingsCenter({
                       </div>
                     )}
 
-                    <h3 className="mt-5 text-sm font-semibold text-[var(--text-primary)]">
-                      02　补抓离线正文
-                    </h3>
-                    <p className="mt-1 text-xs text-[var(--text-muted)]">
-                      优先使用已登录同一账号的论坛页，请保持页面打开。约每 5 秒抓取一篇，每 20
-                      篇休息 20 秒。连续任务可在浏览器重启后恢复，遇验证或限流暂停。
-                    </p>
-                    {missingSnapshotCount > 0 && (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        className="mt-2"
-                        disabled={nativeBusy || detectingUser}
-                        data-testid="backfill-all"
-                        onClick={() => void handleBackfillSnapshots(true)}
-                      >
-                        连续补抓剩余正文
-                      </Button>
-                    )}
-                    {failures.length > 0 && (
-                      <details className="mt-3 text-xs">
-                        <summary className="cursor-pointer text-[var(--text-secondary)]">
-                          失效或无权限 · {failures.length} 篇，可单独重试
-                        </summary>
-                        {failures.map((b) => (
-                          <div key={b.id} className="mt-2 flex items-center justify-between gap-2">
-                            <span className="truncate">
-                              {b.title} #{b.postNumber}
-                            </span>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              disabled={nativeBusy || detectingUser}
-                              onClick={() => void handleBackfillSnapshots(false, b.id)}
-                            >
-                              重试
-                            </Button>
-                          </div>
-                        ))}
-                      </details>
-                    )}
-                    {missingSnapshotCount > 0 && (
-                      <div
-                        data-testid="backfill-snapshots-card"
-                        className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs"
-                      >
-                        <div className="min-w-0 flex-1 text-[var(--text-secondary)]">
-                          当前有{' '}
-                          <strong className="text-[var(--text-primary)]">
-                            {missingSnapshotCount}
-                          </strong>{' '}
-                          篇有效收藏尚未抓取完整正文快照（404/无权限帖子已自动跳过）。
-                        </div>
+                    <div className="mt-4 border-t border-[var(--border-subtle)] pt-4">
+                      <h3 className="flex items-center gap-2 text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+                        <span className="inline-flex rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--accent-text)]">
+                          02
+                        </span>
+                        <span>补抓离线正文</span>
+                      </h3>
+                      <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+                        优先使用已登录同一账号的论坛页，请保持页面打开。约每 5 秒抓取一篇，每 20
+                        篇休息 20 秒。连续任务可在浏览器重启后恢复，遇验证或限流暂停。
+                      </p>
+                      {missingSnapshotCount > 0 && (
                         <Button
-                          data-testid="backfill-snapshots-btn"
                           variant="outline"
                           size="xs"
-                          disabled={backfilling || importing || Boolean(nativeProgress?.running)}
-                          onClick={() => void handleBackfillSnapshots()}
+                          className="mt-2"
+                          disabled={nativeBusy || detectingUser}
+                          data-testid="backfill-all"
+                          onClick={() => void handleBackfillSnapshots(true)}
                         >
-                          <RefreshCw className={cn('h-3 w-3', backfilling && 'animate-spin')} />
-                          {backfilling
-                            ? '正在慢速补抓…'
-                            : `慢速补抓下一批（最多 ${settings.nativeSync.maxSnapshotsPerRun} 篇）`}
+                          连续补抓剩余正文
+                        </Button>
+                      )}
+                      {failures.length > 0 && (
+                        <details className="mt-3 text-xs">
+                          <summary className="cursor-pointer text-[var(--text-secondary)]">
+                            失效或无权限 · {failures.length} 篇，可单独重试
+                          </summary>
+                          {failures.map((b) => (
+                            <div
+                              key={b.id}
+                              className="mt-2 flex items-center justify-between gap-2"
+                            >
+                              <span className="truncate">
+                                {b.title} #{b.postNumber}
+                              </span>
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                disabled={nativeBusy || detectingUser}
+                                onClick={() => void handleBackfillSnapshots(false, b.id)}
+                              >
+                                重试
+                              </Button>
+                            </div>
+                          ))}
+                        </details>
+                      )}
+                      {missingSnapshotCount > 0 && (
+                        <div
+                          data-testid="backfill-snapshots-card"
+                          className="mt-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0 flex-1 text-[var(--text-secondary)]">
+                            当前有{' '}
+                            <strong className="text-[var(--text-primary)]">
+                              {missingSnapshotCount}
+                            </strong>{' '}
+                            篇有效收藏尚未抓取完整正文快照（404/无权限帖子已自动跳过）。
+                          </div>
+                          <Button
+                            data-testid="backfill-snapshots-btn"
+                            variant="outline"
+                            size="xs"
+                            disabled={backfilling || importing || Boolean(nativeProgress?.running)}
+                            onClick={() => void handleBackfillSnapshots()}
+                          >
+                            <RefreshCw className={cn('h-3 w-3', backfilling && 'animate-spin')} />
+                            {backfilling
+                              ? '正在慢速补抓…'
+                              : `慢速补抓下一批（最多 ${settings.nativeSync.maxSnapshotsPerRun} 篇）`}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mt-4 border-t border-[var(--border-subtle)] pt-4">
+                      <h3 className="flex items-center gap-2 text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+                        <span className="inline-flex rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--accent-text)]">
+                          03
+                        </span>
+                        <span>按批整理 AI 建议</span>
+                      </h3>
+                      <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+                        只提交原生导入中未整理或失败的记录，由你审核分类。预计 {candidates.length}{' '}
+                        项任务，重试可能额外计费。
+                      </p>
+                      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                        <select
+                          aria-label="AI 整理范围"
+                          className="h-8 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
+                          value={scope}
+                          onChange={(e) => setScope(e.target.value)}
+                        >
+                          <option value="snapshots">仅有完整正文</option>
+                          <option value="all">包含暂无正文的书签</option>
+                        </select>
+                        <select
+                          aria-label="AI 每批数量"
+                          className="h-8 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
+                          value={batchSize}
+                          onChange={(e) => setBatchSize(Number(e.target.value))}
+                        >
+                          {[10, 25, 50, 100].map((n) => (
+                            <option key={n} value={n}>
+                              每批 {n} 篇
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          disabled={aiSubmitting || nativeBusy || !candidates.length || pendingScan}
+                          onClick={() => void queueMigration()}
+                        >
+                          提交 {candidates.length} 篇审核
                         </Button>
                       </div>
-                    )}
-
-                    <h3 className="mt-5 text-sm font-semibold text-[var(--text-primary)]">
-                      03　按批整理 AI 建议
-                    </h3>
-                    <p className="mt-1 text-xs text-[var(--text-muted)]">
-                      只提交原生导入中未整理或失败的记录，由你审核分类。预计 {candidates.length}{' '}
-                      项任务，重试可能额外计费。
-                    </p>
-                    <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-                      <select
-                        aria-label="AI 整理范围"
-                        className="h-8 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
-                        value={scope}
-                        onChange={(e) => setScope(e.target.value)}
-                      >
-                        <option value="snapshots">仅有完整正文</option>
-                        <option value="all">包含暂无正文的书签</option>
-                      </select>
-                      <select
-                        aria-label="AI 每批数量"
-                        className="h-8 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)]"
-                        value={batchSize}
-                        onChange={(e) => setBatchSize(Number(e.target.value))}
-                      >
-                        {[10, 25, 50, 100].map((n) => (
-                          <option key={n} value={n}>
-                            每批 {n} 篇
-                          </option>
-                        ))}
-                      </select>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        disabled={aiSubmitting || nativeBusy || !candidates.length || pendingScan}
-                        onClick={() => void queueMigration()}
-                      >
-                        提交 {candidates.length} 篇审核
-                      </Button>
                     </div>
 
                     <BatchSnapshotPanel
@@ -3188,7 +3232,7 @@ export function SettingsCenter({
                     title="日常增量同步"
                     description="访问论坛且冷却到期时检查新增，每次最多 3 页，未完时保留断点。每隔 7 天借同步机会分批核对历史书签。"
                   >
-                    <div className="space-y-2.5 text-xs">
+                    <div className="space-y-2 text-xs">
                       <SettingsToggleRow
                         testId="native-fetch-snapshots-toggle"
                         title="日常增量同步时慢速补抓完整离线正文快照"
@@ -3418,11 +3462,11 @@ export function SettingsCenter({
 
               {/* 页面 6: 数据与备份 */}
               {activeTab === 'sync' && syncDraft && (
-                <section data-testid="settings-page-sync" className="space-y-4">
+                <section data-testid="settings-page-sync" className="space-y-3.5">
                   <SettingsCard
                     title="本地冷热存储占用统计"
                     description="热表仅保存元数据与摘要确保列表流畅，正文快照压缩存入独立冷表按需解压。"
-                    badge={
+                    headerExtra={
                       <Button
                         data-testid="settings-clear-snapshots-btn"
                         variant="outline"
@@ -3434,28 +3478,28 @@ export function SettingsCenter({
                       </Button>
                     }
                   >
-                    <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
-                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-                        <div className="text-[var(--text-muted)]">热表元数据</div>
+                    <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-3">
+                      <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+                        <div className="text-[11px] text-[var(--text-muted)]">热表元数据</div>
                         <div className="mt-1 text-base font-bold tabular-nums text-[var(--text-primary)]">
                           {formatBytes(stats.estimatedHotBytes)}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)]">
+                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                           {stats.bookmarkCount} 条收藏
                         </div>
                       </div>
-                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-                        <div className="text-[var(--text-muted)]">冷表 gzip 快照</div>
+                      <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+                        <div className="text-[11px] text-[var(--text-muted)]">冷表 gzip 快照</div>
                         <div className="mt-1 text-base font-bold tabular-nums text-[var(--accent-text)]">
                           {formatBytes(stats.snapshotCompressedBytes)}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)]">
+                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                           {stats.snapshotCount} 份 · 原文约{' '}
                           {stats.snapshotRawChars.toLocaleString()} 字
                         </div>
                       </div>
-                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-                        <div className="text-[var(--text-muted)]">平均单篇压缩大小</div>
+                      <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+                        <div className="text-[11px] text-[var(--text-muted)]">平均单篇压缩大小</div>
                         <div className="mt-1 text-base font-bold tabular-nums text-[var(--text-primary)]">
                           {stats.snapshotCount > 0
                             ? formatBytes(
@@ -3463,7 +3507,7 @@ export function SettingsCenter({
                               )
                             : '0 B'}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)]">
+                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                           按需解压，零列表卡顿
                         </div>
                       </div>

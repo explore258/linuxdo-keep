@@ -99,4 +99,57 @@ describe('ReaderTypographyMenu', () => {
       readingTheme: DEFAULT_READER_PREFS.readingTheme,
     });
   });
+
+  it('12 个阅读主题选项均渲染三色微缩色块并支持完整切换与跟随提示', () => {
+    const onChange = vi.fn();
+    const onClose = vi.fn();
+    const anchorRef = createRef<HTMLButtonElement>();
+
+    render(
+      <div>
+        <button ref={anchorRef} type="button">
+          Aa
+        </button>
+        <ReaderTypographyMenu
+          open
+          anchorRef={anchorRef}
+          prefs={{ ...DEFAULT_READER_PREFS, readingTheme: 'follow' }}
+          effectiveTheme="dusk"
+          onChange={onChange}
+          onClose={onClose}
+        />
+      </div>,
+    );
+
+    const followHint = screen.getByTestId('reader-theme-follow-hint');
+    expect(followHint).toHaveTextContent('暮紫夜色');
+    expect(followHint.querySelector('[data-swatch-pill="dusk"]')).toBeInTheDocument();
+
+    const allThemes = [
+      'follow',
+      'light',
+      'paper',
+      'sage',
+      'mist',
+      'charcoal',
+      'classic-dark',
+      'warm-night',
+      'forest',
+      'oled',
+      'nord',
+      'dusk',
+    ] as const;
+
+    for (const theme of allThemes) {
+      const btn = screen.getByTestId(`reader-theme-${theme}`);
+      expect(btn.getAttribute('title')).toBeTruthy();
+      expect(btn.querySelector(`[data-swatch-pill="${theme}"]`)).toBeInTheDocument();
+    }
+
+    fireEvent.click(screen.getByTestId('reader-theme-nord'));
+    expect(onChange).toHaveBeenLastCalledWith({ readingTheme: 'nord' });
+
+    fireEvent.click(screen.getByTestId('reader-theme-dusk'));
+    expect(onChange).toHaveBeenLastCalledWith({ readingTheme: 'dusk' });
+  });
 });
