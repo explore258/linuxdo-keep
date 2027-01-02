@@ -5033,6 +5033,7 @@ export function VaultFullPageApp() {
               snapshotMarkdown={activeBookmark ? (groupSnapshots[activeBookmark.id] ?? '') : ''}
               snapshotLoading={snapshotLoading}
               hideImages={!settings.showSnapshotImages}
+              paragraphIndent={settings.reader.paragraphIndent}
               queueCount={filteredBookmarks.length}
               hasActiveFilter={reviewHasActiveFilter}
               busy={batchReviewBusy}

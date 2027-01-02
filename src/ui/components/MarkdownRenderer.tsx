@@ -16,7 +16,12 @@ import type {
   TableCellBlock,
 } from '@/core/discourse/content-model';
 import { sendMessage } from '@/core/messaging/protocol';
-import { READER_LONG_PARAGRAPH_MIN } from '@/types';
+import {
+  getLineIndentKind,
+  normalizeLeadingSpacesForIndent,
+  splitParagraphIntoLines,
+  stripInlineMarkdown,
+} from '@/ui/lib/paragraph-indent';
 import { cn } from '@/ui/lib/utils';
 
 export interface MarkdownHeading {
@@ -65,27 +70,6 @@ export function cleanHeadingMarkdown(raw: string): string {
     .replace(/(?:\s*\[\s*\]\((?:https?:\/\/[^\s)]*#[^\s)]*|#[^\s)]*)\))+$/g, '')
     .replace(/(?:\s*\[(?:#[^\]]+|¶|🔗)\]\((?:https?:\/\/[^\s)]*#[^\s)]*|#[^\s)]*)\))+$/g, '')
     .trim();
-}
-
-function stripInlineMarkdown(text: string): string {
-  return text
-    .replace(/\[!\[([^\]]*)\]\([^)]+\)\]\([^)]+\)/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-    .replace(/\[((?:[^[\]\n]|\[[^[\]\n]*\])+)\]\([^)]+\)/g, '$1')
-    .replace(/[`*_~]/g, '')
-    .trim();
-}
-
-function getParagraphIndentKind(text: string): 'short' | 'long' | undefined {
-  const firstLine = (text.split(/\r?\n/, 1)[0] ?? text).trim();
-  // Preserve existing indentation and skip image-led paragraphs and standalone links.
-  if (/^(?:[ \t\u3000]|\[?!\[)/.test(text)) return undefined;
-  if (/^(?:\[(?:[^[\]\n]|\[[^[\]\n]*\])+\]\([^\s)]+\)|(?:https?:\/\/|www\.)\S+)$/i.test(firstLine))
-    return undefined;
-
-  const visible = stripInlineMarkdown(firstLine).replace(/\s/g, '');
-  if (!/[\p{L}\p{N}]/u.test(visible)) return undefined;
-  return Array.from(visible).length >= READER_LONG_PARAGRAPH_MIN ? 'long' : 'short';
 }
 
 export function buildHeadingId(index: number, idPrefix?: string): string {
@@ -827,6 +811,81 @@ interface RenderBlocksOptions {
   onZoom: (img: LightboxState) => void;
   headingCounter: { current: number };
   nested?: boolean;
+  indentContext?: 'allow' | 'deny';
+}
+
+function renderParagraphBlock(
+  text: string,
+  params: {
+    key: string;
+    paraAnchorId?: string;
+    allowIndent: boolean;
+    inlineOpts: { compact?: boolean; hideImages?: boolean; onZoom: (img: LightboxState) => void };
+  },
+): ReactNode {
+  const normalized = text.replace(/\r\n/g, '\n');
+
+  if (!params.allowIndent) {
+    return (
+      <p
+        key={params.key}
+        id={params.paraAnchorId}
+        data-md-anchor={params.paraAnchorId ? 'paragraph' : undefined}
+        className="whitespace-pre-wrap break-words"
+      >
+        {renderInline(normalized, params.inlineOpts)}
+      </p>
+    );
+  }
+
+  if (!normalized.includes('\n')) {
+    const { text: displayText, hasExplicitIndent } = normalizeLeadingSpacesForIndent(normalized);
+    const indentKind = hasExplicitIndent ? undefined : getLineIndentKind(displayText);
+    return (
+      <p
+        key={params.key}
+        id={params.paraAnchorId}
+        data-md-anchor={params.paraAnchorId ? 'paragraph' : undefined}
+        data-md-indent={indentKind}
+        className="whitespace-pre-wrap break-words"
+      >
+        {renderInline(hasExplicitIndent ? normalized : displayText, params.inlineOpts)}
+      </p>
+    );
+  }
+
+  const segments = splitParagraphIntoLines(normalized);
+  const lineNodes: ReactNode[] = [];
+  for (let lineIdx = 0; lineIdx < segments.length; lineIdx++) {
+    const seg = segments[lineIdx]!;
+    if (lineIdx > 0) {
+      lineNodes.push(
+        <span key={`${params.key}-br-${lineIdx}`} className="dokeep-para-break" aria-hidden="true">
+          {'\n'}
+        </span>,
+      );
+    }
+    lineNodes.push(
+      <span
+        key={`${params.key}-l-${lineIdx}`}
+        className={cn('dokeep-para-line', seg.isEmpty && 'dokeep-para-line-empty')}
+        data-md-indent={seg.indentKind}
+      >
+        {seg.isEmpty ? '\u00A0' : renderInline(seg.displayText, params.inlineOpts)}
+      </span>,
+    );
+  }
+
+  return (
+    <p
+      key={params.key}
+      id={params.paraAnchorId}
+      data-md-anchor={params.paraAnchorId ? 'paragraph' : undefined}
+      className="whitespace-pre-wrap break-words"
+    >
+      {lineNodes}
+    </p>
+  );
 }
 
 function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): ReactNode[] {
@@ -885,7 +944,7 @@ function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): React
           key={key}
           className="my-2.5 space-y-2 rounded-r-lg border-l-[3px] border-[var(--accent)]/75 bg-[var(--bg-control)] py-2.5 pl-4 pr-3.5 text-[0.93em] text-[var(--text-secondary)]"
         >
-          {renderBlocks(nestedBlocks, { ...opts, nested: true })}
+          {renderBlocks(nestedBlocks, { ...opts, nested: true, indentContext: 'deny' })}
         </blockquote>
       );
     }
@@ -981,7 +1040,11 @@ function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): React
             {renderInline(block.summary, inlineOpts)}
           </summary>
           <div className="mt-2 space-y-2 border-t border-[var(--border-subtle)] pt-2">
-            {renderBlocks(innerBlocks, { ...opts, nested: true })}
+            {renderBlocks(innerBlocks, {
+              ...opts,
+              nested: true,
+              indentContext: opts.indentContext ?? 'allow',
+            })}
           </div>
         </details>
       );
@@ -1000,7 +1063,7 @@ function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): React
               {renderInline(item.text, inlineOpts)}
               {item.children.length > 0 && (
                 <div className="mt-1 space-y-1">
-                  {renderBlocks(item.children, { ...opts, nested: true })}
+                  {renderBlocks(item.children, { ...opts, nested: true, indentContext: 'deny' })}
                 </div>
               )}
             </li>
@@ -1019,17 +1082,12 @@ function renderBlocks(blocks: MarkdownBlock[], opts: RenderBlocksOptions): React
         : !opts.nested
           ? `md-p-${idx}`
           : undefined;
-    return (
-      <p
-        key={key}
-        id={paraAnchorId}
-        data-md-anchor={paraAnchorId ? 'paragraph' : undefined}
-        data-md-indent={paraAnchorId ? getParagraphIndentKind(block.text) : undefined}
-        className="whitespace-pre-wrap break-words"
-      >
-        {renderInline(block.text, inlineOpts)}
-      </p>
-    );
+    return renderParagraphBlock(block.text, {
+      key,
+      paraAnchorId,
+      allowIndent: (opts.indentContext ?? 'allow') === 'allow',
+      inlineOpts,
+    });
   });
 }
 
@@ -1050,7 +1108,7 @@ function renderStructuredTable(
     if (cell.blocks && cell.blocks.length > 0) {
       return (
         <div className="space-y-1.5">
-          {renderStructuredBlocks(cell.blocks, { ...opts, nested: true })}
+          {renderStructuredBlocks(cell.blocks, { ...opts, nested: true, indentContext: 'deny' })}
         </div>
       );
     }
@@ -1203,15 +1261,12 @@ function renderStructuredBlocks(blocks: StructuredBlock[], opts: RenderBlocksOpt
               ? `md-p-${idx}`
               : undefined;
         nodes.push(
-          <p
-            key={key}
-            id={paraAnchorId}
-            data-md-anchor={paraAnchorId ? 'paragraph' : undefined}
-            data-md-indent={paraAnchorId ? getParagraphIndentKind(block.text) : undefined}
-            className="whitespace-pre-wrap break-words"
-          >
-            {renderInline(block.text, inlineOpts)}
-          </p>,
+          renderParagraphBlock(block.text, {
+            key,
+            paraAnchorId,
+            allowIndent: (opts.indentContext ?? 'allow') === 'allow',
+            inlineOpts,
+          }),
         );
         break;
       }
@@ -1242,7 +1297,7 @@ function renderStructuredBlocks(blocks: StructuredBlock[], opts: RenderBlocksOpt
                 )}
               </div>
             )}
-            {renderStructuredBlocks(block.blocks, { ...opts, nested: true })}
+            {renderStructuredBlocks(block.blocks, { ...opts, nested: true, indentContext: 'deny' })}
           </blockquote>,
         );
         break;
@@ -1256,7 +1311,11 @@ function renderStructuredBlocks(blocks: StructuredBlock[], opts: RenderBlocksOpt
               {item.text && renderInline(item.text, inlineOpts)}
               {item.children.length > 0 && (
                 <div className="mt-1 space-y-1">
-                  {renderStructuredBlocks(item.children, { ...opts, nested: true })}
+                  {renderStructuredBlocks(item.children, {
+                    ...opts,
+                    nested: true,
+                    indentContext: 'deny',
+                  })}
                 </div>
               )}
             </li>,
@@ -1306,7 +1365,11 @@ function renderStructuredBlocks(blocks: StructuredBlock[], opts: RenderBlocksOpt
               {block.summary}
             </summary>
             <div className="mt-2 space-y-2 border-t border-[var(--border-subtle)] pt-2">
-              {renderStructuredBlocks(block.blocks, { ...opts, nested: true })}
+              {renderStructuredBlocks(block.blocks, {
+                ...opts,
+                nested: true,
+                indentContext: opts.indentContext ?? 'allow',
+              })}
             </div>
           </details>,
         );
@@ -1369,6 +1432,7 @@ export function MarkdownRenderer({
     idPrefix,
     onZoom: setLightboxImage,
     headingCounter,
+    indentContext: 'allow',
   };
 
   return (

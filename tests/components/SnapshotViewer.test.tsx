@@ -114,6 +114,7 @@ describe('SnapshotViewer 侧边栏快照阅读器', () => {
 
     const viewer = screen.getByTestId('snapshot-viewer');
     expect(viewer).toHaveAttribute('data-reader-theme', 'paper');
+    expect(viewer).toHaveAttribute('data-reader-indent', 'long');
     expect(viewer.className).toContain('dokeep-reader-theme-paper');
     const prose = viewer.querySelector('.dokeep-prose-compact');
     expect(prose).not.toBeNull();

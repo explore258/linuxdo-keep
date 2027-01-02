@@ -17,7 +17,7 @@ import {
 import { useMemo, useState } from 'react';
 import { getSuggestionVersion } from '@/core/db/repository';
 import { cleanTagText } from '@/core/tags/normalize';
-import type { BookmarkRecord, FolderRecord } from '@/types';
+import type { BookmarkRecord, FolderRecord, ReaderParagraphIndent } from '@/types';
 import { MarkdownRenderer } from '@/ui/components/MarkdownRenderer';
 import { ReadingFallback } from '@/ui/components/ReadingFallback';
 import { Badge, Button, FolderIcon, Input, SnapshotSkeleton } from '@/ui/components/ui/primitives';
@@ -80,6 +80,7 @@ export interface ReviewWorkspaceProps {
   snapshotMarkdown: string;
   snapshotLoading: boolean;
   hideImages: boolean;
+  paragraphIndent?: ReaderParagraphIndent;
   queueCount: number;
   hasActiveFilter: boolean;
   busy: boolean;
@@ -109,6 +110,7 @@ export function ReviewWorkspace({
   snapshotMarkdown,
   snapshotLoading,
   hideImages,
+  paragraphIndent,
   queueCount,
   hasActiveFilter,
   busy,
@@ -313,6 +315,7 @@ export function ReviewWorkspace({
     <div
       data-testid="review-workspace"
       data-bookmark-id={bookmark.id}
+      data-reader-indent={paragraphIndent}
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--bg-surface)]"
     >
       {/* 审核工作台顶栏：单篇主操作紧贴列表分隔线锚定左上，连续处理坐标稳定不跳 */}

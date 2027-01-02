@@ -28,18 +28,54 @@ test('首行缩进即时切换、跨阅读器保留并可重置', async ({ conte
   await page.reload();
 
   const long = page.locator('p[data-md-indent="long"]').first();
+  const mediumLong = page.getByText(
+    '四十五字中文长段测试：在常规阅读版心下已经折行成两行，因此开启仅长段模式时应当自动触发首行缩进。',
+    { exact: true },
+  );
+  const softLead = page.locator('.dokeep-para-line', { hasText: '软换行多段导语：' });
+  const softLong1 = page.locator('.dokeep-para-line', {
+    hasText:
+      '第一条软换行长正文：论坛单回车换行后依然属于同一段落，但视觉上是独立自然段，应当自动缩进。',
+  });
+  const softLong2 = page.locator('.dokeep-para-line', {
+    hasText:
+      '第二条软换行长正文：紧跟在上一条长正文后的第二个换行段落同样应当独立缩进，不再贴边对齐。',
+  });
+  const detailsBox = page.locator('[data-testid="md-details"]').first();
+  await detailsBox.locator('summary').click();
+  const detailsLong = detailsBox.locator('p[data-md-indent="long"]').first();
+  const standaloneLink = page.locator('p', { hasText: '独立参考链接' }).first();
+  const quotePara = page.locator('blockquote p').first();
+  const listItem = page.locator('ul > li').first();
   const short = page.getByText('主楼先完成基础环境检查与目录初始化。', { exact: true });
+
   await expect(long).toHaveCSS('text-indent', '0px');
+  await expect(mediumLong).toHaveCSS('text-indent', '0px');
+  await expect(softLong1).toHaveCSS('text-indent', '0px');
+  await expect(softLong2).toHaveCSS('text-indent', '0px');
+  await expect(detailsLong).toHaveCSS('text-indent', '0px');
+
   await page.getByTestId('reader-typography-btn').click();
   await page.getByRole('button', { name: '仅长段' }).press('Enter');
   const indent = await long.evaluate(
     (p) => `${String(2 * parseFloat(getComputedStyle(p).fontSize))}px`,
   );
   await expect(long).toHaveCSS('text-indent', indent);
+  await expect(mediumLong).toHaveCSS('text-indent', indent);
+  await expect(softLong1).toHaveCSS('text-indent', indent);
+  await expect(softLong2).toHaveCSS('text-indent', indent);
+  await expect(detailsLong).toHaveCSS('text-indent', indent);
   await expect(short).toHaveCSS('text-indent', '0px');
+  await expect(softLead).toHaveCSS('text-indent', '0px');
+  await expect(standaloneLink).toHaveCSS('text-indent', '0px');
+  await expect(quotePara).toHaveCSS('text-indent', '0px');
+  await expect(listItem).toHaveCSS('text-indent', '0px');
 
   await page.reload();
   await expect(long).toHaveCSS('text-indent', indent);
+  await expect(mediumLong).toHaveCSS('text-indent', indent);
+  await expect(softLong1).toHaveCSS('text-indent', indent);
+  await expect(softLong2).toHaveCSS('text-indent', indent);
   const side = await context.newPage();
   await side.setViewportSize({ width: 380, height: 720 });
   await side.goto(`${origin}/sidepanel.html`);
@@ -50,6 +86,9 @@ test('首行缩进即时切换、跨阅读器保留并可重置', async ({ conte
     'text-indent',
     indent,
   );
+  await expect(
+    floors.first().locator('.dokeep-para-line[data-md-indent="long"]').first(),
+  ).toHaveCSS('text-indent', indent);
   await expect(floors.last().locator('p[data-md-indent="long"]').first()).toHaveCSS(
     'text-indent',
     indent,
@@ -62,8 +101,14 @@ test('首行缩进即时切换、跨阅读器保留并可重置', async ({ conte
   );
   await page.getByRole('button', { name: '所有正文段落' }).click();
   await expect(short).toHaveCSS('text-indent', indent);
+  await expect(softLead).toHaveCSS('text-indent', indent);
+  await expect(standaloneLink).toHaveCSS('text-indent', '0px');
+  await expect(quotePara).toHaveCSS('text-indent', '0px');
+  await expect(listItem).toHaveCSS('text-indent', '0px');
   await page.getByTestId('reader-typo-reset-btn').click();
   await expect(long).toHaveCSS('text-indent', '0px');
+  await expect(mediumLong).toHaveCSS('text-indent', '0px');
+  await expect(softLong1).toHaveCSS('text-indent', '0px');
   await expect(short).toHaveCSS('text-indent', '0px');
 });
 
@@ -79,6 +124,24 @@ async function seedStage2SyntheticLibrary(page: Page) {
     '## 安装步骤',
     '',
     '主楼先完成基础环境检查与目录初始化。',
+    '',
+    '四十五字中文长段测试：在常规阅读版心下已经折行成两行，因此开启仅长段模式时应当自动触发首行缩进。',
+    '',
+    [
+      '软换行多段导语：',
+      '第一条软换行长正文：论坛单回车换行后依然属于同一段落，但视觉上是独立自然段，应当自动缩进。',
+      '第二条软换行长正文：紧跟在上一条长正文后的第二个换行段落同样应当独立缩进，不再贴边对齐。',
+    ].join('\n'),
+    '',
+    '[独立参考链接](https://example.com/indent-ref)',
+    '',
+    '> 引用块内的长正文内容虽然字数超过门槛，但在任何缩进模式下都应当保持左侧对齐不额外缩进。',
+    '',
+    '- 列表项内的长正文内容虽然字数超过门槛，但在任何缩进模式下都应当保持自然列表缩进不额外叠加。',
+    '',
+    ':::details 折叠块内长段验证',
+    '折叠块内的长正文内容在展开阅读时属于完整自然段，因此开启仅长段模式后同样应当自动首行缩进。',
+    ':::',
     '',
     filler('主楼前置说明', 4),
     '',

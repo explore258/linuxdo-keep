@@ -7,32 +7,102 @@ vi.mock('@/core/messaging/protocol', () => ({
   sendMessage: vi.fn().mockResolvedValue({ ok: false, error: 'HTTP 404' }),
 }));
 
-it.each(['markdown', 'structured'])('区分 %s 正文长段、短段和独立链接', (format) => {
-  const long = '段'.repeat(60);
-  const shortLines = ['短行'.repeat(12), '续行'.repeat(24)].join('\n');
-  const standalone = '[独立链接](https://example.com)';
-  const mixed = `[文档](https://example.com)以及${'说明'.repeat(28)}`;
-  const { container } = render(
-    <MarkdownRenderer
-      markdown={[long, shortLines, standalone, mixed, `> ${long}`].join('\n\n')}
-      structuredBlocks={
-        format === 'structured'
-          ? [
-              { type: 'paragraph', text: long },
-              { type: 'paragraph', text: shortLines },
-              { type: 'paragraph', text: standalone },
-              { type: 'paragraph', text: mixed },
-              { type: 'quote', blocks: [{ type: 'paragraph', text: long }] },
-            ]
-          : undefined
-      }
-    />,
-  );
+it.each(['markdown', 'structured'])(
+  '区分 %s 正文长段、软换行多行、短段、独立链接、details 折叠块与引用块',
+  (format) => {
+    const long45 =
+      '在论坛帖子精读场景下，四十五个汉字的中文段落已经在常规版心下折成两行，因此应当自动触发首行缩进。';
+    const shortLead = '以下为单换行混排示例：';
+    const softLong1 =
+      '第一条单换行后的长正文同样超过视觉宽度门槛，在仅长段模式下应当独立拥有首行缩进效果。';
+    const softLong2 =
+      '第二条单换行后的长正文也不会被第一行短导语拖累，逐行拆分为块级行片段后均可精准缩进。';
+    const mixedSoft = [shortLead, softLong1, softLong2].join('\n');
+    const standalone = '[独立链接](https://example.com)';
+    const mixedLink = `[文档](https://example.com)以及${'补充说明'.repeat(10)}`;
+    const leadingOneSpace =
+      ' 这段中文正文前面不小心多敲了一个半角空格，但不应该因此失去正常的首行缩进排版效果。';
+    const fullWidthIndented =
+      '\u3000\u3000这段中文正文已经自带了两个全角空格显式缩进，不能再次叠加额外的首行缩进样式。';
+    const detailsLong =
+      '折叠块内部的长篇教程正文同样属于自然段，展开阅读时应当与正文保持一致的首行缩进体验。';
 
-  expect(
-    Array.from(container.querySelectorAll('p'), (p) => p.getAttribute('data-md-indent')),
-  ).toEqual(['long', 'short', null, 'long', null]);
-});
+    const md = [
+      long45,
+      mixedSoft,
+      standalone,
+      mixedLink,
+      leadingOneSpace,
+      fullWidthIndented,
+      `:::details 展开查看详情\n${detailsLong}\n:::`,
+      `> ${long45}`,
+      `- ${long45}`,
+    ].join('\n\n');
+
+    const { container } = render(
+      <MarkdownRenderer
+        markdown={md}
+        structuredBlocks={
+          format === 'structured'
+            ? [
+                { type: 'paragraph', text: long45 },
+                { type: 'paragraph', text: mixedSoft },
+                { type: 'paragraph', text: standalone },
+                { type: 'paragraph', text: mixedLink },
+                { type: 'paragraph', text: leadingOneSpace },
+                { type: 'paragraph', text: fullWidthIndented },
+                {
+                  type: 'details',
+                  summary: '展开查看详情',
+                  blocks: [{ type: 'paragraph', text: detailsLong }],
+                },
+                { type: 'quote', blocks: [{ type: 'paragraph', text: long45 }] },
+                {
+                  type: 'list',
+                  ordered: false,
+                  start: 1,
+                  items: [{ text: '', children: [{ type: 'paragraph', text: long45 }] }],
+                },
+              ]
+            : undefined
+        }
+      />,
+    );
+
+    const paragraphs = Array.from(container.querySelectorAll('p'));
+    // 1. 单行 45 字中文长段直接标在 <p> 上，零多余 .dokeep-para-line 包裹
+    expect(paragraphs[0]?.getAttribute('data-md-indent')).toBe('long');
+    expect(paragraphs[0]?.querySelectorAll('.dokeep-para-line')).toHaveLength(0);
+
+    // 2. 软换行多行段落：<p> 本身不设 data-md-indent（避免继承污染短行），内部每行用 .dokeep-para-line 独立判定且保留 \n 文本语义
+    expect(paragraphs[1]?.getAttribute('data-md-indent')).toBeNull();
+    expect((paragraphs[1]?.textContent?.match(/\n/g) ?? []).length).toBe(2);
+    const softLines = Array.from(paragraphs[1]?.querySelectorAll('.dokeep-para-line') ?? []);
+    expect(softLines.map((el) => el.getAttribute('data-md-indent'))).toEqual([
+      'short',
+      'long',
+      'long',
+    ]);
+
+    // 3. 独立链接跳过缩进；链接 + 长正文正常缩进
+    expect(paragraphs[2]?.getAttribute('data-md-indent')).toBeNull();
+    expect(paragraphs[3]?.getAttribute('data-md-indent')).toBe('long');
+
+    // 4. 意外前导单个半角空格清理并正常缩进；全角缩进原样保留不缩进
+    expect(paragraphs[4]?.getAttribute('data-md-indent')).toBe('long');
+    expect(paragraphs[4]?.textContent?.startsWith(' ')).toBe(false);
+    expect(paragraphs[5]?.getAttribute('data-md-indent')).toBeNull();
+
+    // 5. <details> 内部长段允许缩进，而 <blockquote> 与 <li> 内部段落禁止缩进
+    const detailsPara = container.querySelector('details p');
+    const quotePara = container.querySelector('blockquote p');
+    expect(detailsPara?.getAttribute('data-md-indent')).toBe('long');
+    expect(quotePara?.getAttribute('data-md-indent')).toBeNull();
+    for (const liPara of container.querySelectorAll('li p')) {
+      expect(liPara.getAttribute('data-md-indent')).toBeNull();
+    }
+  },
+);
 
 describe('MarkdownRenderer 图片增强渲染与灯箱组件', () => {
   it('正确渲染独立图片与兼容旧版 Lightbox 嵌套图片，支持点击打开与 Esc 关闭灯箱', async () => {

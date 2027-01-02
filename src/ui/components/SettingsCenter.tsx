@@ -2130,6 +2130,7 @@ export function SettingsCenter({
 
                       {/* 实时排版预览 */}
                       <div
+                        data-testid="settings-reader-preview"
                         data-reader-indent={settings.reader.paragraphIndent}
                         className={cn(
                           'flex flex-col justify-between rounded-xl border p-3.5 transition-colors',
@@ -2148,14 +2149,28 @@ export function SettingsCenter({
                             离线快照精读样例
                           </div>
                           <p
-                            data-md-indent="long"
+                            data-md-indent="short"
                             style={{
                               fontSize: `${settings.reader.fontSize}px`,
                               lineHeight: settings.reader.lineHeight,
                               marginTop: `${settings.reader.paragraphGap}px`,
                             }}
                           >
-                            阅读长篇快照时，首行缩进可以帮你看清每一段从哪里开始。你可以搭配合适的字号、行距和正文宽度，让多行的说明读起来更从容。这里的排版会随设置即时更新。
+                            以下展示短导语与单换行多段长文效果：
+                          </p>
+                          <p
+                            style={{
+                              fontSize: `${settings.reader.fontSize}px`,
+                              lineHeight: settings.reader.lineHeight,
+                              marginTop: `${settings.reader.paragraphGap}px`,
+                            }}
+                          >
+                            <span className="dokeep-para-line" data-md-indent="long">
+                              阅读长篇快照时，首行缩进能帮你迅速看清每一段正文从哪里开始，即使只有四十多字的中文段落也会自动生效。
+                            </span>
+                            <span className="dokeep-para-line" data-md-indent="long">
+                              论坛帖子常见的单回车软换行同样按段独立缩进，搭配字号、行距与版心宽度，让长时间离线精读更轻松从容。
+                            </span>
                           </p>
                           <p
                             data-md-indent="short"

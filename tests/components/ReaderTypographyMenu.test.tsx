@@ -2,7 +2,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_READER_PREFS, type ReaderPrefs } from '@/types';
+import { DEFAULT_READER_PREFS, READER_LONG_PARAGRAPH_MIN, type ReaderPrefs } from '@/types';
 import {
   ReaderTypographyMenu,
   resolveReaderFontFamily,
@@ -57,6 +57,9 @@ describe('ReaderTypographyMenu', () => {
     expect(onChange).toHaveBeenLastCalledWith({ paragraphGap: 19 });
 
     expect(screen.getByRole('button', { name: '仅长段' })).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      screen.getByText(new RegExp(`按单换行逐段判定，等效约 ${READER_LONG_PARAGRAPH_MIN}`)),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '所有正文段落' }));
     expect(onChange).toHaveBeenLastCalledWith({ paragraphIndent: 'all' });
 

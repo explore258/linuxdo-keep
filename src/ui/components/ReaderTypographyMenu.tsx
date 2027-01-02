@@ -51,7 +51,8 @@ export function ReaderParagraphIndentControl({
         ))}
       </div>
       <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-        缩进约两个汉字。仅长段适用于原文第一行至少 {READER_LONG_PARAGRAPH_MIN} 个非空白字符的段落。
+        缩进约两个汉字。「仅长段」按单换行逐段判定，等效约 {READER_LONG_PARAGRAPH_MIN}{' '}
+        个汉字以上的正文自动缩进，自动跳过短句、独立链接/图片及引用列表。
       </p>
     </fieldset>
   );
