@@ -157,20 +157,18 @@ export async function buildMediaSyncManifest(
     );
 
   const usedHashes = new Set(manifestMappings.map((m) => m.assetHash));
-  const manifestAssets: MediaManifestAssetMeta[] = [...usedHashes]
-    .sort()
-    .map((hash) => {
-      const a = assetByHash.get(hash)!;
-      return {
-        hash: a.hash,
-        mimeType: a.mimeType,
-        sizeBytes: a.sizeBytes,
-        originalSizeBytes: a.originalSizeBytes,
-        width: a.width,
-        height: a.height,
-        ...(a.animated ? { animated: true } : {}),
-      };
-    });
+  const manifestAssets: MediaManifestAssetMeta[] = [...usedHashes].sort().map((hash) => {
+    const a = assetByHash.get(hash)!;
+    return {
+      hash: a.hash,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+      originalSizeBytes: a.originalSizeBytes,
+      width: a.width,
+      height: a.height,
+      ...(a.animated ? { animated: true } : {}),
+    };
+  });
 
   const manifestRemovals: MediaManifestRemoval[] = mappings
     .filter((m) => m.status === 'removed' && liveBookmarkIds.has(m.bookmarkId))
@@ -346,11 +344,7 @@ export async function syncWebdavMediaPull(params: {
 
   // 仅下载本地缺失的不可变资产
   const missingHashes = Array.from(
-    new Set(
-      eligibleMappings
-        .map((m) => m.assetHash)
-        .filter((hash) => !localAssetHashes.has(hash)),
-    ),
+    new Set(eligibleMappings.map((m) => m.assetHash).filter((hash) => !localAssetHashes.has(hash))),
   );
 
   await runWithConcurrency(missingHashes, 2, async (hash) => {
@@ -568,7 +562,7 @@ export async function clearRemoteWebdavMedia(params: {
     // 清除主备份中的 mediaManifestDigest，避免后续同步误拉回旧图
     if (params.adapter.pullWithMeta && params.adapter.pushWithMeta) {
       const remotePull = await params.adapter.pullWithMeta().catch(() => null);
-      if (remotePull?.payload && remotePull.payload.mediaManifestDigest) {
+      if (remotePull?.payload?.mediaManifestDigest) {
         const nextPayload = { ...remotePull.payload };
         delete nextPayload.mediaManifestDigest;
         await params.adapter
@@ -598,7 +592,13 @@ export async function clearRemoteWebdavMedia(params: {
 export async function pruneRemoteUnreferencedMediaFiles(params: {
   adapter: SyncAdapter;
   db?: VaultDatabase;
-}): Promise<{ ok: boolean; unsupported?: boolean; deleted: number; failed: number; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  unsupported?: boolean;
+  deleted: number;
+  failed: number;
+  error?: string;
+}> {
   if (!params.adapter.listRemoteMediaFiles || !params.adapter.deleteMediaAsset) {
     return {
       ok: false,

@@ -1409,9 +1409,9 @@ export function SettingsCenter({
           chrome?: { runtime?: { getManifest?: () => { version?: string } } };
         }
       ).chrome?.runtime?.getManifest?.();
-      return manifest?.version ?? '1.9.0';
+      return manifest?.version ?? '1.10.0';
     } catch {
-      return '1.9.0';
+      return '1.10.0';
     }
   })();
 
@@ -2048,146 +2048,151 @@ export function SettingsCenter({
                   </SettingsCard>
 
                   <div data-testid="settings-media-archive-card">
-                  <SettingsCard
-                    title="离线图片分级留档"
-                    description="按需将易挂图床或重要教程配图本地留档（SHA-256 去重、WebP 智能压缩）。"
-                  >
-                    <div className="space-y-3 text-xs">
-                      <div className="space-y-1.5">
-                        <div className="font-medium text-[var(--text-secondary)]">自动留档策略</div>
-                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                          {(
-                            [
-                              { value: 'off', label: '仅手动留存（默认）' },
-                              { value: 'starred', label: '加星标时自动留图（推荐）' },
-                              { value: 'folders', label: '指定分类自动留图' },
-                              { value: 'starred-and-folders', label: '星标 + 指定分类' },
-                            ] as Array<{ value: MediaAutoArchiveMode; label: string }>
-                          ).map((opt) => {
-                            const active = settings.media.autoMode === opt.value;
-                            return (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                data-testid={`media-auto-mode-${opt.value}`}
-                                onClick={() =>
-                                  void applyImmediatePatch(
-                                    { media: { autoMode: opt.value } },
-                                    `自动留档策略已切换为：${opt.label}`,
-                                  )
-                                }
-                                className={cn(
-                                  'cursor-pointer rounded-lg border px-3 py-2 text-left font-medium transition',
-                                  active
-                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
-                                )}
-                              >
-                                {opt.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {(settings.media.autoMode === 'folders' ||
-                        settings.media.autoMode === 'starred-and-folders') && (
+                    <SettingsCard
+                      title="离线图片分级留档"
+                      description="按需将易挂图床或重要教程配图本地留档（SHA-256 去重、WebP 智能压缩）。"
+                    >
+                      <div className="space-y-3 text-xs">
                         <div className="space-y-1.5">
                           <div className="font-medium text-[var(--text-secondary)]">
-                            自动留图目标分类
+                            自动留档策略
                           </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {folders.map((folder) => {
-                              const selected = settings.media.autoFolderIds.includes(folder.id);
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            {(
+                              [
+                                { value: 'off', label: '仅手动留存（默认）' },
+                                { value: 'starred', label: '加星标时自动留图（推荐）' },
+                                { value: 'folders', label: '指定分类自动留图' },
+                                { value: 'starred-and-folders', label: '星标 + 指定分类' },
+                              ] as Array<{ value: MediaAutoArchiveMode; label: string }>
+                            ).map((opt) => {
+                              const active = settings.media.autoMode === opt.value;
                               return (
                                 <button
-                                  key={folder.id}
+                                  key={opt.value}
                                   type="button"
-                                  data-testid={`media-auto-folder-${folder.id}`}
-                                  onClick={() => {
-                                    const nextIds = selected
-                                      ? settings.media.autoFolderIds.filter((id) => id !== folder.id)
-                                      : [...settings.media.autoFolderIds, folder.id];
+                                  data-testid={`media-auto-mode-${opt.value}`}
+                                  onClick={() =>
                                     void applyImmediatePatch(
-                                      { media: { autoFolderIds: nextIds } },
-                                      selected
-                                        ? `已取消「${folder.name}」自动留图`
-                                        : `已启用「${folder.name}」自动留图`,
-                                    );
-                                  }}
+                                      { media: { autoMode: opt.value } },
+                                      `自动留档策略已切换为：${opt.label}`,
+                                    )
+                                  }
                                   className={cn(
-                                    'cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition',
-                                    selected
+                                    'cursor-pointer rounded-lg border px-3 py-2 text-left font-medium transition',
+                                    active
                                       ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]',
+                                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
                                   )}
                                 >
-                                  {folder.name}
+                                  {opt.label}
                                 </button>
                               );
                             })}
                           </div>
                         </div>
-                      )}
 
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <label className="space-y-1">
-                          <span className="font-medium text-[var(--text-secondary)]">
-                            压缩画质预设
-                          </span>
-                          <select
-                            data-testid="media-quality-preset-select"
-                            value={settings.media.qualityPreset}
-                            onChange={(e) =>
-                              void applyImmediatePatch(
-                                {
-                                  media: {
-                                    qualityPreset: e.target.value as MediaQualityPreset,
-                                  },
-                                },
-                                '已更新离线图片压缩画质预设',
-                              )
-                            }
-                            className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                          >
-                            <option value="compact">省空间（1280px）</option>
-                            <option value="balanced">均衡推荐（1600px）</option>
-                            <option value="high">高清晰（2048px）</option>
-                          </select>
-                        </label>
+                        {(settings.media.autoMode === 'folders' ||
+                          settings.media.autoMode === 'starred-and-folders') && (
+                          <div className="space-y-1.5">
+                            <div className="font-medium text-[var(--text-secondary)]">
+                              自动留图目标分类
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {folders.map((folder) => {
+                                const selected = settings.media.autoFolderIds.includes(folder.id);
+                                return (
+                                  <button
+                                    key={folder.id}
+                                    type="button"
+                                    data-testid={`media-auto-folder-${folder.id}`}
+                                    onClick={() => {
+                                      const nextIds = selected
+                                        ? settings.media.autoFolderIds.filter(
+                                            (id) => id !== folder.id,
+                                          )
+                                        : [...settings.media.autoFolderIds, folder.id];
+                                      void applyImmediatePatch(
+                                        { media: { autoFolderIds: nextIds } },
+                                        selected
+                                          ? `已取消「${folder.name}」自动留图`
+                                          : `已启用「${folder.name}」自动留图`,
+                                      );
+                                    }}
+                                    className={cn(
+                                      'cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition',
+                                      selected
+                                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]',
+                                    )}
+                                  >
+                                    {folder.name}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
 
-                        <label className="space-y-1">
-                          <span className="font-medium text-[var(--text-secondary)]">
-                            本地配额软上限
-                          </span>
-                          <select
-                            data-testid="media-soft-quota-select"
-                            value={String(settings.media.softQuotaMb)}
-                            onChange={(e) =>
-                              void applyImmediatePatch(
-                                {
-                                  media: {
-                                    softQuotaMb: Number(e.target.value),
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <label className="space-y-1">
+                            <span className="font-medium text-[var(--text-secondary)]">
+                              压缩画质预设
+                            </span>
+                            <select
+                              data-testid="media-quality-preset-select"
+                              value={settings.media.qualityPreset}
+                              onChange={(e) =>
+                                void applyImmediatePatch(
+                                  {
+                                    media: {
+                                      qualityPreset: e.target.value as MediaQualityPreset,
+                                    },
                                   },
-                                },
-                                '已更新离线图片配额软上限',
-                              )
-                            }
-                            className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                          >
-                            <option value="100">100 MB</option>
-                            <option value="200">200 MB（默认）</option>
-                            <option value="500">500 MB</option>
-                            <option value="1024">1 GB</option>
-                          </select>
-                        </label>
+                                  '已更新离线图片压缩画质预设',
+                                )
+                              }
+                              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                            >
+                              <option value="compact">省空间（1280px）</option>
+                              <option value="balanced">均衡推荐（1600px）</option>
+                              <option value="high">高清晰（2048px）</option>
+                            </select>
+                          </label>
+
+                          <label className="space-y-1">
+                            <span className="font-medium text-[var(--text-secondary)]">
+                              本地配额软上限
+                            </span>
+                            <select
+                              data-testid="media-soft-quota-select"
+                              value={String(settings.media.softQuotaMb)}
+                              onChange={(e) =>
+                                void applyImmediatePatch(
+                                  {
+                                    media: {
+                                      softQuotaMb: Number(e.target.value),
+                                    },
+                                  },
+                                  '已更新离线图片配额软上限',
+                                )
+                              }
+                              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                            >
+                              <option value="100">100 MB</option>
+                              <option value="200">200 MB（默认）</option>
+                              <option value="500">500 MB</option>
+                              <option value="1024">1 GB</option>
+                            </select>
+                          </label>
+                        </div>
+
+                        <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                          仅影响自动留档；手动单图留存始终可用。相同图片自动 SHA-256
+                          去重，绝不重复占用空间。
+                        </p>
                       </div>
-
-                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                        仅影响自动留档；手动单图留存始终可用。相同图片自动 SHA-256 去重，绝不重复占用空间。
-                      </p>
-                    </div>
-                  </SettingsCard>
+                    </SettingsCard>
                   </div>
 
                   <SettingsCard
@@ -3968,7 +3973,8 @@ export function SettingsCenter({
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span>
                                   确认清空全部 <strong>{stats.mediaAssetCount}</strong> 张离线图片（
-                                  {formatBytes(stats.mediaTotalBytes)}）？全部收藏与文字快照均会完整保留。
+                                  {formatBytes(stats.mediaTotalBytes)}
+                                  ）？全部收藏与文字快照均会完整保留。
                                 </span>
                                 <div className="flex items-center gap-2">
                                   <Button
@@ -4034,7 +4040,8 @@ export function SettingsCenter({
                                       className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]"
                                     />
                                     <span>
-                                      同时清空 WebDAV 云端已同步图片（删除 /dokeep/media 与清单，防止下次同步拉回）
+                                      同时清空 WebDAV 云端已同步图片（删除 /dokeep/media
+                                      与清单，防止下次同步拉回）
                                     </span>
                                   </label>
                                 )}
