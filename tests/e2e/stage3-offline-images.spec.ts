@@ -432,6 +432,26 @@ test.describe('Stage 3 离线图片按需分级留档 E2E', () => {
       await page.locator('[data-testid="settings-clear-media-btn"]').click();
       await page.locator('[data-testid="confirm-clear-media-btn"]').click();
       await expect(page.locator('[data-testid="stats-media-card"]')).toContainText('0 张独立图片');
+
+      // 反向闭环：原图 404 时从 WebDAV 拉回离线图片并恢复 blob: 本地渲染
+      imgServer.setServe404(true);
+      await page.getByTestId('sync-run-merge-btn').click();
+      await expect(page.locator('[data-testid="stats-media-card"]')).toContainText('1 张独立图片', {
+        timeout: 10_000,
+      });
+
+      await page.getByRole('button', { name: '关闭设置弹窗', exact: true }).click();
+      await page
+        .locator('[data-testid="vault-list-item"][data-topic-id="9001"]')
+        .click();
+      const restoredImg = page.locator('[data-testid="snapshot-image"][data-archived="true"]');
+      await expect(restoredImg).toBeVisible({ timeout: 10_000 });
+      const restoredInfo = await restoredImg.evaluate((el) => {
+        const img = el as HTMLImageElement;
+        return { src: img.src, naturalWidth: img.naturalWidth };
+      });
+      expect(restoredInfo.src.startsWith('blob:')).toBe(true);
+      expect(restoredInfo.naturalWidth).toBeGreaterThan(0);
     } finally {
       await imgServer.close();
       await webdavServer.close();

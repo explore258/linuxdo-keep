@@ -101,4 +101,37 @@ describe('SmartImage local media & hideImages mode', () => {
     fireEvent.click(screen.getByTestId('lightbox-remove-media-btn'));
     expect(onRemove).toHaveBeenCalledWith(TEST_URL);
   });
+
+  it('无图模式下切到另一篇同样已留档的帖子时自动重置展开态，防串帖残留', () => {
+    const SECOND_URL = 'https://cdn.example.com/second.png';
+    const SECOND_BLOB = 'blob:chrome-extension://test-id/87654321';
+    const map = new Map<string, LocalMediaView>([
+      ...makeLocalMedia().entries(),
+      [
+        SECOND_URL,
+        {
+          assetHash: 'b'.repeat(64),
+          objectUrl: SECOND_BLOB,
+          mimeType: 'image/webp',
+          sizeBytes: 42 * 1024,
+          originalSizeBytes: 200 * 1024,
+          width: 800,
+          height: 600,
+        },
+      ],
+    ]);
+
+    const { rerender } = render(
+      <MarkdownRenderer markdown={`![图A](${TEST_URL})`} hideImages localMediaMap={map} />,
+    );
+    fireEvent.click(screen.getByTestId('hidden-local-image-chip'));
+    expect(screen.getByTestId('snapshot-image').getAttribute('src')).toBe(BLOB_URL);
+
+    // 切帖到图 B：即使同样命中 localMediaMap，也必须重新收起为安全芯片
+    rerender(
+      <MarkdownRenderer markdown={`![图B](${SECOND_URL})`} hideImages localMediaMap={map} />,
+    );
+    expect(screen.queryByTestId('snapshot-image')).toBeNull();
+    expect(screen.getByTestId('hidden-local-image-chip')).toBeTruthy();
+  });
 });

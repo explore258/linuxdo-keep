@@ -131,11 +131,16 @@ export async function buildSanitizedBackupPayload(options: {
     if (b.deletedAt) trashedIds.add(b.id);
   }
 
-  const bookmarks = allBookmarks.filter((b) => {
-    if (!includeQuarantined && b.quarantinedByTombstoneAt) return false;
-    if (!includeTrashed && b.deletedAt) return false;
-    return true;
-  });
+  const bookmarks = allBookmarks
+    .filter((b) => {
+      if (!includeQuarantined && b.quarantinedByTombstoneAt) return false;
+      if (!includeTrashed && b.deletedAt) return false;
+      return true;
+    })
+    .map(
+      ({ archivedImageCount: _aic, archivedImageBytes: _aib, ...rest }) =>
+        rest as BookmarkRecord,
+    );
 
   const keptIds = new Set(bookmarks.map((b) => b.id));
   const snapshots = allSnapshots.filter(
@@ -1709,7 +1714,15 @@ export async function mergeBackupPayload(
         // 3e. 本地不存在该记录：直接落库（不伪造旧记录的 fieldTimestamps / tagMeta）
         if (!existing) {
           const folderId = resolveValidFolderId(incoming.folderId);
-          const toStore = folderId === incoming.folderId ? incoming : { ...incoming, folderId };
+          const {
+            archivedImageCount: _aic,
+            archivedImageBytes: _aib,
+            ...incomingWithoutMediaStats
+          } = incoming;
+          const toStore: BookmarkRecord =
+            folderId === incoming.folderId
+              ? (incomingWithoutMediaStats as BookmarkRecord)
+              : ({ ...incomingWithoutMediaStats, folderId } as BookmarkRecord);
           await db.bookmarks.put(toStore);
           importedBookmarks++;
           continue;
@@ -1780,8 +1793,13 @@ export async function mergeBackupPayload(
             existing.isPrivateMessage || incoming.isPrivateMessage
               ? true
               : incoming.isPrivateMessage;
+          const {
+            archivedImageCount: _aic2,
+            archivedImageBytes: _aib2,
+            ...incomingRecreateClean
+          } = incoming;
           await db.bookmarks.put({
-            ...incoming,
+            ...incomingRecreateClean,
             folderId,
             isPrivateMessage,
             hasSnapshot: false,
@@ -2237,6 +2255,18 @@ export async function mergeBackupPayload(
           ...(hasPrevHashes ? { fieldPrevHashes: nextFieldPrevHashes } : {}),
           ...(tagRes.tagMeta ? { tagMeta: tagRes.tagMeta } : {}),
         });
+
+        // archivedImageCount / archivedImageBytes 为纯本机冷表派生缓存，合并时始终保留本机状态
+        if (existing.archivedImageCount !== undefined) {
+          mergedBookmark.archivedImageCount = existing.archivedImageCount;
+        } else {
+          delete mergedBookmark.archivedImageCount;
+        }
+        if (existing.archivedImageBytes !== undefined) {
+          mergedBookmark.archivedImageBytes = existing.archivedImageBytes;
+        } else {
+          delete mergedBookmark.archivedImageBytes;
+        }
 
         if (stableStringify(mergedBookmark) !== stableStringify(existing)) {
           await db.bookmarks.put(mergedBookmark);

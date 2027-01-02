@@ -171,6 +171,7 @@ export async function executeSmartCloudSync(params: {
     let latestSnapshotDigest = params.settings.sync.lastSnapshotDigest;
     let latestMediaManifestDigest = params.settings.sync.lastMediaManifestDigest;
     let cachedRemoteMediaManifest: MediaSyncManifest | null | undefined;
+    let mediaPullHadErrors = false;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       let remotePull: SyncPullResult = { payload: null };
@@ -225,10 +226,15 @@ export async function executeSmartCloudSync(params: {
                 );
                 mediaPulled += mediaRes.pulledAssets;
                 mediaWarnings.push(...mediaRes.warnings);
-                latestMediaManifestDigest = remoteManifest.digest;
+                if (mediaRes.warnings.length > 0) {
+                  mediaPullHadErrors = true;
+                } else {
+                  latestMediaManifestDigest = remoteManifest.digest;
+                }
               }
             }
           } catch (err) {
+            mediaPullHadErrors = true;
             mediaWarnings.push(
               `拉取媒体清单失败：${err instanceof Error ? err.message : String(err)}`,
             );
@@ -283,36 +289,41 @@ export async function executeSmartCloudSync(params: {
 
         // 推送 WebDAV 不可变内容寻址媒体（先上传缺失资产，再 PUT 清单，单张失败不破坏主同步）
         let mediaUploadedThisRound = false;
-        let localMediaDigestForSkip = remotePull.payload?.mediaManifestDigest;
+        let localMediaDigestForSkip: string | undefined = remotePull.payload?.mediaManifestDigest;
         if (enableWebdavMedia && adapter.pushMediaManifest) {
-          try {
-            const localMediaInfo = await computeLocalMediaDigest(db);
-            localMediaDigestForSkip = localMediaInfo.digest;
-            const remoteMediaDigest = remotePull.payload?.mediaManifestDigest;
-            if (
-              localMediaInfo.assetCount > 0 &&
-              (params.direction === 'push' || localMediaInfo.digest !== remoteMediaDigest)
-            ) {
-              if (cachedRemoteMediaManifest === undefined && adapter.pullMediaManifest) {
-                cachedRemoteMediaManifest = await adapter.pullMediaManifest().catch(() => null);
+          if (mediaPullHadErrors) {
+            mediaWarnings.push('本轮拉取媒体存在异常，已跳过推送媒体清单以免覆盖远端已有条目');
+          } else {
+            try {
+              const localMediaInfo = await computeLocalMediaDigest(db);
+              localMediaDigestForSkip =
+                localMediaInfo.assetCount > 0 ? localMediaInfo.digest : undefined;
+              const remoteMediaDigest = remotePull.payload?.mediaManifestDigest;
+              if (
+                localMediaInfo.assetCount > 0 &&
+                (params.direction === 'push' || localMediaInfo.digest !== remoteMediaDigest)
+              ) {
+                if (cachedRemoteMediaManifest === undefined && adapter.pullMediaManifest) {
+                  cachedRemoteMediaManifest = await adapter.pullMediaManifest().catch(() => null);
+                }
+                const mediaPushRes = await syncWebdavMediaPush({
+                  adapter,
+                  remoteManifest: cachedRemoteMediaManifest,
+                  db,
+                });
+                mediaPushed += mediaPushRes.pushedAssets;
+                mediaWarnings.push(...mediaPushRes.warnings);
+                if (mediaPushRes.manifestUploaded) {
+                  latestMediaManifestDigest = mediaPushRes.manifest.digest;
+                  payload.mediaManifestDigest = mediaPushRes.manifest.digest;
+                  mediaUploadedThisRound = true;
+                }
               }
-              const mediaPushRes = await syncWebdavMediaPush({
-                adapter,
-                remoteManifest: cachedRemoteMediaManifest,
-                db,
-              });
-              mediaPushed += mediaPushRes.pushedAssets;
-              mediaWarnings.push(...mediaPushRes.warnings);
-              if (mediaPushRes.manifestUploaded) {
-                latestMediaManifestDigest = mediaPushRes.manifest.digest;
-                payload.mediaManifestDigest = mediaPushRes.manifest.digest;
-                mediaUploadedThisRound = true;
-              }
+            } catch (err) {
+              mediaWarnings.push(
+                `上传媒体清单失败：${err instanceof Error ? err.message : String(err)}`,
+              );
             }
-          } catch (err) {
-            mediaWarnings.push(
-              `上传媒体清单失败：${err instanceof Error ? err.message : String(err)}`,
-            );
           }
         }
 

@@ -152,6 +152,11 @@ import { appendSearchToken, SearchAssistBar } from '@/ui/components/SearchAssist
 import type { SettingsTabKey } from '@/ui/components/SettingsCenter';
 import { SettingsModal } from '@/ui/components/SettingsModal';
 import { useBookmarkMedia } from '@/ui/hooks/useBookmarkMedia';
+import {
+  shouldAutoArchiveOnFolder,
+  shouldAutoArchiveOnStar,
+  triggerAutoArchiveMedia,
+} from '@/ui/lib/media-auto-trigger';
 import { SnapshotRestoreModal, SnapshotUpdateModal } from '@/ui/components/SnapshotUpdateModal';
 import { SyncStatusPill } from '@/ui/components/SyncStatusPill';
 import { AnchoredMenu } from '@/ui/components/ui/AnchoredMenu';
@@ -1491,12 +1496,17 @@ export function VaultFullPageApp() {
     try {
       const moved = await moveBookmarksFolderBatch(visibleSelectedIds, folderId);
       const folderName = foldersMap.get(folderId)?.name ?? folderId;
+      const movedIds = [...visibleSelectedIds];
       exitBulkMode();
       flash(
         moved > 0
           ? `已将 ${moved} 篇收藏移动到「${folderName}」`
           : `所选收藏已在「${folderName}」中`,
       );
+      if (moved > 0 && shouldAutoArchiveOnFolder(settings, folderId)) {
+        // 小批（≤ 5 条）自动留图，避免大批量移动触发源站风控
+        triggerAutoArchiveMedia(movedIds, () => setMediaRevision((r) => r + 1), 5);
+      }
     } finally {
       setBulkBusy(false);
     }
@@ -1780,15 +1790,19 @@ export function VaultFullPageApp() {
     const folderName = foldersMap.get(folderId)?.name ?? folderId;
     try {
       if (group.isMultiPost) {
-        await moveBookmarksFolderBatch(
-          group.items.map((b) => b.id),
-          folderId,
-        );
+        const ids = group.items.map((b) => b.id);
+        await moveBookmarksFolderBatch(ids, folderId);
         flash(`已将该帖 ${group.items.length} 个楼层移至「${folderName}」`);
+        if (shouldAutoArchiveOnFolder(settings, folderId)) {
+          triggerAutoArchiveMedia(ids, () => setMediaRevision((r) => r + 1), 5);
+        }
         return;
       }
       await moveBookmarksFolderBatch([group.primary.id], folderId);
       flash(`已移至「${folderName}」`);
+      if (shouldAutoArchiveOnFolder(settings, folderId)) {
+        triggerAutoArchiveMedia([group.primary.id], () => setMediaRevision((r) => r + 1), 5);
+      }
     } catch {
       flash('更新分类失败，请重试');
     }
@@ -2437,26 +2451,11 @@ export function VaultFullPageApp() {
     async (bookmark: BookmarkRecord) => {
       const next = await toggleBookmarkStar(bookmark.id);
       flash(next ? '已加入星标精选' : '已取消星标');
-      if (
-        next &&
-        (settings.media.autoMode === 'starred' ||
-          settings.media.autoMode === 'starred-and-folders') &&
-        settings.showSnapshotImages &&
-        bookmark.hasSnapshot
-      ) {
-        void sendMessage('archiveBookmarkImages', {
-          bookmarkId: bookmark.id,
-          trigger: 'auto',
-        })
-          .then((res) => {
-            if (res.saved > 0 || res.reused > 0) {
-              setMediaRevision((r) => r + 1);
-            }
-          })
-          .catch(() => undefined);
+      if (next && shouldAutoArchiveOnStar(settings) && bookmark.hasSnapshot) {
+        triggerAutoArchiveMedia([bookmark.id], () => setMediaRevision((r) => r + 1));
       }
     },
-    [flash, settings.media.autoMode, settings.showSnapshotImages],
+    [flash, settings],
   );
 
   const handleArchiveActiveImages = useCallback(async () => {
@@ -2572,9 +2571,12 @@ export function VaultFullPageApp() {
       } else {
         await toggleBookmarkStar(group.primary.id);
         flash('已加入星标精选');
+        if (shouldAutoArchiveOnStar(settings) && group.primary.hasSnapshot) {
+          triggerAutoArchiveMedia([group.primary.id], () => setMediaRevision((r) => r + 1));
+        }
       }
     },
-    [flash, handleToggleStar],
+    [flash, handleToggleStar, settings],
   );
 
   const handleReclassify = async (bookmarkId: string) => {

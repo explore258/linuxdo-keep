@@ -490,6 +490,16 @@ function SmartImage({ src, origUrl, alt, compact, hideImages, media, onZoom }: S
         media.archivingUrls.has(targetUrl)),
   );
 
+  // 切帖或图片地址变更时无条件重置无图模式下的本地展开态，防串帖残留
+  const imageKey = `${src}\u0000${origUrl ?? ''}`;
+  const prevImageKeyRef = useRef(imageKey);
+  if (prevImageKeyRef.current !== imageKey) {
+    prevImageKeyRef.current = imageKey;
+    if (localExpandedInHideMode) {
+      setLocalExpandedInHideMode(false);
+    }
+  }
+
   useEffect(() => {
     if (localMedia) {
       setResolvedSrc(localMedia.objectUrl);
@@ -501,7 +511,6 @@ function SmartImage({ src, origUrl, alt, compact, hideImages, media, onZoom }: S
     setStatus('loading');
     setProxyTried(false);
     setErrorDetail(null);
-    setLocalExpandedInHideMode(false);
   }, [src, localMedia]);
 
   if (!isSafeHttpUrl(src) && !localMedia) return null;

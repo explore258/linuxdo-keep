@@ -307,4 +307,143 @@ describe('WebDAV immutable media sync', () => {
     expect(await dbB.mediaAssets.count()).toBe(0);
     expect(await dbB.bookmarkMedia.count()).toBe(0);
   });
+
+  it('导入/合并轻量备份时绝不继承远端 archivedImageCount / archivedImageBytes 假计数，导出时也剥离', async () => {
+    const { bookmark } = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 2001,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/2001',
+        title: '假计数隔离测试',
+        author: 'alice',
+        discourseCategory: '开发',
+        discourseTags: [],
+        snapshotMarkdown: '正文',
+      },
+      dbA,
+    );
+    const bytes = makeImageBytes(77, 300);
+    await saveArchivedMediaForBookmark(
+      {
+        bookmarkId: bookmark.id,
+        originalUrl: 'https://cdn.example.com/only-on-a.png',
+        normalizedUrl: 'https://cdn.example.com/only-on-a.png',
+        order: 0,
+        assetHash: await sha256Hex(bytes),
+        mimeType: 'image/webp',
+        bytes,
+        originalSizeBytes: 600,
+        width: 200,
+        height: 200,
+      },
+      dbA,
+    );
+
+    const { buildSanitizedBackupPayload, mergeBackupPayload } = await import('@/core/sync/exporter');
+    const exported = await buildSanitizedBackupPayload({ db: dbA, includeSnapshots: false });
+    expect(exported.bookmarks[0]?.archivedImageCount).toBeUndefined();
+    expect(exported.bookmarks[0]?.archivedImageBytes).toBeUndefined();
+
+    // 模拟外部旧包仍携带假计数 archivedImageCount: 5 / archivedImageBytes: 99999
+    const forgedPayload: VaultBackupPayload = {
+      ...exported,
+      bookmarks: exported.bookmarks.map((b) => ({
+        ...b,
+        archivedImageCount: 5,
+        archivedImageBytes: 99999,
+      })),
+    };
+    await mergeBackupPayload(forgedPayload, dbB);
+    const importedOnB = await dbB.bookmarks.get(bookmark.id);
+    expect(importedOnB?.archivedImageCount ?? 0).toBe(0);
+    expect(importedOnB?.archivedImageBytes ?? 0).toBe(0);
+  });
+
+  it('开启 syncMedia 但 0 张本地图且远端无 mediaManifestDigest 时，重复 merge 跳过无意义 PUT', async () => {
+    const remote = createInMemoryWebdavAdapter();
+    await upsertBookmarkWithSnapshot(
+      {
+        topicId: 2002,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/2002',
+        title: '无图同步测试',
+        author: 'bob',
+        discourseCategory: '开发',
+        discourseTags: [],
+        snapshotMarkdown: '纯文字内容',
+      },
+      dbA,
+    );
+
+    const res1 = await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbA,
+    });
+    expect(res1.ok).toBe(true);
+    expect(res1.skippedPush).toBe(false);
+
+    const res2 = await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbA,
+    });
+    expect(res2.ok).toBe(true);
+    expect(res2.skippedPush).toBe(true);
+    expect(remote.pushManifestSpy).not.toHaveBeenCalled();
+  });
+
+  it('Pull 阶段媒体拉取异常时，Push 阶段跳过覆盖远端 backup.media.json', async () => {
+    const remote = createInMemoryWebdavAdapter();
+    const { bookmark } = await upsertBookmarkWithSnapshot(
+      {
+        topicId: 2003,
+        postNumber: 1,
+        url: 'https://linux.do/t/topic/2003',
+        title: '弱网防覆写测试',
+        author: 'alice',
+        discourseCategory: '开发',
+        discourseTags: [],
+        snapshotMarkdown: '![img](https://cdn.example.com/a.png)',
+      },
+      dbA,
+    );
+    const bytes = makeImageBytes(88, 220);
+    await saveArchivedMediaForBookmark(
+      {
+        bookmarkId: bookmark.id,
+        originalUrl: 'https://cdn.example.com/a.png',
+        normalizedUrl: 'https://cdn.example.com/a.png',
+        order: 0,
+        assetHash: await sha256Hex(bytes),
+        mimeType: 'image/webp',
+        bytes,
+        originalSizeBytes: 500,
+        width: 100,
+        height: 100,
+      },
+      dbA,
+    );
+    await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbA,
+    });
+    remote.pushManifestSpy.mockClear();
+
+    // 设备 B 模拟拉取媒体资产抛错（弱网），验证不会用本地空/不完整集合覆盖远端清单
+    remote.pullAssetSpy.mockRejectedValueOnce(new Error('network timeout'));
+    const resB = await executeSmartCloudSync({
+      direction: 'merge',
+      settings: makeWebdavSettings(true),
+      adapter: remote.adapter,
+      db: dbB,
+    });
+    expect(resB.ok).toBe(true);
+    expect(remote.pushManifestSpy).not.toHaveBeenCalled();
+    expect(resB.mediaWarnings?.some((w) => w.includes('跳过推送媒体清单'))).toBe(true);
+  });
 });

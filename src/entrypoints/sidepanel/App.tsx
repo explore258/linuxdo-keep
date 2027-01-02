@@ -53,6 +53,7 @@ import {
   VirtualBookmarkList,
 } from '@/ui/components/VirtualBookmarkList';
 import { useBookmarkIndex } from '@/ui/hooks/useBookmarkIndex';
+import { shouldAutoArchiveOnStar, triggerAutoArchiveMedia } from '@/ui/lib/media-auto-trigger';
 import { usePendingDeletes } from '@/ui/hooks/usePendingDeletes';
 import { useSyncRuntimeState } from '@/ui/hooks/useSyncRuntimeState';
 import {
@@ -292,11 +293,17 @@ export function SidePanelApp() {
         const starredIds = group.items.filter((b) => b.starred).map((b) => b.id);
         await updateBookmarksStarBatch(starredIds, false);
       } else {
-        await toggleBookmarkStar(group.primary.id);
+        const next = await toggleBookmarkStar(group.primary.id);
+        if (next && shouldAutoArchiveOnStar(settings) && group.primary.hasSnapshot) {
+          triggerAutoArchiveMedia([group.primary.id]);
+        }
       }
       return;
     }
-    await toggleBookmarkStar(bookmark.id);
+    const next = await toggleBookmarkStar(bookmark.id);
+    if (next && shouldAutoArchiveOnStar(settings) && bookmark.hasSnapshot) {
+      triggerAutoArchiveMedia([bookmark.id]);
+    }
   };
 
   const handleOpenExternal = (bookmark: BookmarkRecord, group?: TopicBookmarkGroup) => {
