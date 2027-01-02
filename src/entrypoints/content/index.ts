@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import { scanAndInjectButtons } from './injector';
+import { scanAndInjectButtons, syncAllButtonThemes } from './injector';
 import { schedulePiggybackSync } from './piggyback-sync';
 import { syncSidebarNavEntry } from './sidebar-nav';
 
@@ -10,6 +10,7 @@ export default defineContentScript({
   runAt: 'document_idle',
   main() {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let themeSyncRaf: number | null = null;
     let lastHref = window.location.href;
     let showSidebarNavEntry = true;
 
@@ -21,6 +22,14 @@ export default defineContentScript({
     const scheduleScan = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(runScan, 150);
+    };
+
+    const scheduleThemeSync = () => {
+      if (themeSyncRaf !== null) return;
+      themeSyncRaf = requestAnimationFrame(() => {
+        themeSyncRaf = null;
+        syncAllButtonThemes();
+      });
     };
 
     // 读取左侧栏快捷入口开关并监听实时变更（关闭后立即移出，无需刷新论坛页面）
@@ -52,6 +61,19 @@ export default defineContentScript({
       childList: true,
       subtree: true,
     });
+
+    // 监听站点或第三方样式插件（如 Stylus / Dark Reader）动态切换配色与样式表
+    const themeObserver = new MutationObserver(scheduleThemeSync);
+    const attrOpt = {
+      attributes: true,
+      attributeFilter: ['class', 'style', 'data-color-scheme', 'data-theme'],
+    };
+    themeObserver.observe(document.documentElement, attrOpt);
+    themeObserver.observe(document.body, attrOpt);
+    if (document.head) themeObserver.observe(document.head, { childList: true });
+    window
+      .matchMedia?.('(prefers-color-scheme: dark)')
+      .addEventListener?.('change', scheduleThemeSync);
 
     // 隔离世界中主世界的 history.pushState 不会触发重写，补充低开销 URL 变化检测与 popstate
     window.addEventListener('popstate', scheduleScan);

@@ -224,8 +224,24 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(floor14Btn).toBeVisible();
     await expect(glimmerPage.locator('button[data-dokeep-save-btn="1"]')).toHaveCount(2);
 
+    // 验证第三方自定义暗色主题（未改 --scheme-type 且残留 data-color-scheme="light"）下，
+    // 收藏按钮自动对齐同级“回复”按钮暖金色，并在点击已收藏后自动使用暗底清晰青绿色
+    await glimmerPage
+      .locator('html')
+      .evaluate((root) => root.setAttribute('data-color-scheme', 'light'));
+    await glimmerPage.addStyleTag({
+      content: [
+        'body, .topic-post, article { background: #23211b; }',
+        '.post-controls .actions button.reply { color: #b5a87a; }',
+      ].join(' '),
+    });
+    await expect(opBtn).toHaveAttribute('data-dk-dark', '1');
+    await expect(opBtn).toHaveCSS('color', 'rgb(181, 168, 122)');
+    await expect(opBtn.locator('svg')).toHaveCSS('stroke', 'rgb(181, 168, 122)');
+
     await opBtn.click();
     await expect(opBtn).toHaveAttribute('data-saved', 'true');
+    await expect(opBtn).toHaveCSS('color', 'rgb(138, 199, 174)');
     await expect(glimmerPage.locator('#dokeep-toast')).toContainText('大屏阅读');
 
     await floor14Btn.click();
