@@ -52,6 +52,7 @@ import {
   purgeExpiredTrash,
   renameOrMergeTag,
   reorderFolders,
+  resolveMergeConflict,
   updateFolder,
 } from '@/core/db/repository';
 import { sendMessage } from '@/core/messaging/protocol';
@@ -87,6 +88,7 @@ import { AiReviewTable } from '@/ui/components/AiReviewTable';
 import { BatchSnapshotPanel } from '@/ui/components/BatchSnapshotPanel';
 import { FolderManagerPanel } from '@/ui/components/FolderManagerPanel';
 import { HelpCenterPanel } from '@/ui/components/HelpCenterPanel';
+import { MergeConflictPanel } from '@/ui/components/MergeConflictPanel';
 import {
   READER_FONT_OPTIONS,
   READER_LINE_HEIGHT_OPTIONS,
@@ -386,6 +388,26 @@ export function SettingsCenter({
 
   const [checkingAlive, setCheckingAlive] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [recentImportConflicts, setRecentImportConflicts] = useState<number | null>(null);
+  const conflictSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const mergeConflicts = useLiveQuery(() => vaultDb.mergeConflicts.toArray(), []) ?? [];
+  const openConflictCount = useMemo(
+    () => mergeConflicts.filter((c) => c.status === 'open').length,
+    [mergeConflicts],
+  );
+  const allBookmarksForConflicts = useMemo(
+    () => [...bookmarks, ...trashBookmarks],
+    [bookmarks, trashBookmarks],
+  );
+
+  const prevOpenConflictCountRef = useRef(openConflictCount);
+  useEffect(() => {
+    if (prevOpenConflictCountRef.current > 0 && openConflictCount === 0) {
+      setRecentImportConflicts(null);
+    }
+    prevOpenConflictCountRef.current = openConflictCount;
+  }, [openConflictCount]);
 
   const [ruleName, setRuleName] = useState('');
   const [ruleCat, setRuleCat] = useState('');
@@ -1151,6 +1173,11 @@ export function SettingsCenter({
       const payload = JSON.parse(text) as VaultBackupPayload;
       const res = await mergeBackupPayload(payload);
       const safetyNotice = formatMergeSafetyNotice(res);
+      if (res.conflictCount > 0) {
+        setRecentImportConflicts(res.conflictCount);
+      } else {
+        setRecentImportConflicts(null);
+      }
       flash(
         `合并导入成功：收藏 ${res.importedBookmarks} 条，分类 ${res.importedFolders} 个，快照 ${res.importedSnapshots} 份${safetyNotice}`,
       );
@@ -1182,13 +1209,20 @@ export function SettingsCenter({
     label: string;
     icon: typeof Sparkles;
     dirty?: boolean;
+    badge?: number;
   }> = [
     { key: 'general', label: '通用设置', icon: SlidersHorizontal },
     { key: 'reading', label: '阅读与收藏', icon: BookOpenText },
     { key: 'llm', label: 'AI 助手', icon: Sparkles, dirty: isLlmDirty },
     { key: 'rules', label: '自动整理规则', icon: Filter },
     { key: 'import', label: '原站同步', icon: Activity },
-    { key: 'sync', label: '数据与备份', icon: HardDrive, dirty: isSyncDirty },
+    {
+      key: 'sync',
+      label: '数据与备份',
+      icon: HardDrive,
+      dirty: isSyncDirty,
+      badge: openConflictCount,
+    },
     { key: 'help', label: '帮助与关于', icon: HelpCircle },
   ];
 
@@ -1276,17 +1310,23 @@ export function SettingsCenter({
           <Icon className="h-3.5 w-3.5 shrink-0" />
           <span className="truncate">{tab.label}</span>
         </span>
-        {tab.dirty ? (
-          <span
-            data-testid={`tab-dirty-${tab.key}`}
-            title="有未保存修改"
-            className="h-2 w-2 shrink-0 rounded-full bg-amber-400"
-          />
-        ) : tab.badge ? (
-          <span className="shrink-0 rounded-full bg-amber-400 px-1.5 py-0.2 text-[10px] font-bold text-slate-950">
-            {tab.badge}
-          </span>
-        ) : null}
+        <span className="flex shrink-0 items-center gap-1.5">
+          {tab.dirty && (
+            <span
+              data-testid={`tab-dirty-${tab.key}`}
+              title="有未保存修改"
+              className="h-2 w-2 shrink-0 rounded-full bg-amber-400"
+            />
+          )}
+          {tab.badge ? (
+            <span
+              data-testid={`tab-badge-${tab.key}`}
+              className="shrink-0 rounded-full bg-[var(--warning-soft)] px-1.5 py-0.2 text-[10px] font-bold tabular-nums text-[var(--warning-text)]"
+            >
+              {tab.badge}
+            </span>
+          ) : null}
+        </span>
       </button>
     );
   };
@@ -1381,6 +1421,7 @@ export function SettingsCenter({
               {settingsTabs.map((t) => (
                 <option key={t.key} value={t.key}>
                   {t.label}
+                  {t.badge ? ` (${t.badge})` : ''}
                   {t.dirty ? '（未保存）' : ''}
                 </option>
               ))}
@@ -3750,11 +3791,67 @@ export function SettingsCenter({
                           onChange={(e) => {
                             const file = e.target.files?.[0];
                             if (file) void handleImportJsonFile(file);
+                            e.currentTarget.value = '';
                           }}
                         />
                       </label>
                     </div>
+
+                    {recentImportConflicts !== null && recentImportConflicts > 0 && (
+                      <div
+                        data-testid="import-conflict-banner"
+                        className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--warning-soft)] px-3.5 py-2.5 text-xs text-[var(--warning-text)]"
+                      >
+                        <span className="flex items-center gap-2">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            本次导入检测到 <strong>{recentImportConflicts}</strong>{' '}
+                            条并发编辑或删除冲突，已安全暂存于下方供逐项对比恢复。
+                          </span>
+                        </span>
+                        <Button
+                          data-testid="jump-to-conflicts-btn"
+                          variant="outline"
+                          size="xs"
+                          onClick={() =>
+                            conflictSectionRef.current?.scrollIntoView({
+                              behavior: 'smooth',
+                              block: 'start',
+                            })
+                          }
+                        >
+                          查看并处理冲突
+                        </Button>
+                      </div>
+                    )}
                   </SettingsCard>
+
+                  <div ref={conflictSectionRef} data-testid="settings-conflict-section">
+                    <SettingsCard
+                      title="合并冲突与可视化恢复"
+                      description="多端同步或备份合并发现并发编辑、同刻分叉或跨端删除时，冲突候选会独立暂存于此，避免覆盖你的本机数据。"
+                      badge={
+                        openConflictCount > 0 ? (
+                          <Badge tone="amber" data-testid="conflict-card-open-badge">
+                            {openConflictCount} 项待处理
+                          </Badge>
+                        ) : (
+                          <Badge tone="emerald">无未决冲突</Badge>
+                        )
+                      }
+                    >
+                      <MergeConflictPanel
+                        conflicts={mergeConflicts}
+                        bookmarks={allBookmarksForConflicts}
+                        folders={folders}
+                        onResolveConflict={(conflictId, resolution, opts) =>
+                          resolveMergeConflict(conflictId, resolution, vaultDb, opts)
+                        }
+                        onExportWithSnapshots={() => handleExportJson(true)}
+                        onFeedback={flash}
+                      />
+                    </SettingsCard>
+                  </div>
                 </section>
               )}
 

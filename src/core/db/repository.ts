@@ -2272,7 +2272,7 @@ function extractConflictTags(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value
       .filter((item): item is string => typeof item === 'string')
-      .map(cleanTagText)
+      .map((item) => cleanTagText(item))
       .filter(Boolean);
   }
   if (value && typeof value === 'object') {
@@ -2281,7 +2281,7 @@ function extractConflictTags(value: unknown): string[] {
     if (Array.isArray(raw)) {
       return raw
         .filter((item): item is string => typeof item === 'string')
-        .map(cleanTagText)
+        .map((item) => cleanTagText(item))
         .filter(Boolean);
     }
   }
