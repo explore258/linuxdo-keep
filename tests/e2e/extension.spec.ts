@@ -44,23 +44,26 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await topicPage
       .locator('html')
       .evaluate((root) => root.style.setProperty('--scheme-type', 'light'));
-    await expect(post1Btn).toHaveCSS('color', 'rgb(37, 61, 50)');
-    await expect(post1Btn).toHaveCSS('background-color', 'rgb(234, 240, 233)');
-    await expect(post1Btn).toHaveCSS('width', '86px');
-    await expect(post1Btn).toHaveCSS('height', '36px');
+    await expect(post1Btn).toHaveCSS('color', 'rgb(102, 102, 102)');
+    await expect(post1Btn).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(post1Btn).toHaveCSS('border-radius', '7px');
+    await post1Btn.hover();
+    await expect(post1Btn).toHaveCSS('color', 'rgb(50, 129, 107)');
+    await expect(post1Btn).toHaveCSS('background-color', 'rgb(227, 240, 234)');
+    await topicPage.mouse.move(0, 0);
+
     await topicPage.emulateMedia({ colorScheme: 'light' });
     await topicPage
       .locator('html')
       .evaluate((root) => root.style.setProperty('--scheme-type', 'dark'));
-    await expect(post1Btn).toHaveCSS('background-color', 'rgb(54, 62, 56)');
-    await expect(post1Btn).toHaveCSS('color', 'rgb(236, 246, 239)');
-    await expect
-      .poll(() =>
-        post1Btn.evaluate((button) => getComputedStyle(button, '::before').backgroundColor),
-      )
-      .toBe('rgb(236, 246, 239)');
+    await expect(post1Btn).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(post1Btn).toHaveCSS('color', 'rgb(170, 170, 170)');
+    const post1Svg = post1Btn.locator('svg');
+    await expect(post1Svg).toHaveCSS('stroke', 'rgb(170, 170, 170)');
+    await expect(post1Svg).toHaveCSS('fill', 'none');
     await post1Btn.focus();
     await expect(post1Btn).toHaveCSS('outline-width', '2px');
+    const post2UnsavedWidth = (await post2Btn.boundingBox())!.width;
 
     // 确认按钮幂等不重复注入
     await expect(topicPage.locator('#post_1 button[data-dokeep-save-btn="1"]')).toHaveCount(1);
@@ -83,8 +86,10 @@ test.describe('DoKeep 真实 Chrome 扩展端到端验收', () => {
     await expect(post2Btn).toHaveAttribute('data-saved', 'true');
     await expect(post2Btn).toHaveAttribute('aria-pressed', 'true');
     await expect(post2Btn).toHaveText('已收藏');
-    await expect(post2Btn).toHaveCSS('width', '86px');
-    await expect(post2Btn).toHaveCSS('color', 'rgb(182, 233, 203)');
+    await expect(post2Btn).toHaveCSS('color', 'rgb(138, 199, 174)');
+    await expect(post2Btn.locator('svg')).toHaveCSS('fill', 'rgb(138, 199, 174)');
+    const post2SavedWidth = (await post2Btn.boundingBox())!.width;
+    expect(Math.abs(post2SavedWidth - post2UnsavedWidth)).toBeLessThanOrEqual(0.5);
 
     // 模拟无限滚动动态追加 #3 楼
     await topicPage.evaluate(() => {

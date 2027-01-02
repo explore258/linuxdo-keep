@@ -8,36 +8,28 @@ const TOAST_ID = 'dokeep-toast';
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 // Discourse applies its own foreground and focus styles to buttons in the post action bar.
+// 方案 A · 原生融合：无边框透明底 + 预留三字宽防抖动 + 19px 描边/实心书签 SVG
 const SAVE_BUTTON_CSS =
   'button.dokeep-save-btn[data-dokeep-save-btn]{' +
   'color-scheme:var(--scheme-type,light dark);' +
-  '--dokeep-save-bg:light-dark(#eaf0e9,#363e38);' +
-  '--dokeep-save-hover:light-dark(#dfe9df,#445247);' +
-  '--dokeep-save-active:light-dark(#d3e2d5,#4c5c51);' +
-  '--dokeep-save-fg:light-dark(#253d32,#ecf6ef);--dokeep-save-edge:light-dark(#ccd8cd,#566458);' +
-  '--d-post-control-background--hover:var(--dokeep-save-hover);' +
-  '--dokeep-save-focus:light-dark(#197653,#9bd9b1);' +
-  'display:inline-flex;align-items:center;justify-content:center;gap:7px;flex:none;' +
-  'box-sizing:border-box;width:86px;height:36px;padding:0 10px;margin-inline-start:6px;' +
-  'border:0;border-radius:7px;box-shadow:inset 0 0 0 1px var(--dokeep-save-edge);background:var(--dokeep-save-bg);' +
-  'color:var(--dokeep-save-fg)!important;font-family:inherit;font-size:13px;font-weight:650;' +
-  'line-height:1;cursor:pointer;white-space:nowrap;vertical-align:middle;transition:background-color 130ms ease-out}' +
+  '--dk-fg:light-dark(#666,#aaa);' +
+  '--dk-g:light-dark(#32816b,#8ac7ae);' +
+  '--dk-w:light-dark(#e3f0ea,#35483f);' +
+  '--d-post-control-background--hover:var(--dk-w);' +
+  'display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;' +
+  'box-sizing:border-box;min-width:calc(3em + 43px);padding:7px 9px;margin-inline-start:4px;' +
+  'border:0;border-radius:7px;background:transparent;' +
+  'color:var(--dk-fg)!important;font:inherit;line-height:1.2;' +
+  'cursor:pointer;white-space:nowrap;vertical-align:middle;transition:color .16s,background-color .16s}' +
   ':is(html.dark-theme,body.dark-theme,:root[data-color-scheme="dark"]) button.dokeep-save-btn[data-dokeep-save-btn]{color-scheme:dark}' +
   ':root[data-color-scheme="light"] button.dokeep-save-btn[data-dokeep-save-btn]{color-scheme:light}' +
-  'button.dokeep-save-btn[data-dokeep-save-btn]::before{content:"";flex:none;width:13px;height:16px;' +
-  'background:currentColor;border-radius:2px 2px 0 0;' +
-  'clip-path:polygon(evenodd,0 0,100% 0,100% 100%,50% 74%,0 100%,0 0,12% 10%,12% 80%,50% 62%,88% 80%,88% 10%,12% 10%)}' +
-  'button.dokeep-save-btn[data-dokeep-save-btn][data-saved="true"]{' +
-  '--dokeep-save-bg:light-dark(#e4f2e9,#263e32);--dokeep-save-hover:light-dark(#d4eadc,#304e3e);' +
-  '--dokeep-save-active:light-dark(#c9e3d2,#375743);' +
-  '--dokeep-save-fg:light-dark(#144d36,#b6e9cb);--dokeep-save-edge:light-dark(#bed9c9,#426451)}' +
-  'button.dokeep-save-btn[data-dokeep-save-btn][data-saved="true"]::before{clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%)}' +
-  'button.dokeep-save-btn[data-dokeep-save-btn]:hover:enabled{background:var(--dokeep-save-hover)}' +
-  'button.dokeep-save-btn[data-dokeep-save-btn]:active:enabled{--d-post-control-background--hover:var(--dokeep-save-active);background:var(--dokeep-save-active)}' +
-  'button.dokeep-save-btn[data-dokeep-save-btn]:focus-visible{outline:2px solid var(--dokeep-save-focus)!important;outline-offset:3px}' +
+  'button.dokeep-save-btn[data-dokeep-save-btn] svg{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round}' +
+  'button.dokeep-save-btn[data-dokeep-save-btn][data-saved="true"]{color:var(--dk-g)!important}' +
+  'button.dokeep-save-btn[data-dokeep-save-btn][data-saved="true"] svg{fill:currentColor}' +
+  'button.dokeep-save-btn[data-dokeep-save-btn]:hover:enabled{background:var(--dk-w)!important;color:var(--dk-g)!important}' +
+  'button.dokeep-save-btn[data-dokeep-save-btn]:focus-visible{outline:2px solid var(--dk-g)!important;outline-offset:2px}' +
   'button.dokeep-save-btn[data-dokeep-save-btn]:disabled{opacity:.55;cursor:wait}' +
-  '@media(forced-colors:active){button.dokeep-save-btn[data-dokeep-save-btn]{--dokeep-save-fg:ButtonText;border:1px solid ButtonText}' +
-  'button.dokeep-save-btn[data-dokeep-save-btn]::before{background:ButtonText;forced-color-adjust:none}}';
+  '@media(forced-colors:active){button.dokeep-save-btn[data-dokeep-save-btn]{--dk-fg:ButtonText;--dk-g:Highlight;border:1px solid ButtonText}}';
 
 const INJECTED_CSS =
   SAVE_BUTTON_CSS +
@@ -113,13 +105,31 @@ export function showToast(
   }, 3800);
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function ensureButtonContent(btn: HTMLButtonElement): HTMLSpanElement {
+  let labelEl = btn.querySelector<HTMLSpanElement>(':scope > span');
+  if (!labelEl) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M6 3.5h12a1 1 0 011 1V21l-7-4.6L5 21V4.5a1 1 0 011-1Z');
+    svg.appendChild(path);
+    labelEl = document.createElement('span');
+    btn.replaceChildren(svg, labelEl);
+  }
+  return labelEl;
+}
+
 function updateButtonState(btn: HTMLButtonElement, saved: boolean, postNumber: number): void {
   const floor = postNumber > 1 ? `第 ${postNumber} 楼` : '主楼';
   btn.dataset.saved = String(saved);
   btn.setAttribute('aria-pressed', String(saved));
   btn.setAttribute('aria-label', `收藏${floor}到 DoKeep`);
   const label = saved ? '已收藏' : '收藏';
-  if (btn.textContent !== label) btn.textContent = label;
+  const labelEl = ensureButtonContent(btn);
+  if (labelEl.textContent !== label) labelEl.textContent = label;
   btn.title = saved ? `取消收藏${floor}（将移入回收站）` : `收藏${floor}并保存离线快照`;
 }
 
