@@ -432,4 +432,80 @@ describe('原站书签清理', () => {
     expect((await db.nativeCleanupQueue.toArray()).map((r) => r.nativeId)).toEqual([402]);
     expect((await db.nativeCleanupGrant.get('current'))?.after).toBe(grant.after);
   });
+
+  it('兼容真实 Linux.do 未置顶书签 pinned: null，且取消顶条新书签后将早停锚点顺延到保留老书签', async () => {
+    const oldPinnedNull = post(500, 1, {
+      pinned: null,
+      created_at: '2026-12-28T10:00:00.000Z',
+      updated_at: '2026-12-28T10:00:00.000Z',
+    });
+    const newPinnedNull = post(501, 2, {
+      pinned: null,
+      created_at: '2026-12-29T12:00:02.000Z',
+      updated_at: '2026-12-29T12:00:02.000Z',
+    });
+    const olderPage2 = post(499, 3, {
+      pinned: null,
+      created_at: '2026-12-27T10:00:00.000Z',
+      updated_at: '2026-12-27T10:00:00.000Z',
+    });
+
+    // pinned: null 被正确识别为未置顶候选；pinned: true 与非法的字符串仍被拒绝
+    expect(readNativeCleanupTarget(newPinnedNull)?.nativeId).toBe(501);
+    expect(readNativeCleanupTarget(post(502, 4, { pinned: true }))).toBeUndefined();
+    expect(
+      readNativeCleanupTarget(post(503, 5, { pinned: 'yes' as unknown as boolean })),
+    ).toBeUndefined();
+
+    // 首轮同步导入新书签 501 与老书签 500（500 早于生效起点被保留作为安全备用锚点）
+    expect((await migrate(feed([[newPinnedNull, oldPinnedNull]]))).phase).toBe('done');
+    await saveBackfilledSnapshot('10:2', '新书签 501 的完整正文');
+    const remove = vi.fn(() => Response.json({ success: 'OK' }));
+    const cleanupRes = await finishNativeCleanup(
+      grant,
+      signal(),
+      forum(() => [newPinnedNull, oldPinnedNull], remove).remove,
+    );
+    expect(cleanupRes).toEqual({ cancelled: 1, retained: 0, pending: 0 });
+    expect(remove).toHaveBeenCalledWith(new URL(`${origin}/bookmarks/501.json`));
+
+    // 取消顶条 501 后，head 自动顺延到保留的老书签 500，而非清空为 undefined
+    expect((await db.nativeTasks.get(deltaKey))?.head).toBe(500);
+
+    // 下一轮增量同步：第 1 页命中 500 立即早停，绝不翻到第 2 页全量重扫
+    const fetchSecondPage = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/categories.json') {
+        return Response.json({ category_list: { categories: [] } });
+      }
+      const page = Number(url.searchParams.get('page') ?? 0);
+      if (page === 0) {
+        return Response.json({
+          user_bookmark_list: {
+            bookmarks: [oldPinnedNull],
+            more_bookmarks_url: `/u/${username}/bookmarks.json?page=1`,
+          },
+        });
+      }
+      return Response.json({ user_bookmark_list: { bookmarks: [olderPage2] } });
+    });
+
+    const nextRun = await migrate({
+      baseOrigin: origin,
+      username,
+      mode: 'incremental',
+      ignored: new Set(),
+      read: false,
+      cleanupGrant: grant,
+      fetchImpl: fetchSecondPage as unknown as typeof fetch,
+      limiter: new DiscourseRateLimiter({ minIntervalMs: 0, jitterMs: 0 }),
+      onProgress: async () => {},
+      onAdded: () => {},
+    });
+    expect(nextRun.phase).toBe('done');
+    expect(nextRun.paths).toHaveLength(1);
+    expect(fetchSecondPage.mock.calls.some((call) => String(call[0]).includes('page=1'))).toBe(
+      false,
+    );
+  });
 });

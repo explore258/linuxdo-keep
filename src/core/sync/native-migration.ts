@@ -37,7 +37,12 @@ function check(opts: Options) {
   if (opts.signal?.aborted) throw new AbortOperationError();
 }
 
-async function writePage(opts: Options, task: NativeTask, items: NativeDiscourseBookmark[]) {
+async function writePage(
+  opts: Options,
+  task: NativeTask,
+  items: NativeDiscourseBookmark[],
+): Promise<Set<number>> {
+  const queuedNativeIds = new Set<number>();
   for (const item of items) {
     check(opts);
     const res = await importNativeBookmarkRecord({
@@ -68,11 +73,13 @@ async function writePage(opts: Options, task: NativeTask, items: NativeDiscourse
           state: 'staged',
           attempts: 0,
         });
+        queuedNativeIds.add(target.nativeId);
       }
     }
     task[res.status]++;
   }
   task.written++;
+  return queuedNativeIds;
 }
 
 async function estimate(task: NativeTask, ignored: Set<string>) {
@@ -134,7 +141,21 @@ async function collect(task: NativeTask, opts: Options) {
             });
             if (!task.next) await estimate(task, opts.ignored);
           } else {
-            await writePage(opts, task, items);
+            const queuedNativeIds = await writePage(opts, task, items);
+            // 收集未被本轮加入清理队列的非置顶书签作为安全备用锚点（最多 5 条）
+            const anchors = task.fallbackAnchors ? [...task.fallbackAnchors] : [];
+            for (const item of items) {
+              if (anchors.length >= 5) break;
+              if (
+                !item.pinned &&
+                item.nativeId &&
+                !queuedNativeIds.has(item.nativeId) &&
+                !anchors.includes(item.nativeId)
+              ) {
+                anchors.push(item.nativeId);
+              }
+            }
+            if (anchors.length > 0) task.fallbackAnchors = anchors;
             if (!task.next) {
               task.phase = 'done';
               if (!task.anchor) task.lastAudit = Date.now();

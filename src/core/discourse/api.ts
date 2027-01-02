@@ -45,7 +45,7 @@ export interface RawBookmarkItem {
   category_name?: string;
   tags?: unknown;
   excerpt?: string;
-  pinned?: boolean;
+  pinned?: boolean | null;
   archetype?: string;
   user?: { username?: string };
   created_at?: string;
@@ -70,7 +70,8 @@ export function readNativeCleanupTarget(item: RawBookmarkItem): NativeCleanupTar
     (bookmarkable_type !== 'Post' && bookmarkable_type !== 'Topic') ||
     !positiveId(linked_post_number) ||
     (bookmarkable_type === 'Topic' && (bookmarkable_id !== topic_id || linked_post_number !== 1)) ||
-    item.pinned !== false ||
+    // Discourse PostgreSQL bookmarks.pinned 默认列值为 NULL（仅 true 表示置顶）
+    (item.pinned !== false && item.pinned !== null) ||
     item.deleted !== false ||
     item.hidden !== false ||
     item.archetype !== 'regular' ||

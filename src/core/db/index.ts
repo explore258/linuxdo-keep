@@ -23,6 +23,8 @@ export interface NativeTask {
   paths: string[];
   next?: string;
   head?: number;
+  /** 保留未被本轮取消队列选中的前若干条非置顶书签 ID，防止取消顶条后丢失早停锚点触发全量重扫 */
+  fallbackAnchors?: number[];
   anchor?: number;
   lastAudit?: number;
   scanned: number;

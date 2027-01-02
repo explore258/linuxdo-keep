@@ -262,8 +262,21 @@ export async function finishNativeCleanup(
             });
             const taskKey = `${nativeKey(grant.origin, grant.username)}:delta`;
             const task = await vaultDb.nativeTasks.get(taskKey);
-            if (task?.head === candidate.nativeId)
-              await vaultDb.nativeTasks.update(taskKey, { head: undefined });
+            if (task) {
+              const nextAnchors = (task.fallbackAnchors ?? []).filter(
+                (id) => id !== candidate.nativeId,
+              );
+              if (task.head === candidate.nativeId) {
+                await vaultDb.nativeTasks.update(taskKey, {
+                  head: nextAnchors[0],
+                  fallbackAnchors: nextAnchors,
+                });
+              } else if (task.fallbackAnchors?.includes(candidate.nativeId)) {
+                await vaultDb.nativeTasks.update(taskKey, {
+                  fallbackAnchors: nextAnchors,
+                });
+              }
+            }
             return !signal.aborted;
           },
         );

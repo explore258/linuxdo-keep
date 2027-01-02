@@ -4,7 +4,9 @@
 
 ## 当前交接
 
-- **v1.10.0 已完成全量隔离验收并准备正式发布**，落地阶段三「离线图片按需分级留档系统」、WebDAV 不可变增量媒体同步与云端治理，以及原帖收藏按钮自定义主题色自适应（详见[阶段三设计文档](stage3-offline-images.md)、[更新日志](../CHANGELOG.md)与[使用手册](../USER_GUIDE.md)）：
+- **v1.10.1 补丁版已完成隔离验收并准备发布**：基于 Linux.do 实机书签接口核对，修复 `readNativeCleanupTarget` 因未置顶书签返回 `"pinned": null` 导致原站书签无法自动取消的问题，并新增 `fallbackAnchors` 备用早停锚点避免取消顶条新书签后下次增量同步被迫全量重扫。
+
+- **v1.10.0（`b41aecb`，已发布）** 落地阶段三「离线图片按需分级留档系统」、WebDAV 不可变增量媒体同步与云端治理，以及原帖收藏按钮自定义主题色自适应（详见[阶段三设计文档](stage3-offline-images.md)、[更新日志](../CHANGELOG.md)与[使用手册](../USER_GUIDE.md)）：
   - **离线图片按需分级留档（Dexie v8）**：新增内容寻址去重冷表 `mediaAssets`（`Uint8Array` + SHA-256 去重）与 `bookmarkMedia` 映射表（支持 `saved`/`failed`/`removed` 墓碑），零迁移旧表、零新增外部依赖；实现 `OffscreenCanvas` 三档 WebP 压缩（动图保护 + 防负优化）、受控并发 ≤2 与 HTTP 429/CF 熔断、阅读器 `ObjectURL` 成对回收与本地优先渲染（原图 404/断网秒开、无图模式零外联安全展开）、L0/L1/L2 分级策略（星标/指定分类自动留图 + 软配额）、以及 4 格统计与 Top 10 占用治理。
   - **WebDAV 不可变增量媒体同步与云端清理**：新增 `/dokeep/backup.media.json` + `/dokeep/media/<sha256>.<ext>` 差集同步与拉取 SHA-256 完整性校验、单帖/单图释放 `removed` 墓碑防复活、可选本地+云端同时清空以及 `PROPFIND` 清理云端未引用图片（Gist 保持纯元数据轻量模式）。
   - **原帖收藏按钮自适应自定义皮肤**：实时采样同操作栏「回复」按钮（含 `.d-button-label`）渲染色并识别真实背景明暗（带 WCAG 3:1 对比度兜底），`content.js` 严格维持 `30,660 B`（`< 30,720 B` 门禁，阶段三零膨胀）。

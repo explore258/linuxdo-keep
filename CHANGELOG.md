@@ -2,9 +2,20 @@
 
 按时间倒序记录用户可见的变化。已发布版本沿用原日期，开发中的改动列在「未发布」下。
 
-[下载正式版](https://github.com/explore258/linuxdo-keep/releases/latest) · [查看开发版差异](https://github.com/explore258/linuxdo-keep/compare/v1.10.0...main) · [返回首页](./README.md)
+[下载正式版](https://github.com/explore258/linuxdo-keep/releases/latest) · [查看开发版差异](https://github.com/explore258/linuxdo-keep/compare/v1.10.1...main) · [返回首页](./README.md)
 
 ## 未发布
+
+## v1.10.1 (2027-01-03)
+
+### 实机修复
+
+- **修复 Linux.do 原站书签自动取消不生效（兼容 `pinned: null`）**。实机核对 Linux.do `/u/{username}/bookmarks.json` 响应后发现，未置顶的普通书签由 Discourse PostgreSQL 默认返回 `"pinned": null` 而非 `false`；修复 `readNativeCleanupTarget` 的严格判等条件，安全放行 `pinned: null` / `false` 并继续严格拦截 `pinned: true` 与其他异常值，使「完整保存后取消原站书签」在真实论坛正常生效。
+- **修复取消最新原站书签后下次增量同步被迫全量重扫**。增量同步任务新增最多 5 条“未进入本轮清理队列”的非置顶保留老书签作为备用早停锚点（`fallbackAnchors`）；当排在最顶上的新书签被自动取消时，`head` 自动顺延至下一条保留老书签，下一次增量同步在第 1 页命中锚点即可瞬间早停，无需每 10 页分批重扫全库。
+
+### 升级与兼容
+
+- 本次为纯补丁升级，无数据库版本变更（维持 Dexie v8）与权限变动；保留原目录覆盖并重新加载扩展即可生效。
 
 ## v1.10.0 (2027-01-02)
 
